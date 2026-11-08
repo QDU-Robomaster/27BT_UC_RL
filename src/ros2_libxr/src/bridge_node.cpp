@@ -1043,10 +1043,15 @@ private:
         break;
       }
       case kCmdCustomControl: {
-        // Official 0x0311 supplies opaque CustomControl.data. This exact 16-byte
-        // layout is our team contract, not an official referee payload schema.
-        if (bus != 1 || n != 16 || p[0] != 1 || (p[1] & 0xF0U) != 0 ||
-            p[2] != 0 || p[3] != 0) return;
+        // The team layout extends v1's four facts with optional official
+        // GlobalSpecialMechanism values. Never reinterpret v1's reserved bits.
+        const bool v1 = n == 16 && p[0] == 1;
+        const bool v2 = n == 26 && p[0] == 2;
+        if (bus != 1 || (!v1 && !v2) || (p[1] & (v2 ? 0xC0U : 0xF0U)) != 0 || p[2] != 0 ||
+            p[3] != 0)
+        {
+          return;
+        }
         const auto status_valid = [](std::uint8_t status) {
           return status >= 1 && status <= 4;
         };
@@ -1072,7 +1077,17 @@ private:
         outpost_status_.outpost_b_hp = outpost_status_.outpost_b_hp_valid ?
             read_le<std::uint16_t>(p + 11) : 0;
         outpost_status_.outpost_b_status = outpost_status_.outpost_b_status_valid ? p[13] : 0;
+        outpost_status_.outpost_r_activation_known = v2 && (p[1] & 0x10U) != 0;
+        outpost_status_.outpost_b_activation_known = v2 && (p[1] & 0x20U) != 0;
+        outpost_status_.outpost_r_activation_time_s =
+            outpost_status_.outpost_r_activation_known ? read_le<std::int32_t>(p + 16)
+                                                       : 0;
+        outpost_status_.outpost_b_activation_time_s =
+            outpost_status_.outpost_b_activation_known ? read_le<std::int32_t>(p + 20)
+                                                       : 0;
         outpost_initial_age_ms_ = read_le<std::uint16_t>(p + 14);
+        outpost_activation_initial_age_ms_ =
+            v2 ? read_le<std::uint16_t>(p + 24) : UINT16_MAX;
         outpost_received_at_ = std::chrono::steady_clock::now();
         have_outpost_status_ = true;
         break;
@@ -1175,20 +1190,31 @@ private:
     if (!have_outpost_status_) return;
     auto msg = outpost_status_;
     msg.header.stamp = now();
-    msg.source_age_ms = UINT32_MAX;
-    if (outpost_initial_age_ms_ != UINT16_MAX)
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - outpost_received_at_)
+                             .count();
+    const auto age = [&](std::uint16_t initial_age) -> std::uint32_t
     {
-      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::steady_clock::now() - outpost_received_at_).count();
-      msg.source_age_ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(
-          UINT32_MAX, static_cast<std::uint64_t>(outpost_initial_age_ms_) + elapsed));
-    }
+      if (initial_age == UINT16_MAX)
+      {
+        return UINT32_MAX;
+      }
+      return static_cast<std::uint32_t>(std::min<std::uint64_t>(
+          UINT32_MAX, static_cast<std::uint64_t>(initial_age) + elapsed));
+    };
+    msg.source_age_ms = age(outpost_initial_age_ms_);
+    msg.activation_source_age_ms = age(outpost_activation_initial_age_ms_);
     if (msg.source_age_ms > static_cast<std::uint32_t>(outpost_timeout_ms_))
     {
       msg.outpost_r_hp_valid = false;
       msg.outpost_r_status_valid = false;
       msg.outpost_b_hp_valid = false;
       msg.outpost_b_status_valid = false;
+    }
+    if (msg.activation_source_age_ms > static_cast<std::uint32_t>(outpost_timeout_ms_))
+    {
+      msg.outpost_r_activation_known = false;
+      msg.outpost_b_activation_known = false;
     }
     outpost_status_pub_->publish(msg);
   }
@@ -1486,6 +1512,7 @@ private:
   std::uint32_t radar_pipeline_epoch_{0};
   std::uint32_t radar_sequence_{0};
   std::uint16_t outpost_initial_age_ms_{UINT16_MAX};
+  std::uint16_t outpost_activation_initial_age_ms_{UINT16_MAX};
   std::chrono::steady_clock::time_point outpost_received_at_{};
   std::atomic<std::uint32_t> last_cmd_vel_ms_{0};
   bool zero_vel_sent_{false};

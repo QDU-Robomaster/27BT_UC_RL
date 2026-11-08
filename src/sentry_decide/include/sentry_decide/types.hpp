@@ -397,6 +397,10 @@ struct OutpostState
 {
   int hp = -1;
   int status = 0;  // 1己方完全 / 2己方临时 / 3对方临时 / 4对方完全
+  double source_age_ms = -1;  // 客户端样本年龄；未知/过期时不提供事实
+  bool activation_known = false;
+  int32_t activation_time_s = 0;  // 官方有符号参数；未知与已知0用known区分
+  double activation_age_ms = -1;
 };
 
 struct RadarTeamState
@@ -413,6 +417,12 @@ struct RadarTeamState
 struct TacticalState
 {
   double fortress_allowance = -1, posture = -1, strengthened = -1, posture_remain_s = -1;
+  double can_free_respawn = -1;  // -1未知、0不可确认、1可确认
+  double can_buy_respawn = -1;
+  double respawn_cost_coin = -1;  // 直接使用官方报价，0也是合法值
+  // 固定顺序：进攻、防御、移动；弱化前剩时与强化额度分别保存。
+  std::array<double, 3> posture_normal_remain_s{{-1, -1, -1}};
+  std::array<double, 3> posture_strengthened_remain_s{{-1, -1, -1}};
   double out_of_combat = -1, exchangeable = -1, remote_ammo_times = -1, remote_hp_times = -1;
   double enemy_base_hp = -1, enemy_control = -1, damage_difference = -1;
   double own_outpost_control = -1, enemy_outpost_control = -1;
@@ -421,6 +431,7 @@ struct TacticalState
   double base_rfid = -1, fortress_rfid = -1;
   std::array<double, 3> mate_hp{{-1, -1, -1}};
   std::array<Vec2, 3> mate_pos{};
+  std::array<bool, 3> mate_position_known{};  // 重装、3号、4号分别有效
   bool mates_known = false;
   bool purchase_busy = false;
   int faction = 0;  // 0 unknown / 1 red / 2 blue

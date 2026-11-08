@@ -205,6 +205,38 @@ def check_team(own_team):
         spin(0.08)
         assert outposts[-1].sample_seq == 3
         assert outpost_validity(outposts[-1]) == (True, True, True, True)
+        # v2 adds only optional signed outpost activation parameters. The old
+        # four fields and serial ordering have exactly the same meaning.
+        payload_v2 = bytearray(outpost_payload(4, mask=0x3F, age=0, version=2))
+        payload_v2.extend(struct.pack('<iiH', -9, 0, 0))
+        send(0x0311, payload_v2, 1)
+        spin(0.08)
+        m = outposts[-1]
+        assert m.sample_seq == 4, 'v2 outpost activation input must be accepted'
+        assert m.outpost_r_activation_known and m.outpost_b_activation_known
+        assert (m.outpost_r_activation_time_s, m.outpost_b_activation_time_s) == (-9, 0)
+        spin(0.25)
+        assert not outposts[-1].outpost_r_activation_known
+        assert not outposts[-1].outpost_b_activation_known
+        # Returning to v1 clears optional v2 facts rather than inheriting them.
+        send(0x0311, outpost_payload(5, age=0), 1)
+        spin(0.06)
+        assert outposts[-1].sample_seq == 5
+        assert not outposts[-1].outpost_r_activation_known
+        assert not outposts[-1].outpost_b_activation_known
+        stale_units = bytearray(outpost_payload(6, mask=0x3F, age=300, version=2))
+        stale_units.extend(struct.pack('<iiH', 7, -3, 0))
+        send(0x0311, stale_units, 1)
+        spin(0.06)
+        assert outpost_validity(outposts[-1]) == (False, False, False, False)
+        assert outposts[-1].outpost_r_activation_known and outposts[-1].outpost_b_activation_known
+        stale_activation = bytearray(outpost_payload(7, mask=0x3F, age=0, version=2))
+        stale_activation.extend(struct.pack('<iiH', 7, -3, 300))
+        send(0x0311, stale_activation, 1)
+        spin(0.06)
+        assert outpost_validity(outposts[-1]) == (True, True, True, True)
+        assert not outposts[-1].outpost_r_activation_known
+        assert not outposts[-1].outpost_b_activation_known
         interactions.clear()
         raw_frames.clear()
         # Only code-required referee commands are forwarded by default.
@@ -256,7 +288,9 @@ def check_team(own_team):
         assert [summaries[-1].data[i] for i in (5, 6, 7, 13)] == expected
         assert summaries[-1].data[10] == 5000, 'protocol ally-base field retains ally perspective'
         first_age = summaries[-1].data[12]
-        spin(0.04)
+        deadline = time.monotonic() + 0.3
+        while summaries[-1].data[12] <= first_age and time.monotonic() < deadline:
+            spin(0.01)
         assert summaries[-1].data[12] > first_age, 'source age advances without new source frames'
 
         # A wrong (opposite), unknown, or matching referee ID never changes that side.

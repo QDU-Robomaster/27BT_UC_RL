@@ -395,8 +395,10 @@ private:
   int fold_state_ = kFoldUnknown;  // 0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   GoalState nav_state_ = kGoalIdle;  // 导航状态缓存，0 idle/1 running/2 success/3 failure
   rm2027_interfaces::msg::RobotHP robot_hp_;
+  bool have_robot_hp_ = false;
   rm2027_interfaces::msg::FieldEvent field_event_;
   rm2027_interfaces::msg::OutpostStatus outpost_status_;
+  bool have_outpost_status_ = false;
   rm2027_interfaces::msg::GroundRobotPosition ground_pos_;
   rm2027_interfaces::msg::ProjectileAllowance allowance_;
   rm2027_interfaces::msg::RfidStatus rfid_;

@@ -41,6 +41,8 @@ int main(int argc,char** argv){
   auto statuspub=node->create_publisher<rm2027_interfaces::msg::RobotStatus>("/referee/robot_status",10);
   auto eventpub=node->create_publisher<rm2027_interfaces::msg::FieldEvent>("/referee/field_event",10);
   auto groundpub=node->create_publisher<rm2027_interfaces::msg::GroundRobotPosition>("/referee/ground_robot_position",10);
+  auto hppub =
+      node->create_publisher<rm2027_interfaces::msg::RobotHP>("/referee/robot_hp", 10);
   auto rfidpub=node->create_publisher<rm2027_interfaces::msg::RfidStatus>("/referee/rfid",10);
   auto outpostpub=node->create_publisher<rm2027_interfaces::msg::OutpostStatus>("/referee/outpost_status",10);
   auto telemetrypub=node->create_publisher<rm2027_interfaces::msg::RadarTelemetry>("/referee/radar_telemetry",rclcpp::QoS(1).reliable());
@@ -53,6 +55,16 @@ int main(int argc,char** argv){
   auto sub=node->create_subscription<rm2027_interfaces::msg::SentryCommand>("/referee/sentry_command",10,
     [&](rm2027_interfaces::msg::SentryCommand::SharedPtr m){++purchases;purchase=*m;});
   spin(150);
+  rm2027_interfaces::msg::RobotHP initial_hp;
+  initial_hp.outpost_r_hp = 321;
+  initial_hp.outpost_b_hp = 0;
+  hppub->publish(initial_hp);
+  spin(10);
+  check(!ports.referee().valid && ports.referee().own_outpost_hp == 321 &&
+            ports.referee().enemy_outpost_hp == 0 &&
+            blue_ports.referee().own_outpost_hp == 0,
+        "official HP is readable before any aggregate summary exists, without inventing "
+        "match validity");
   std_msgs::msg::Float64MultiArray ref; ref.data={4,100,400,20,500,1000,0,1,300,123,10000,0,0,0};
   refpub->publish(ref);
   nav_msgs::msg::Odometry odom; odom.pose.pose.position.x=4; odom.pose.pose.orientation.w=1;
@@ -91,6 +103,18 @@ int main(int argc,char** argv){
   check(ports.tactical_state().mate_pos[0].x==26 && ports.tactical_state().mate_pos[0].y==12 &&
         blue_ports.tactical_state().mate_pos[0].x==26 && blue_ports.tactical_state().mate_pos[0].y==12,
         "raw referee teammate positions retain the fixed global coordinates for either side");
+  ground.heavy_engineer.x = 0;
+  ground.heavy_engineer.y = 0;
+  ground.standard_3.x = std::nan("");
+  ground.standard_4.x = 29;
+  groundpub->publish(ground);
+  spin(10);
+  const auto partial_mates = ports.tactical_state();
+  check(partial_mates.mate_position_known == std::array<bool, 3>{true, false, false} &&
+            partial_mates.mate_pos[0].x == 0 && partial_mates.mate_pos[0].y == 0 &&
+            !partial_mates.mates_known,
+        "each teammate position has its own known flag, with zero valid and bad "
+        "coordinates isolated");
   odompub->publish(odom);aimpub->publish(aim);foldpub->publish(fold);spin(20);
   check(ports.base_pose().valid && ports.aim_view().count==2 && ports.fold_state()==kFoldUnfolded,"fresh sensors");
   aim.data={5,106,1,1,0,1000,101,1,3,0.5,1000,3,1,1,0,1000,103,1,4,0.2,1000,107,0,2,0,1000};
@@ -126,13 +150,37 @@ int main(int argc,char** argv){
         blue_ports.tactical_state().faction==2,"stale referee identity does not suppress fresh enemy tracking");
   check(ports.tactical_state().own_outpost_control==-1 && ports.tactical_state().own_outpost_rfid==-1,
         "manual identity does not bypass freshness of actual field telemetry");
+  check(ports.referee().valid && ports.referee().own_outpost_hp == -1 &&
+            ports.referee().enemy_outpost_hp == -1 &&
+            !ports.referee().outpost_state_valid,
+        "retained match state must not retain stale optional outpost facts");
   odom.pose.pose.orientation.w=0;odompub->publish(odom);spin(20);check(!ports.base_pose().valid,"reject zero quaternion");
   ref.data[12]=3000;refpub->publish(ref);spin(20);
   check(ports.referee().valid && ports.referee().source_age_ms==3000 && !ports.buy_hp(1),
         "slow referee retains last valid match state but cannot authorize a purchase");
   ref.data[12]=0;refpub->publish(ref);
   rm2027_interfaces::msg::SentryInfo info;info.out_of_combat=true;info.posture=3;info.team_allowance_exchangeable=1000;
+  check(ports.tactical_state().can_free_respawn == -1 &&
+            ports.tactical_state().respawn_cost_coin == -1,
+        "unreceived official eligibility and price stay unknown");
+  info.can_free_respawn = false;
+  info.can_buy_respawn = true;
+  info.respawn_cost_coin = 0;
+  info.attack_pose_remain_s = 12;
+  info.defence_pose_remain_s = 0;
+  info.move_pose_remain_s = 34;
+  info.strengthened_attack_remain_s = 0;
+  info.strengthened_defence_remain_s = 56;
+  info.strengthened_move_remain_s = 78;
   infopub->publish(info);spin(30);
+  const auto official = ports.tactical_state();
+  check(official.can_free_respawn == 0 && official.can_buy_respawn == 1 &&
+            official.respawn_cost_coin == 0 &&
+            official.posture_normal_remain_s == std::array<double, 3>{12, 0, 34} &&
+            official.posture_strengthened_remain_s == std::array<double, 3>{0, 56, 78} &&
+            official.posture_remain_s == 34,
+        "official respawn and every posture budget reach typed policy input, preserving "
+        "genuine zeros");
   check(!ports.buy_ammo(37),"remote ammo only in 100-round units");
   check(ports.buy_ammo(100),"submit remote purchase");spin(30);
   check(purchases>0 && purchase.remote_allowance_times==1 && purchase.remote_hp_times==0,"count plus one");
@@ -184,6 +232,13 @@ int main(int argc,char** argv){
   check(red_posts[0].hp==0 && red_posts[0].status==2 && red_posts[1].hp==500 && red_posts[1].status==4 &&
         blue_posts[0].hp==500 && blue_posts[0].status==4 && blue_posts[1].hp==0 && blue_posts[1].status==2,
         "terminal maps fixed R/B locations to each team without converting status into HP or ownership");
+  spin(30);
+  const double terminal_age = ports.outpost_status()[0].source_age_ms;
+  outpostpub->publish(terminal);
+  spin(10);
+  check(ports.outpost_status()[0].source_age_ms > terminal_age + 5,
+        "replaying the same terminal sample cannot reset its source age at the ROS "
+        "consumer");
   auto invalid_terminal=terminal;invalid_terminal.sample_seq=2;
   invalid_terminal.outpost_r_hp=999;invalid_terminal.outpost_r_status=5;
   outpostpub->publish(invalid_terminal);spin(10);
@@ -283,10 +338,106 @@ int main(int argc,char** argv){
   terminal.outpost_r_status=2;terminal.outpost_b_status=4;
   outpostpub->publish(terminal);spin(10);
   check(ports.outpost_status()[0].status==2,"fresh terminal status restores before source-guard test");
+  terminal.sample_seq = 6;
+  terminal.outpost_r_activation_known = true;
+  terminal.outpost_r_activation_time_s = -9;
+  terminal.outpost_b_activation_known = true;
+  terminal.outpost_b_activation_time_s = 0;
+  outpostpub->publish(terminal);
+  spin(10);
+  PlanState input_plan;
+  Config input_config;
+  const auto inputs = read_rule_sense(ports, input_config, input_plan);
+  const auto blue_inputs = read_rule_sense(blue_ports, input_config, input_plan);
+  check(inputs.outposts[0].activation_known &&
+            inputs.outposts[0].activation_time_s == -9 &&
+            inputs.outposts[1].activation_known &&
+            inputs.outposts[1].activation_time_s == 0 &&
+            blue_inputs.outposts[0].activation_known &&
+            blue_inputs.outposts[0].activation_time_s == 0 &&
+            blue_inputs.outposts[1].activation_known &&
+            blue_inputs.outposts[1].activation_time_s == -9,
+        "signed official activation reaches the production rule input with known zero "
+        "and unchanged team perspective");
+  terminal.sample_seq = 7;
+  terminal.source_age_ms = 2600;
+  terminal.activation_source_age_ms = 0;
+  outpostpub->publish(terminal);
+  spin(10);
+  check(ports.outpost_status()[0].hp == -1 && ports.outpost_status()[0].status == 0 &&
+            ports.outpost_status()[0].activation_known,
+        "stale unit status does not clear still-fresh signed activation facts");
+  terminal.sample_seq = 8;
+  terminal.source_age_ms = 0;
+  terminal.activation_source_age_ms = 2600;
+  outpostpub->publish(terminal);
+  spin(10);
+  check(ports.outpost_status()[0].hp >= 0 && !ports.outpost_status()[0].activation_known,
+        "stale activation does not clear still-fresh HP and control");
+  terminal.sample_seq = 9;
+  terminal.activation_source_age_ms = 0;
+  terminal.outpost_r_activation_known = terminal.outpost_b_activation_known = false;
+  outpostpub->publish(terminal);
+  spin(10);
+  check(!ports.outpost_status()[0].activation_known &&
+            !ports.outpost_status()[1].activation_known,
+        "an explicitly unknown new sample clears previous activation instead of "
+        "inheriting it");
+  rm2027_interfaces::msg::RobotHP hp;
+  hp.outpost_r_hp = 300;
+  hp.outpost_b_hp = 400;
+  hp.ally_base_hp = 900;
+  hppub->publish(hp);
+  spin(10);
+  check(ports.referee().own_outpost_hp == 300 &&
+            ports.referee().enemy_outpost_hp == 400 &&
+            blue_ports.referee().own_outpost_hp == 400 &&
+            blue_ports.referee().enemy_outpost_hp == 300,
+        "fresh official HP stays available when the aggregate summary or terminal source "
+        "is disconnected");
+  hp.outpost_b_hp = 0;
+  hppub->publish(hp);
+  spin(10);
+  check(ports.referee().enemy_outpost_hp == 0 && blue_ports.referee().own_outpost_hp == 0,
+        "a new authoritative HP zero is input evidence, not inferred from control state");
+  ground = rm2027_interfaces::msg::GroundRobotPosition{};
+  ground.valid = true;
+  groundpub->publish(ground);
+  infopub->publish(info);
+  eventpub->publish(event);
+  spin(10);
+  ports.configure_radar(20, 40);
+  spin(50);
+  check(ports.radar_state() == kRadarLost && ports.tactical_state().mates_known &&
+            ports.tactical_state().can_buy_respawn == 1 && ports.own_base_hp() == 900,
+        "radar outage does not clear separately received fresh teammate, sentry or HP "
+        "facts");
+  spin(310);
+  refpub->publish(ref);
+  eventpub->publish(event);
+  spin(10);
+  const auto expired_official = read_rule_sense(ports, input_config, input_plan);
+  check(expired_official.tactical.can_free_respawn == -1 &&
+            expired_official.tactical.respawn_cost_coin == -1 &&
+            expired_official.tactical.posture_normal_remain_s ==
+                std::array<double, 3>{-1, -1, -1} &&
+            expired_official.tactical.posture_strengthened_remain_s ==
+                std::array<double, 3>{-1, -1, -1} &&
+            expired_official.tactical.mate_position_known ==
+                std::array<bool, 3>{false, false, false} &&
+            expired_official.tactical.own_outpost_control == 1 &&
+            expired_official.referee.enemy_outpost_hp == -1 && ports.own_base_hp() == -1,
+        "fresh field/summary messages do not renew expired HP, teammate positions, "
+        "respawn or posture budgets");
   ports.enable_data_source_guard();std_msgs::msg::String sim;sim.data="sim";sourcepub->publish(sim);spin(20);
   check(!ports.referee().valid,"sim source trips guard");
   check(ports.outpost_status()[0].hp==-1 && ports.outpost_status()[0].status==0,
         "sticky simulation source guard also blocks terminal outpost facts");
+  infopub->publish(info);
+  spin(10);
+  check(ports.tactical_state().can_buy_respawn == -1 &&
+            !ports.outpost_status()[0].activation_known && ports.own_base_hp() == -1,
+        "newly received official fields cannot bypass the sticky source guard");
   refpub->publish(ref);spin(20);check(!ports.referee().valid,"summary cannot clear sim guard");
   check(!ports.buy_hp(1),"guard blocks purchases");
   std::cout<<"PASS: ROS freshness, terminal control, typed radar fields/epochs, sticky source guard and purchases\n";

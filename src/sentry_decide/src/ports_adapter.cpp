@@ -319,6 +319,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
       "/referee/robot_hp", 10, [this](rm2027_interfaces::msg::RobotHP::SharedPtr msg) {
         std::lock_guard<std::mutex> lock(mtx_);
         robot_hp_ = *msg;
+        have_robot_hp_ = true;
         note_rx_locked("robot_hp");
       }));
   register_link("outpost_status", "/referee/outpost_status", "rm2027_interfaces/msg/OutpostStatus", false);
@@ -327,7 +328,16 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         if ((msg->outpost_r_status_valid && (msg->outpost_r_status < 1 || msg->outpost_r_status > 4)) ||
             (msg->outpost_b_status_valid && (msg->outpost_b_status < 1 || msg->outpost_b_status > 4))) return;
         std::lock_guard<std::mutex> lock(mtx_);
+        if (have_outpost_status_)
+        {
+          const uint32_t delta = msg->sample_seq - outpost_status_.sample_seq;
+          if (delta == 0 || delta >= 0x80000000U)
+          {
+            return;
+          }
+        }
         outpost_status_ = *msg;
+        have_outpost_status_ = true;
         note_rx_locked("outpost_status");
       }));
   register_link("field_event", "/referee/field_event", "rm2027_interfaces/msg/FieldEvent", false);
@@ -762,6 +772,24 @@ RefereeSnapshot RosPorts::referee()
   auto result = ref_;
   // BBT 规则保留最后收到的比赛/资源快照；关键购买操作另查新鲜度。
   result.valid &= !(guard_enabled_ && sim_source_seen_);
+  if (!result.valid ||
+      input_age_locked("referee") + ref_.source_age_ms > cfg_.ref_stale_ms)
+  {
+    result.own_outpost_hp = result.enemy_outpost_hp = -1;
+    result.outpost_state_valid = false;
+  }
+  // After observing the actual HP source, its own validity governs these
+  // fields. A live aggregate timer must not revive an expired HP message.
+  if (have_robot_hp_)
+  {
+    const bool fresh_hp = !(guard_enabled_ && sim_source_seen_) &&
+                          input_age_locked("robot_hp") <= cfg_.ref_stale_ms;
+    const bool red = cfg_.own_faction == 1;
+    result.own_outpost_hp =
+        fresh_hp ? (red ? robot_hp_.outpost_r_hp : robot_hp_.outpost_b_hp) : -1;
+    result.enemy_outpost_hp =
+        fresh_hp ? (red ? robot_hp_.outpost_b_hp : robot_hp_.outpost_r_hp) : -1;
+  }
   return result;
 }
 
@@ -769,15 +797,51 @@ std::array<OutpostState, 2> RosPorts::outpost_status()
 {
   std::lock_guard<std::mutex> lock(mtx_);
   std::array<OutpostState, 2> posts{};
-  if ((guard_enabled_ && sim_source_seen_) ||
-      input_age_locked("outpost_status") + outpost_status_.source_age_ms > 2500.0) return posts;
-  const auto& m = outpost_status_;
-  const int r = cfg_.own_faction == 1 ? 0 : 1;
-  const int b = 1-r;
-  if (m.outpost_r_hp_valid) posts[r].hp = m.outpost_r_hp;
-  if (m.outpost_b_hp_valid) posts[b].hp = m.outpost_b_hp;
-  if (m.outpost_r_status_valid) posts[r].status = m.outpost_r_status;
-  if (m.outpost_b_status_valid) posts[b].status = m.outpost_b_status;
+  if (guard_enabled_ && sim_source_seen_)
+  {
+    return posts;
+  }
+  const auto& message = outpost_status_;
+  const int red_index = cfg_.own_faction == 1 ? 0 : 1;
+  const int blue_index = 1 - red_index;
+  const double local_age = input_age_locked("outpost_status");
+  const double units_age = local_age + message.source_age_ms;
+  const double activation_age = local_age + message.activation_source_age_ms;
+  if (units_age <= 2500.0)
+  {
+    posts[red_index].source_age_ms = posts[blue_index].source_age_ms = units_age;
+    if (message.outpost_r_hp_valid)
+    {
+      posts[red_index].hp = message.outpost_r_hp;
+    }
+    if (message.outpost_b_hp_valid)
+    {
+      posts[blue_index].hp = message.outpost_b_hp;
+    }
+    if (message.outpost_r_status_valid)
+    {
+      posts[red_index].status = message.outpost_r_status;
+    }
+    if (message.outpost_b_status_valid)
+    {
+      posts[blue_index].status = message.outpost_b_status;
+    }
+  }
+  if (activation_age <= 2500.0)
+  {
+    posts[red_index].activation_age_ms = posts[blue_index].activation_age_ms =
+        activation_age;
+    posts[red_index].activation_known = message.outpost_r_activation_known;
+    posts[blue_index].activation_known = message.outpost_b_activation_known;
+    if (message.outpost_r_activation_known)
+    {
+      posts[red_index].activation_time_s = message.outpost_r_activation_time_s;
+    }
+    if (message.outpost_b_activation_known)
+    {
+      posts[blue_index].activation_time_s = message.outpost_b_activation_time_s;
+    }
+  }
   return posts;
 }
 
@@ -953,13 +1017,28 @@ TacticalState RosPorts::tactical_state()
     t.mates_known = true;
     for (size_t i = 0; i < 3; ++i)
     {
-      t.mates_known &= std::isfinite(points[i].x) && std::isfinite(points[i].y);
-      t.mate_pos[i] = Vec2{points[i].x, points[i].y};
+      t.mate_position_known[i] =
+          std::isfinite(points[i].x) && std::isfinite(points[i].y) && points[i].x >= 0 &&
+          points[i].x <= 28 && points[i].y >= 0 && points[i].y <= 15;
+      t.mates_known &= t.mate_position_known[i];  // 旧v8线路维持原先的整体known语义
+      if (t.mate_position_known[i])
+      {
+        t.mate_pos[i] = Vec2{points[i].x, points[i].y};
+      }
     }
   }
   if (fresh("projectile_allowance")) t.fortress_allowance = allowance_.projectile_allowance_fortress;
   if (fresh("sentry_info"))
   {
+    t.can_free_respawn = sentry_info_.can_free_respawn;
+    t.can_buy_respawn = sentry_info_.can_buy_respawn;
+    t.respawn_cost_coin = sentry_info_.respawn_cost_coin;
+    t.posture_normal_remain_s = {double(sentry_info_.attack_pose_remain_s),
+                                 double(sentry_info_.defence_pose_remain_s),
+                                 double(sentry_info_.move_pose_remain_s)};
+    t.posture_strengthened_remain_s = {double(sentry_info_.strengthened_attack_remain_s),
+                                       double(sentry_info_.strengthened_defence_remain_s),
+                                       double(sentry_info_.strengthened_move_remain_s)};
     t.posture = sentry_info_.posture;
     t.strengthened = sentry_info_.posture_strengthened;
     t.out_of_combat = sentry_info_.out_of_combat;
@@ -1019,7 +1098,19 @@ int RosPorts::current_region()
 double RosPorts::own_base_hp()
 {
   std::lock_guard<std::mutex> lock(mtx_);
-  return input_age_locked("referee") <= cfg_.ref_stale_ms && std::isfinite(base_hp_) ? base_hp_ : -1.0;
+  if (guard_enabled_ && sim_source_seen_)
+  {
+    return -1;
+  }
+  if (have_robot_hp_)
+  {
+    return input_age_locked("robot_hp") <= cfg_.ref_stale_ms ? robot_hp_.ally_base_hp
+                                                             : -1;
+  }
+  return input_age_locked("referee") + ref_.source_age_ms <= cfg_.ref_stale_ms &&
+                 std::isfinite(base_hp_)
+             ? base_hp_
+             : -1.0;
 }
 
 // 读己方前哨的阵地控制度。
@@ -1030,7 +1121,20 @@ double RosPorts::own_base_hp()
 double RosPorts::own_control_deg()
 {
   std::lock_guard<std::mutex> lock(mtx_);
-  return input_age_locked("referee") <= cfg_.ref_stale_ms && std::isfinite(control_deg_) ? control_deg_ : -1.0;
+  if (guard_enabled_ && sim_source_seen_)
+  {
+    return -1;
+  }
+  if (have_robot_hp_)
+  {
+    return input_age_locked("robot_hp") <= cfg_.ref_stale_ms
+               ? robot_hp_.ally_control_degree
+               : -1;
+  }
+  return input_age_locked("referee") + ref_.source_age_ms <= cfg_.ref_stale_ms &&
+                 std::isfinite(control_deg_)
+             ? control_deg_
+             : -1.0;
 }
 
 // ------------------------------------------------------------------ 接口统计
