@@ -1,0 +1,3755 @@
+{
+  "source_replay": "/home/chengdong/27BT-UC-simside/runs/referee_nav_final_red_20261101/1_enemy_near_tunnel_forward_red/replay.json",
+  "source_sha256": "d67929115b20242e896a35230401c992dd05c53943bd016a5f64a60f65df98de",
+  "engine_hash": "fcfdc71504531b880475094adf7406740045226e403b96db3795a7da68643ace",
+  "rules_hash": "b407ed21705f2acff9ef418ac86133875fb7a9aba01c15cfeda53c17b7ab286a",
+  "source_frame": "arena",
+  "plot_transform": "referee_field = (x, 15-y)",
+  "note": "Existing recorded static geometry; not a new simulation or official surveyed coordinates.",
+  "arena": {
+    "width": 28.0,
+    "height": 15.0,
+    "zones": [
+      {
+        "id": "red_high_point",
+        "kind": "high_point",
+        "owner": "red",
+        "polygon": [
+          [
+            0.7999999999999999,
+            1.8199999999999998
+          ],
+          [
+            2.04,
+            1.8199999999999998
+          ],
+          [
+            2.42,
+            2.1999999999999997
+          ],
+          [
+            2.42,
+            3.44
+          ],
+          [
+            2.04,
+            3.82
+          ],
+          [
+            0.7999999999999999,
+            3.82
+          ],
+          [
+            0.41999999999999993,
+            3.44
+          ],
+          [
+            0.41999999999999993,
+            2.1999999999999997
+          ]
+        ],
+        "radius": 1.0,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 1.42,
+        "y": 2.82
+      },
+      {
+        "id": "red_base",
+        "kind": "base",
+        "owner": "red",
+        "polygon": [
+          [
+            2.208,
+            5.4775
+          ],
+          [
+            4.245,
+            6.654
+          ],
+          [
+            4.245,
+            8.346
+          ],
+          [
+            2.208,
+            9.5225
+          ],
+          [
+            0.77,
+            8.6925
+          ],
+          [
+            0.77,
+            6.3075
+          ]
+        ],
+        "radius": 1.8,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 2.411,
+        "y": 7.5
+      },
+      {
+        "id": "red_fortress",
+        "kind": "fortress",
+        "owner": "red",
+        "polygon": [
+          [
+            7.2239831544534665,
+            7.5
+          ],
+          [
+            6.897491577226734,
+            8.0655
+          ],
+          [
+            6.244508422773267,
+            8.0655
+          ],
+          [
+            5.918016845546533,
+            7.5
+          ],
+          [
+            6.244508422773266,
+            6.9345
+          ],
+          [
+            6.897491577226734,
+            6.9345
+          ]
+        ],
+        "radius": 0.56,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 6.571,
+        "y": 7.5
+      },
+      {
+        "id": "red_supply",
+        "kind": "supply",
+        "owner": "red",
+        "polygon": [
+          [
+            0.0,
+            11.805
+          ],
+          [
+            2.662,
+            11.805
+          ],
+          [
+            3.51,
+            12.296
+          ],
+          [
+            3.51,
+            15.0
+          ],
+          [
+            0.0,
+            15.0
+          ]
+        ],
+        "radius": 0.9,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 1.4,
+        "y": 13.0
+      },
+      {
+        "id": "red_resource",
+        "kind": "resource",
+        "owner": "red",
+        "radius": 0.55,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 1.2,
+        "y": 13.85
+      },
+      {
+        "id": "red_workbench",
+        "kind": "workbench",
+        "owner": "red",
+        "radius": 0.45,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 1.22,
+        "y": 12.825
+      },
+      {
+        "id": "red_outpost",
+        "kind": "outpost",
+        "owner": "red",
+        "polygon": [
+          [
+            10.59,
+            10.395
+          ],
+          [
+            11.553,
+            10.395
+          ],
+          [
+            11.82,
+            11.01
+          ],
+          [
+            11.81,
+            11.765
+          ],
+          [
+            11.27,
+            12.31
+          ],
+          [
+            10.47,
+            12.315
+          ],
+          [
+            10.62,
+            11.71
+          ],
+          [
+            10.62,
+            10.99
+          ]
+        ],
+        "radius": 0.85,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 10.975999999999999,
+        "y": 11.4
+      },
+      {
+        "crossing": "highland",
+        "group": "red_highland",
+        "id": "red_central",
+        "kind": "central",
+        "order": 1,
+        "owner": "red",
+        "polygon": [
+          [
+            12.392,
+            2.66
+          ],
+          [
+            12.63,
+            2.66
+          ],
+          [
+            12.62,
+            3.842
+          ],
+          [
+            11.19,
+            5.867
+          ],
+          [
+            11.19,
+            9.569
+          ],
+          [
+            11.553,
+            10.395
+          ],
+          [
+            10.59,
+            10.395
+          ],
+          [
+            10.355,
+            9.857
+          ],
+          [
+            10.355,
+            5.582
+          ]
+        ],
+        "radius": 0.55,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 10.8,
+        "y": 7.5
+      },
+      {
+        "group": "red_highland",
+        "id": "red_highland_low",
+        "kind": "highland",
+        "order": 0,
+        "owner": "red",
+        "polygon": [
+          [
+            8.35,
+            6.08
+          ],
+          [
+            9.18,
+            6.08
+          ],
+          [
+            9.18,
+            8.92
+          ],
+          [
+            8.35,
+            8.92
+          ]
+        ],
+        "radius": 0.4,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 8.765,
+        "y": 7.5
+      },
+      {
+        "id": "red_assembly",
+        "kind": "assembly",
+        "owner": "red",
+        "radius": 0.65,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 13.335319625684646,
+        "y": 6.835319625684646
+      },
+      {
+        "group": "red_road",
+        "id": "red_road_0",
+        "kind": "road",
+        "order": 0,
+        "owner": null,
+        "polygon": [
+          [
+            7.742,
+            12.24
+          ],
+          [
+            8.776,
+            12.24
+          ],
+          [
+            8.776,
+            12.83
+          ],
+          [
+            7.742,
+            12.83
+          ]
+        ],
+        "radius": 0.35,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 8.259,
+        "y": 12.535
+      },
+      {
+        "group": "red_road",
+        "id": "red_road_1",
+        "kind": "road",
+        "order": 1,
+        "owner": null,
+        "polygon": [
+          [
+            7.742,
+            13.098
+          ],
+          [
+            8.776,
+            13.098
+          ],
+          [
+            8.776,
+            13.678
+          ],
+          [
+            7.742,
+            13.678
+          ]
+        ],
+        "radius": 0.35,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 8.259,
+        "y": 13.388000000000002
+      },
+      {
+        "group": "red_road_tunnel",
+        "id": "red_road_tunnel_0",
+        "kind": "tunnel",
+        "order": 0,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 9.32,
+        "y": 12.33
+      },
+      {
+        "group": "red_road_tunnel",
+        "id": "red_road_tunnel_1",
+        "kind": "tunnel",
+        "order": 1,
+        "owner": null,
+        "radius": 0.17,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 9.32,
+        "y": 12.735
+      },
+      {
+        "card_z_m": 0.244254207,
+        "group": "red_road_tunnel",
+        "id": "red_road_tunnel_2",
+        "kind": "tunnel",
+        "order": 2,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 9.32,
+        "y": 13.31
+      },
+      {
+        "card_z_m": 0.03993353,
+        "group": "red_near_tunnel",
+        "id": "red_near_tunnel_0",
+        "kind": "tunnel",
+        "order": 0,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.36,
+        "y": 13.475
+      },
+      {
+        "card_z_m": 0.03993353,
+        "group": "red_near_tunnel",
+        "id": "red_near_tunnel_1",
+        "kind": "tunnel",
+        "order": 1,
+        "owner": null,
+        "radius": 0.17,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.92,
+        "y": 13.475
+      },
+      {
+        "card_z_m": 0.03993353,
+        "group": "red_near_tunnel",
+        "id": "red_near_tunnel_2",
+        "kind": "tunnel",
+        "order": 2,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 15.5,
+        "y": 13.475
+      },
+      {
+        "card_z_m": 0.214925975,
+        "group": "red_far_tunnel",
+        "id": "red_far_tunnel_0",
+        "kind": "tunnel",
+        "order": 0,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 13.4,
+        "y": 14.43
+      },
+      {
+        "card_z_m": 0.214925975,
+        "group": "red_far_tunnel",
+        "id": "red_far_tunnel_1",
+        "kind": "tunnel",
+        "order": 1,
+        "owner": null,
+        "radius": 0.17,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.0,
+        "y": 14.43
+      },
+      {
+        "card_z_m": 0.214925975,
+        "group": "red_far_tunnel",
+        "id": "red_far_tunnel_2",
+        "kind": "tunnel",
+        "order": 2,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.6,
+        "y": 14.43
+      },
+      {
+        "id": "blue_high_point",
+        "kind": "high_point",
+        "owner": "blue",
+        "polygon": [
+          [
+            27.2,
+            13.18
+          ],
+          [
+            25.96,
+            13.18
+          ],
+          [
+            25.58,
+            12.8
+          ],
+          [
+            25.58,
+            11.56
+          ],
+          [
+            25.96,
+            11.18
+          ],
+          [
+            27.2,
+            11.18
+          ],
+          [
+            27.58,
+            11.56
+          ],
+          [
+            27.58,
+            12.8
+          ]
+        ],
+        "radius": 1.0,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 26.58,
+        "y": 12.18
+      },
+      {
+        "id": "blue_base",
+        "kind": "base",
+        "owner": "blue",
+        "polygon": [
+          [
+            25.792,
+            9.5225
+          ],
+          [
+            23.755,
+            8.346
+          ],
+          [
+            23.755,
+            6.654
+          ],
+          [
+            25.792,
+            5.4775
+          ],
+          [
+            27.23,
+            6.3075
+          ],
+          [
+            27.23,
+            8.6925
+          ]
+        ],
+        "radius": 1.8,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 25.589,
+        "y": 7.5
+      },
+      {
+        "id": "blue_fortress",
+        "kind": "fortress",
+        "owner": "blue",
+        "polygon": [
+          [
+            22.081983154453464,
+            7.5
+          ],
+          [
+            21.75549157722673,
+            8.0655
+          ],
+          [
+            21.102508422773266,
+            8.0655
+          ],
+          [
+            20.776016845546533,
+            7.5
+          ],
+          [
+            21.102508422773266,
+            6.9345
+          ],
+          [
+            21.75549157722673,
+            6.9345
+          ]
+        ],
+        "radius": 0.56,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 21.429,
+        "y": 7.5
+      },
+      {
+        "id": "blue_supply",
+        "kind": "supply",
+        "owner": "blue",
+        "polygon": [
+          [
+            28.0,
+            3.195
+          ],
+          [
+            25.338,
+            3.195
+          ],
+          [
+            24.49,
+            2.704
+          ],
+          [
+            24.49,
+            0.0
+          ],
+          [
+            28.0,
+            0.0
+          ]
+        ],
+        "radius": 0.9,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 26.6,
+        "y": 2.0
+      },
+      {
+        "id": "blue_resource",
+        "kind": "resource",
+        "owner": "blue",
+        "radius": 0.55,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 26.8,
+        "y": 1.15
+      },
+      {
+        "id": "blue_workbench",
+        "kind": "workbench",
+        "owner": "blue",
+        "radius": 0.45,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 26.78,
+        "y": 2.175
+      },
+      {
+        "id": "blue_outpost",
+        "kind": "outpost",
+        "owner": "blue",
+        "polygon": [
+          [
+            17.41,
+            4.605
+          ],
+          [
+            16.447,
+            4.605
+          ],
+          [
+            16.18,
+            3.99
+          ],
+          [
+            16.19,
+            3.235
+          ],
+          [
+            16.73,
+            2.69
+          ],
+          [
+            17.53,
+            2.685
+          ],
+          [
+            17.38,
+            3.29
+          ],
+          [
+            17.38,
+            4.01
+          ]
+        ],
+        "radius": 0.85,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 17.024,
+        "y": 3.6
+      },
+      {
+        "crossing": "highland",
+        "group": "blue_highland",
+        "id": "blue_central",
+        "kind": "central",
+        "order": 1,
+        "owner": "blue",
+        "polygon": [
+          [
+            15.608,
+            12.34
+          ],
+          [
+            15.37,
+            12.34
+          ],
+          [
+            15.38,
+            11.158
+          ],
+          [
+            16.81,
+            9.133
+          ],
+          [
+            16.81,
+            5.431
+          ],
+          [
+            16.447,
+            4.605
+          ],
+          [
+            17.41,
+            4.605
+          ],
+          [
+            17.645,
+            5.143
+          ],
+          [
+            17.645,
+            9.418
+          ]
+        ],
+        "radius": 0.55,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 17.2,
+        "y": 7.5
+      },
+      {
+        "group": "blue_highland",
+        "id": "blue_highland_low",
+        "kind": "highland",
+        "order": 0,
+        "owner": "blue",
+        "polygon": [
+          [
+            19.65,
+            8.92
+          ],
+          [
+            18.82,
+            8.92
+          ],
+          [
+            18.82,
+            6.08
+          ],
+          [
+            19.65,
+            6.08
+          ]
+        ],
+        "radius": 0.4,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 19.235,
+        "y": 7.5
+      },
+      {
+        "id": "blue_assembly",
+        "kind": "assembly",
+        "owner": "blue",
+        "radius": 0.65,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.664680374315354,
+        "y": 8.164680374315354
+      },
+      {
+        "group": "blue_road",
+        "id": "blue_road_0",
+        "kind": "road",
+        "order": 0,
+        "owner": null,
+        "polygon": [
+          [
+            20.258,
+            2.76
+          ],
+          [
+            19.224,
+            2.76
+          ],
+          [
+            19.224,
+            2.17
+          ],
+          [
+            20.258,
+            2.17
+          ]
+        ],
+        "radius": 0.35,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 19.741,
+        "y": 2.465
+      },
+      {
+        "group": "blue_road",
+        "id": "blue_road_1",
+        "kind": "road",
+        "order": 1,
+        "owner": null,
+        "polygon": [
+          [
+            20.258,
+            1.902
+          ],
+          [
+            19.224,
+            1.902
+          ],
+          [
+            19.224,
+            1.322
+          ],
+          [
+            20.258,
+            1.322
+          ]
+        ],
+        "radius": 0.35,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 19.741,
+        "y": 1.612
+      },
+      {
+        "group": "blue_road_tunnel",
+        "id": "blue_road_tunnel_0",
+        "kind": "tunnel",
+        "order": 0,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 18.68,
+        "y": 2.67
+      },
+      {
+        "group": "blue_road_tunnel",
+        "id": "blue_road_tunnel_1",
+        "kind": "tunnel",
+        "order": 1,
+        "owner": null,
+        "radius": 0.17,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 18.68,
+        "y": 2.265
+      },
+      {
+        "card_z_m": 0.244254207,
+        "group": "blue_road_tunnel",
+        "id": "blue_road_tunnel_2",
+        "kind": "tunnel",
+        "order": 2,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 18.68,
+        "y": 1.69
+      },
+      {
+        "card_z_m": 0.03993353,
+        "group": "blue_near_tunnel",
+        "id": "blue_near_tunnel_0",
+        "kind": "tunnel",
+        "order": 0,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 13.64,
+        "y": 1.525
+      },
+      {
+        "card_z_m": 0.03993353,
+        "group": "blue_near_tunnel",
+        "id": "blue_near_tunnel_1",
+        "kind": "tunnel",
+        "order": 1,
+        "owner": null,
+        "radius": 0.17,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 13.08,
+        "y": 1.525
+      },
+      {
+        "card_z_m": 0.03993353,
+        "group": "blue_near_tunnel",
+        "id": "blue_near_tunnel_2",
+        "kind": "tunnel",
+        "order": 2,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 12.5,
+        "y": 1.525
+      },
+      {
+        "card_z_m": 0.214925975,
+        "group": "blue_far_tunnel",
+        "id": "blue_far_tunnel_0",
+        "kind": "tunnel",
+        "order": 0,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.6,
+        "y": 0.57
+      },
+      {
+        "card_z_m": 0.214925975,
+        "group": "blue_far_tunnel",
+        "id": "blue_far_tunnel_1",
+        "kind": "tunnel",
+        "order": 1,
+        "owner": null,
+        "radius": 0.17,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 14.0,
+        "y": 0.57
+      },
+      {
+        "card_z_m": 0.214925975,
+        "group": "blue_far_tunnel",
+        "id": "blue_far_tunnel_2",
+        "kind": "tunnel",
+        "order": 2,
+        "owner": null,
+        "radius": 0.3,
+        "source": "2027 chapter 4 placement + figure 5-23 buff-card outline",
+        "x": 13.4,
+        "y": 0.57
+      }
+    ],
+    "terrain": [
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.3,
+        "h": 9.702000000000002,
+        "id": "central_highland",
+        "kind": "platform",
+        "polygon": [
+          [
+            11.9602,
+            2.649
+          ],
+          [
+            9.99,
+            5.4729
+          ],
+          [
+            9.99,
+            9.929
+          ],
+          [
+            10.455,
+            10.993
+          ],
+          [
+            10.455,
+            11.695
+          ],
+          [
+            10.0174,
+            12.351
+          ],
+          [
+            16.0398,
+            12.351
+          ],
+          [
+            18.01,
+            9.5271
+          ],
+          [
+            18.01,
+            5.071
+          ],
+          [
+            17.545,
+            4.007
+          ],
+          [
+            17.545,
+            3.305
+          ],
+          [
+            17.9826,
+            2.649
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 8.020000000000001,
+        "x": 9.99,
+        "y": 2.649
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.2,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.3,
+        "h": 0.5549999999999997,
+        "id": "central_red_end_slope",
+        "kind": "ramp",
+        "polygon": [
+          [
+            10.0174,
+            12.351
+          ],
+          [
+            16.0398,
+            12.351
+          ],
+          [
+            15.6526,
+            12.906
+          ],
+          [
+            9.6473,
+            12.906
+          ]
+        ],
+        "ramp_end": [
+          12.6499,
+          12.351
+        ],
+        "ramp_start": [
+          12.6499,
+          12.906
+        ],
+        "slope_deg": 10.214,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 6.3925,
+        "x": 9.6473,
+        "y": 12.351
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 4.4561,
+        "id": "central_red_band",
+        "kind": "platform",
+        "polygon": [
+          [
+            9.182,
+            6.631
+          ],
+          [
+            9.99,
+            5.4729
+          ],
+          [
+            9.99,
+            9.929
+          ],
+          [
+            9.182,
+            8.08
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 0.8079999999999998,
+        "x": 9.182,
+        "y": 5.4729
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 2.99,
+        "id": "central_red_rim",
+        "kind": "platform",
+        "polygon": [
+          [
+            9.99,
+            5.99
+          ],
+          [
+            10.14,
+            5.99
+          ],
+          [
+            10.14,
+            8.98
+          ],
+          [
+            9.99,
+            8.98
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 0.15000000000000036,
+        "x": 9.99,
+        "y": 5.99
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.2,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.3,
+        "h": 0.5550000000000002,
+        "id": "central_blue_end_slope",
+        "kind": "ramp",
+        "polygon": [
+          [
+            17.9826,
+            2.649
+          ],
+          [
+            11.9602,
+            2.649
+          ],
+          [
+            12.3474,
+            2.094
+          ],
+          [
+            18.3527,
+            2.094
+          ]
+        ],
+        "ramp_end": [
+          15.3501,
+          2.649
+        ],
+        "ramp_start": [
+          15.3501,
+          2.094
+        ],
+        "slope_deg": 10.214,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 6.392499999999998,
+        "x": 11.9602,
+        "y": 2.094
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 4.456100000000001,
+        "id": "central_blue_band",
+        "kind": "platform",
+        "polygon": [
+          [
+            18.818,
+            8.369
+          ],
+          [
+            18.01,
+            9.5271
+          ],
+          [
+            18.01,
+            5.071
+          ],
+          [
+            18.818,
+            6.92
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 0.8079999999999998,
+        "x": 18.01,
+        "y": 5.071
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 2.99,
+        "id": "central_blue_rim",
+        "kind": "platform",
+        "polygon": [
+          [
+            18.01,
+            9.01
+          ],
+          [
+            17.86,
+            9.01
+          ],
+          [
+            17.86,
+            6.02
+          ],
+          [
+            18.01,
+            6.02
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 50,
+        "speed_multiplier": 1.0,
+        "w": 0.15000000000000213,
+        "x": 17.86,
+        "y": 6.02
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.3,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.4704630109478456,
+        "elevation": 0.4,
+        "h": 3.2526911934581193,
+        "id": "assembly_plinth",
+        "kind": "bevel",
+        "polygon": [
+          [
+            13.85857864376269,
+            5.87365440327094
+          ],
+          [
+            14.353553390593273,
+            5.873654403270941
+          ],
+          [
+            15.62634559672906,
+            7.146446609406727
+          ],
+          [
+            15.62634559672906,
+            7.641421356237309
+          ],
+          [
+            14.14142135623731,
+            9.12634559672906
+          ],
+          [
+            13.646446609406727,
+            9.12634559672906
+          ],
+          [
+            12.37365440327094,
+            7.853553390593274
+          ],
+          [
+            12.37365440327094,
+            7.358578643762691
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 51,
+        "speed_multiplier": 1.0,
+        "w": 3.2526911934581193,
+        "x": 12.37365440327094,
+        "y": 5.87365440327094
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 4.131,
+        "id": "red_trapezoid",
+        "kind": "platform",
+        "polygon": [
+          [
+            3.13,
+            0.0
+          ],
+          [
+            12.529,
+            0.0
+          ],
+          [
+            12.529,
+            1.14
+          ],
+          [
+            9.812000000000001,
+            1.14
+          ],
+          [
+            7.716,
+            4.131
+          ],
+          [
+            3.13,
+            4.131
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 49,
+        "speed_multiplier": 1.0,
+        "w": 9.399000000000001,
+        "x": 3.13,
+        "y": 0.0
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.4711999999999996,
+        "id": "red_trapezoid_23_bottom",
+        "kind": "ramp",
+        "polygon": [
+          [
+            3.13,
+            4.131
+          ],
+          [
+            7.716,
+            4.131
+          ],
+          [
+            7.9612,
+            4.6022
+          ],
+          [
+            3.13,
+            4.6022
+          ]
+        ],
+        "ramp_end": [
+          5.423,
+          4.131
+        ],
+        "ramp_start": [
+          5.423,
+          4.6022
+        ],
+        "slope_deg": 23.0,
+        "source_page": 49,
+        "speed_multiplier": 1.0,
+        "w": 4.8312,
+        "x": 3.13,
+        "y": 4.131
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 3.4622,
+        "id": "red_trapezoid_23",
+        "kind": "ramp",
+        "polygon": [
+          [
+            7.716,
+            4.131
+          ],
+          [
+            9.812,
+            1.14
+          ],
+          [
+            10.3873,
+            1.14
+          ],
+          [
+            7.9612,
+            4.6022
+          ]
+        ],
+        "ramp_end": [
+          8.764,
+          2.6355
+        ],
+        "ramp_start": [
+          9.1499,
+          2.9059
+        ],
+        "slope_deg": 23.0,
+        "source_page": 49,
+        "speed_multiplier": 1.0,
+        "w": 2.6712999999999996,
+        "x": 7.716,
+        "y": 1.14
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.8,
+        "h": 3.37,
+        "id": "red_high_point",
+        "kind": "platform",
+        "polygon": [
+          [
+            0.05,
+            1.45
+          ],
+          [
+            2.26,
+            1.45
+          ],
+          [
+            2.71,
+            1.9
+          ],
+          [
+            2.71,
+            2.22
+          ],
+          [
+            2.51,
+            2.22
+          ],
+          [
+            2.51,
+            3.42
+          ],
+          [
+            2.71,
+            3.42
+          ],
+          [
+            2.71,
+            3.92
+          ],
+          [
+            2.633,
+            4.009
+          ],
+          [
+            2.633,
+            4.82
+          ],
+          [
+            2.02,
+            4.82
+          ],
+          [
+            2.02,
+            3.92
+          ],
+          [
+            0.82,
+            3.92
+          ],
+          [
+            0.82,
+            4.82
+          ],
+          [
+            0.4,
+            4.82
+          ],
+          [
+            0.05,
+            4.47
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 2.66,
+        "x": 0.05,
+        "y": 1.45
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.6,
+        "h": 1.1999999999999997,
+        "id": "red_high_point_step_0",
+        "kind": "platform",
+        "polygon": [
+          [
+            2.51,
+            2.22
+          ],
+          [
+            2.82,
+            2.22
+          ],
+          [
+            2.82,
+            3.42
+          ],
+          [
+            2.51,
+            3.42
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 0.31000000000000005,
+        "x": 2.51,
+        "y": 2.22
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 4.72,
+        "id": "red_high_point_ledge",
+        "kind": "platform",
+        "polygon": [
+          [
+            2.82,
+            0.0
+          ],
+          [
+            3.13,
+            0.0
+          ],
+          [
+            3.13,
+            4.57
+          ],
+          [
+            2.98,
+            4.72
+          ],
+          [
+            2.82,
+            4.72
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 0.31000000000000005,
+        "x": 2.82,
+        "y": 0.0
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.6,
+        "h": 0.2999999999999998,
+        "id": "red_high_point_south_step_0",
+        "kind": "platform",
+        "polygon": [
+          [
+            0.82,
+            3.92
+          ],
+          [
+            2.02,
+            3.92
+          ],
+          [
+            2.02,
+            4.22
+          ],
+          [
+            0.82,
+            4.22
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 1.2000000000000002,
+        "x": 0.82,
+        "y": 3.92
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 0.2999999999999998,
+        "id": "red_high_point_south_step_1",
+        "kind": "platform",
+        "polygon": [
+          [
+            0.82,
+            4.22
+          ],
+          [
+            2.02,
+            4.22
+          ],
+          [
+            2.02,
+            4.52
+          ],
+          [
+            0.82,
+            4.52
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 1.2000000000000002,
+        "x": 0.82,
+        "y": 4.22
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.3000000000000007,
+        "id": "red_high_point_south_step_2",
+        "kind": "platform",
+        "polygon": [
+          [
+            0.82,
+            4.52
+          ],
+          [
+            2.02,
+            4.52
+          ],
+          [
+            2.02,
+            4.82
+          ],
+          [
+            0.82,
+            4.82
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 1.2000000000000002,
+        "x": 0.82,
+        "y": 4.52
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 3.801,
+        "id": "red_road",
+        "kind": "platform",
+        "polygon": [
+          [
+            3.71,
+            11.199
+          ],
+          [
+            5.568,
+            11.199
+          ],
+          [
+            6.343999999999999,
+            12.76
+          ],
+          [
+            6.343999999999999,
+            12.91
+          ],
+          [
+            13.276089,
+            12.91
+          ],
+          [
+            13.276089,
+            13.875
+          ],
+          [
+            12.57,
+            13.875
+          ],
+          [
+            12.57,
+            15.0
+          ],
+          [
+            3.71,
+            15.0
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 9.566089000000002,
+        "x": 3.71,
+        "y": 11.199
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 1.561,
+        "id": "red_road_slope",
+        "kind": "ramp",
+        "polygon": [
+          [
+            5.568,
+            11.199
+          ],
+          [
+            6.835,
+            11.199
+          ],
+          [
+            7.612,
+            12.76
+          ],
+          [
+            6.344,
+            12.76
+          ]
+        ],
+        "ramp_end": [
+          6.2076,
+          12.4845
+        ],
+        "ramp_start": [
+          7.2235,
+          11.9795
+        ],
+        "slope_deg": 9.998,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 2.0440000000000005,
+        "x": 5.568,
+        "y": 11.199
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.07,
+        "bump_pitch": 0.24,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 2.09,
+        "id": "red_road_bumps",
+        "kind": "bumps",
+        "polygon": [
+          [
+            5.21,
+            12.91
+          ],
+          [
+            7.609999999999999,
+            12.91
+          ],
+          [
+            7.609999999999999,
+            15.0
+          ],
+          [
+            5.21,
+            15.0
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 58,
+        "speed_multiplier": 0.82,
+        "w": 2.3999999999999995,
+        "x": 5.21,
+        "y": 12.91
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.7464100000000009,
+        "id": "red_road_tunnel_ramp",
+        "kind": "ramp",
+        "polygon": [
+          [
+            8.82,
+            12.16359
+          ],
+          [
+            8.82,
+            12.91
+          ],
+          [
+            9.82,
+            12.91
+          ],
+          [
+            9.82,
+            12.16359
+          ]
+        ],
+        "ramp_end": [
+          9.32,
+          12.91
+        ],
+        "ramp_start": [
+          9.32,
+          12.16359
+        ],
+        "slope_deg": 15.000003099522207,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 1.0,
+        "x": 8.82,
+        "y": 12.16359
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.9549999999999983,
+        "id": "red_near_tunnel_access",
+        "kind": "ramp",
+        "polygon": [
+          [
+            14.305,
+            12.920000000000002
+          ],
+          [
+            13.276089,
+            12.920000000000002
+          ],
+          [
+            13.276089,
+            13.875
+          ],
+          [
+            14.305,
+            13.875
+          ]
+        ],
+        "ramp_end": [
+          13.276089,
+          13.3975
+        ],
+        "ramp_start": [
+          14.305,
+          13.3975
+        ],
+        "slope_deg": 10.999997947286012,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 1.028910999999999,
+        "x": 13.276089,
+        "y": 12.920000000000002
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 1.1099999999999994,
+        "id": "red_far_tunnel_floor",
+        "kind": "platform",
+        "polygon": [
+          [
+            12.57,
+            13.875
+          ],
+          [
+            15.47,
+            13.875
+          ],
+          [
+            15.47,
+            14.985
+          ],
+          [
+            12.57,
+            14.985
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 59,
+        "speed_multiplier": 1.0,
+        "w": 2.9000000000000004,
+        "x": 12.57,
+        "y": 13.875
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.4121216129181933,
+        "elevation": 0.15,
+        "h": 2.1069999999999993,
+        "id": "red_fortress",
+        "kind": "bevel",
+        "polygon": [
+          [
+            7.787477017182542,
+            7.5
+          ],
+          [
+            7.17923850859127,
+            8.5535
+          ],
+          [
+            5.962761491408729,
+            8.5535
+          ],
+          [
+            5.354522982817458,
+            7.5
+          ],
+          [
+            5.962761491408728,
+            6.4465
+          ],
+          [
+            7.17923850859127,
+            6.4465
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 48,
+        "speed_multiplier": 1.0,
+        "w": 2.4329540343650837,
+        "x": 5.354522982817458,
+        "y": 6.4465
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 1.6090000000000009,
+        "id": "red_base_pedestal",
+        "kind": "platform",
+        "polygon": [
+          [
+            1.4745,
+            7.3605
+          ],
+          [
+            1.8639999999999999,
+            6.6955
+          ],
+          [
+            2.958,
+            6.6955
+          ],
+          [
+            3.3475,
+            7.3605
+          ],
+          [
+            2.797,
+            8.3045
+          ],
+          [
+            2.025,
+            8.3045
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 37,
+        "speed_multiplier": 1.0,
+        "w": 1.8730000000000002,
+        "x": 1.4745,
+        "y": 6.6955
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 0.6600000000000001,
+        "id": "red_outpost_pedestal",
+        "kind": "platform",
+        "polygon": [
+          [
+            11.306,
+            11.4
+          ],
+          [
+            11.20934523779156,
+            11.633345237791561
+          ],
+          [
+            10.975999999999999,
+            11.73
+          ],
+          [
+            10.742654762208439,
+            11.633345237791561
+          ],
+          [
+            10.645999999999999,
+            11.4
+          ],
+          [
+            10.742654762208439,
+            11.16665476220844
+          ],
+          [
+            10.975999999999999,
+            11.07
+          ],
+          [
+            11.20934523779156,
+            11.16665476220844
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 56,
+        "speed_multiplier": 1.0,
+        "w": 0.6600000000000001,
+        "x": 10.645999999999999,
+        "y": 11.07
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 4.131,
+        "id": "blue_trapezoid",
+        "kind": "platform",
+        "polygon": [
+          [
+            24.87,
+            15.0
+          ],
+          [
+            15.471,
+            15.0
+          ],
+          [
+            15.471,
+            13.86
+          ],
+          [
+            18.188,
+            13.86
+          ],
+          [
+            20.284,
+            10.869
+          ],
+          [
+            24.87,
+            10.869
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 49,
+        "speed_multiplier": 1.0,
+        "w": 9.399000000000001,
+        "x": 15.471,
+        "y": 10.869
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.4711999999999996,
+        "id": "blue_trapezoid_23_bottom",
+        "kind": "ramp",
+        "polygon": [
+          [
+            24.87,
+            10.869
+          ],
+          [
+            20.284,
+            10.869
+          ],
+          [
+            20.0388,
+            10.3978
+          ],
+          [
+            24.87,
+            10.3978
+          ]
+        ],
+        "ramp_end": [
+          22.577,
+          10.869
+        ],
+        "ramp_start": [
+          22.577,
+          10.3978
+        ],
+        "slope_deg": 23.0,
+        "source_page": 49,
+        "speed_multiplier": 1.0,
+        "w": 4.831200000000003,
+        "x": 20.0388,
+        "y": 10.3978
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 3.4621999999999993,
+        "id": "blue_trapezoid_23",
+        "kind": "ramp",
+        "polygon": [
+          [
+            20.284,
+            10.869
+          ],
+          [
+            18.188,
+            13.86
+          ],
+          [
+            17.6127,
+            13.86
+          ],
+          [
+            20.0388,
+            10.3978
+          ]
+        ],
+        "ramp_end": [
+          19.236,
+          12.3645
+        ],
+        "ramp_start": [
+          18.8501,
+          12.0941
+        ],
+        "slope_deg": 23.0,
+        "source_page": 49,
+        "speed_multiplier": 1.0,
+        "w": 2.6712999999999987,
+        "x": 17.6127,
+        "y": 10.3978
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.8,
+        "h": 3.370000000000001,
+        "id": "blue_high_point",
+        "kind": "platform",
+        "polygon": [
+          [
+            27.95,
+            13.55
+          ],
+          [
+            25.74,
+            13.55
+          ],
+          [
+            25.29,
+            13.1
+          ],
+          [
+            25.29,
+            12.78
+          ],
+          [
+            25.49,
+            12.78
+          ],
+          [
+            25.49,
+            11.58
+          ],
+          [
+            25.29,
+            11.58
+          ],
+          [
+            25.29,
+            11.08
+          ],
+          [
+            25.367,
+            10.991
+          ],
+          [
+            25.367,
+            10.18
+          ],
+          [
+            25.98,
+            10.18
+          ],
+          [
+            25.98,
+            11.08
+          ],
+          [
+            27.18,
+            11.08
+          ],
+          [
+            27.18,
+            10.18
+          ],
+          [
+            27.6,
+            10.18
+          ],
+          [
+            27.95,
+            10.53
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 2.66,
+        "x": 25.29,
+        "y": 10.18
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.6,
+        "h": 1.1999999999999993,
+        "id": "blue_high_point_step_0",
+        "kind": "platform",
+        "polygon": [
+          [
+            25.49,
+            12.78
+          ],
+          [
+            25.18,
+            12.78
+          ],
+          [
+            25.18,
+            11.58
+          ],
+          [
+            25.49,
+            11.58
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 0.3099999999999987,
+        "x": 25.18,
+        "y": 11.58
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 4.720000000000001,
+        "id": "blue_high_point_ledge",
+        "kind": "platform",
+        "polygon": [
+          [
+            25.18,
+            15.0
+          ],
+          [
+            24.87,
+            15.0
+          ],
+          [
+            24.87,
+            10.43
+          ],
+          [
+            25.02,
+            10.28
+          ],
+          [
+            25.18,
+            10.28
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 0.3099999999999987,
+        "x": 24.87,
+        "y": 10.28
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.6,
+        "h": 0.3000000000000007,
+        "id": "blue_high_point_south_step_0",
+        "kind": "platform",
+        "polygon": [
+          [
+            27.18,
+            11.08
+          ],
+          [
+            25.98,
+            11.08
+          ],
+          [
+            25.98,
+            10.78
+          ],
+          [
+            27.18,
+            10.78
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 1.1999999999999993,
+        "x": 25.98,
+        "y": 10.78
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 0.29999999999999893,
+        "id": "blue_high_point_south_step_1",
+        "kind": "platform",
+        "polygon": [
+          [
+            27.18,
+            10.78
+          ],
+          [
+            25.98,
+            10.78
+          ],
+          [
+            25.98,
+            10.48
+          ],
+          [
+            27.18,
+            10.48
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 1.1999999999999993,
+        "x": 25.98,
+        "y": 10.48
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.3000000000000007,
+        "id": "blue_high_point_south_step_2",
+        "kind": "platform",
+        "polygon": [
+          [
+            27.18,
+            10.48
+          ],
+          [
+            25.98,
+            10.48
+          ],
+          [
+            25.98,
+            10.18
+          ],
+          [
+            27.18,
+            10.18
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 41,
+        "speed_multiplier": 1.0,
+        "w": 1.1999999999999993,
+        "x": 25.98,
+        "y": 10.18
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 3.801,
+        "id": "blue_road",
+        "kind": "platform",
+        "polygon": [
+          [
+            24.29,
+            3.801
+          ],
+          [
+            22.432,
+            3.801
+          ],
+          [
+            21.656,
+            2.24
+          ],
+          [
+            21.656,
+            2.09
+          ],
+          [
+            14.723911,
+            2.09
+          ],
+          [
+            14.723911,
+            1.125
+          ],
+          [
+            15.43,
+            1.125
+          ],
+          [
+            15.43,
+            0.0
+          ],
+          [
+            24.29,
+            0.0
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 9.566089,
+        "x": 14.723911,
+        "y": 0.0
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 1.561,
+        "id": "blue_road_slope",
+        "kind": "ramp",
+        "polygon": [
+          [
+            22.432,
+            3.801
+          ],
+          [
+            21.165,
+            3.801
+          ],
+          [
+            20.388,
+            2.24
+          ],
+          [
+            21.656,
+            2.24
+          ]
+        ],
+        "ramp_end": [
+          21.7924,
+          2.5155
+        ],
+        "ramp_start": [
+          20.7765,
+          3.0205
+        ],
+        "slope_deg": 9.998,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 2.043999999999997,
+        "x": 20.388,
+        "y": 2.24
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.07,
+        "bump_pitch": 0.24,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 2.09,
+        "id": "blue_road_bumps",
+        "kind": "bumps",
+        "polygon": [
+          [
+            22.79,
+            2.09
+          ],
+          [
+            20.39,
+            2.09
+          ],
+          [
+            20.39,
+            0.0
+          ],
+          [
+            22.79,
+            0.0
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 58,
+        "speed_multiplier": 0.82,
+        "w": 2.3999999999999986,
+        "x": 20.39,
+        "y": 0.0
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.74641,
+        "id": "blue_road_tunnel_ramp",
+        "kind": "ramp",
+        "polygon": [
+          [
+            19.18,
+            2.83641
+          ],
+          [
+            19.18,
+            2.09
+          ],
+          [
+            18.18,
+            2.09
+          ],
+          [
+            18.18,
+            2.83641
+          ]
+        ],
+        "ramp_end": [
+          18.68,
+          2.09
+        ],
+        "ramp_start": [
+          18.68,
+          2.83641
+        ],
+        "slope_deg": 15.000003099522226,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 1.0,
+        "x": 18.18,
+        "y": 2.09
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 0.9550000000000001,
+        "id": "blue_near_tunnel_access",
+        "kind": "ramp",
+        "polygon": [
+          [
+            13.695,
+            2.08
+          ],
+          [
+            14.723911,
+            2.08
+          ],
+          [
+            14.723911,
+            1.125
+          ],
+          [
+            13.695,
+            1.125
+          ]
+        ],
+        "ramp_end": [
+          14.723911,
+          1.6025
+        ],
+        "ramp_start": [
+          13.695,
+          1.6025
+        ],
+        "slope_deg": 10.999997947286012,
+        "source_page": 57,
+        "speed_multiplier": 1.0,
+        "w": 1.028910999999999,
+        "x": 13.695,
+        "y": 1.125
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 1.11,
+        "id": "blue_far_tunnel_floor",
+        "kind": "platform",
+        "polygon": [
+          [
+            15.43,
+            1.125
+          ],
+          [
+            12.53,
+            1.125
+          ],
+          [
+            12.53,
+            0.015
+          ],
+          [
+            15.43,
+            0.015
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 59,
+        "speed_multiplier": 1.0,
+        "w": 2.9000000000000004,
+        "x": 12.53,
+        "y": 0.015
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.4121216129181933,
+        "elevation": 0.15,
+        "h": 2.1069999999999993,
+        "id": "blue_fortress",
+        "kind": "bevel",
+        "polygon": [
+          [
+            22.64547701718254,
+            7.5
+          ],
+          [
+            22.03723850859127,
+            8.5535
+          ],
+          [
+            20.820761491408728,
+            8.5535
+          ],
+          [
+            20.212522982817458,
+            7.5
+          ],
+          [
+            20.820761491408728,
+            6.4465
+          ],
+          [
+            22.03723850859127,
+            6.4465
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 48,
+        "speed_multiplier": 1.0,
+        "w": 2.432954034365082,
+        "x": 20.212522982817458,
+        "y": 6.4465
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.2,
+        "h": 1.6090000000000009,
+        "id": "blue_base_pedestal",
+        "kind": "platform",
+        "polygon": [
+          [
+            26.5255,
+            7.6395
+          ],
+          [
+            26.136,
+            8.3045
+          ],
+          [
+            25.042,
+            8.3045
+          ],
+          [
+            24.6525,
+            7.6395
+          ],
+          [
+            25.203,
+            6.6955
+          ],
+          [
+            25.975,
+            6.6955
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 37,
+        "speed_multiplier": 1.0,
+        "w": 1.873000000000001,
+        "x": 24.6525,
+        "y": 6.6955
+      },
+      {
+        "axis": "x",
+        "base_elevation": 0.0,
+        "bump_height": 0.0,
+        "bump_pitch": 0.0,
+        "direction": 0,
+        "edge_ramp_m": 0.0,
+        "elevation": 0.4,
+        "h": 0.6600000000000001,
+        "id": "blue_outpost_pedestal",
+        "kind": "platform",
+        "polygon": [
+          [
+            17.354,
+            3.6
+          ],
+          [
+            17.25734523779156,
+            3.8333452377915607
+          ],
+          [
+            17.024,
+            3.93
+          ],
+          [
+            16.79065476220844,
+            3.8333452377915607
+          ],
+          [
+            16.694000000000003,
+            3.6
+          ],
+          [
+            16.79065476220844,
+            3.3666547622084395
+          ],
+          [
+            17.024,
+            3.27
+          ],
+          [
+            17.25734523779156,
+            3.3666547622084395
+          ]
+        ],
+        "slope_deg": 0.0,
+        "source_page": 56,
+        "speed_multiplier": 1.0,
+        "w": 0.6599999999999966,
+        "x": 16.694000000000003,
+        "y": 3.27
+      }
+    ],
+    "obstacles": [
+      {
+        "bottom": 0.40746346515096865,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_red_kerb_upper",
+        "kind": "barrier",
+        "rotation": 2.1799686550669155,
+        "source_page": 50,
+        "w": 3.443268686872983,
+        "x": 9.314974797806954,
+        "y": 4.028864164835098
+      },
+      {
+        "bottom": 0.4510652722365609,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_red_kerb_strip_0",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 50,
+        "w": 0.44209999999999994,
+        "x": 9.84395,
+        "y": 5.69395
+      },
+      {
+        "bottom": 0.44619600012077054,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_red_kerb_strip_1",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 50,
+        "w": 0.8740000000000006,
+        "x": 9.628,
+        "y": 9.342000000000002
+      },
+      {
+        "bottom": 0.4196443739218107,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_red_kerb_lower",
+        "kind": "barrier",
+        "rotation": 1.1587803819471023,
+        "source_page": 50,
+        "w": 1.1611722525103672,
+        "x": 9.710637527644982,
+        "y": 10.35596569636882
+      },
+      {
+        "bottom": 0.39573572925694733,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_red_kerb_outpost",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 50,
+        "w": 0.702,
+        "x": 10.178999999999998,
+        "y": 11.269000000000002
+      },
+      {
+        "bottom": 0.37686562857529154,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_red_kerb_end",
+        "kind": "barrier",
+        "rotation": 2.1590803034357697,
+        "source_page": 50,
+        "w": 0.7885618301693283,
+        "x": 9.904311148692294,
+        "y": 11.98962007181219
+      },
+      {
+        "bottom": 0.40746346083460977,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_blue_kerb_upper",
+        "kind": "barrier",
+        "rotation": -0.9616239985228777,
+        "source_page": 50,
+        "w": 3.4432686868729836,
+        "x": 15.24175665656351,
+        "y": 10.821136
+      },
+      {
+        "bottom": 0.4510652722365609,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_blue_kerb_strip_0",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 50,
+        "w": 0.44209999999999994,
+        "x": 17.713949999999997,
+        "y": 9.15605
+      },
+      {
+        "bottom": 0.4461960001207706,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_blue_kerb_strip_1",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 50,
+        "w": 0.8739999999999997,
+        "x": 17.497999999999998,
+        "y": 5.508
+      },
+      {
+        "bottom": 0.41964436597094845,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_blue_kerb_lower",
+        "kind": "barrier",
+        "rotation": -1.982812271642691,
+        "source_page": 50,
+        "w": 1.1611722525103672,
+        "x": 17.128189873744816,
+        "y": 4.494034
+      },
+      {
+        "bottom": 0.3957357292569474,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_blue_kerb_outpost",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 50,
+        "w": 0.7019999999999995,
+        "x": 17.119,
+        "y": 3.5809999999999995
+      },
+      {
+        "bottom": 0.37686563045575994,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "central_blue_kerb_end",
+        "kind": "barrier",
+        "rotation": -0.9825123501540234,
+        "source_page": 50,
+        "w": 0.7885618301693279,
+        "x": 17.307127084915336,
+        "y": 2.86038
+      },
+      {
+        "bottom": 0.8450397850990016,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "red_high_point_parapet_0",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 41,
+        "w": 1.3600000000000003,
+        "x": 0.7399999999999998,
+        "y": 1.6699999999999997
+      },
+      {
+        "bottom": 0.8505388286285308,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "red_high_point_parapet_1",
+        "kind": "barrier",
+        "rotation": 0.7853981633974483,
+        "source_page": 41,
+        "w": 0.5939696961966998,
+        "x": 2.01301515190165,
+        "y": 1.8799999999999997
+      },
+      {
+        "bottom": 0.8971497690216835,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "red_high_point_parapet_3",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 41,
+        "w": 0.5939696961966998,
+        "x": 2.01301515190165,
+        "y": 3.66
+      },
+      {
+        "bottom": 0.8971497690216835,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "red_high_point_parapet_5",
+        "kind": "barrier",
+        "rotation": -2.356194490192345,
+        "source_page": 41,
+        "w": 0.5939696961966998,
+        "x": 0.2330151519016499,
+        "y": 3.66
+      },
+      {
+        "bottom": 0.8738442988251072,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "red_high_point_parapet_6",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 41,
+        "w": 1.3600000000000003,
+        "x": -0.3600000000000003,
+        "y": 2.77
+      },
+      {
+        "bottom": 0.8505388286285308,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "red_high_point_parapet_7",
+        "kind": "barrier",
+        "rotation": -0.7853981633974483,
+        "source_page": 41,
+        "w": 0.5939696961966998,
+        "x": 0.2330151519016499,
+        "y": 1.8799999999999997
+      },
+      {
+        "bottom": 0.01833014509843085,
+        "h": 1.1,
+        "height": 1.3,
+        "id": "red_dart_station",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 40,
+        "w": 2.12,
+        "x": 0.08000000000000007,
+        "y": 0.1499999999999999
+      },
+      {
+        "bottom": 0.2566925201972897,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "red_road_kerb",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 57,
+        "w": 2.402,
+        "x": 5.209999999999999,
+        "y": 12.76
+      },
+      {
+        "bottom": 0.5193111123542085,
+        "h": 1.0,
+        "height": 0.098,
+        "id": "red_road_tunnel_roof",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 57,
+        "w": 0.34999999999999964,
+        "x": 9.145,
+        "y": 12.235
+      },
+      {
+        "bottom": 0.16552887471001843,
+        "h": 0.1,
+        "height": 0.35378223764419,
+        "id": "red_road_tunnel_post",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 57,
+        "w": 0.34999999999999964,
+        "x": 8.695,
+        "y": 12.684999999999999
+      },
+      {
+        "bottom": 0.16552887471001843,
+        "h": 0.1,
+        "height": 0.35378223764419,
+        "id": "red_road_tunnel_post",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 57,
+        "w": 0.34999999999999964,
+        "x": 9.595000000000002,
+        "y": 12.684999999999999
+      },
+      {
+        "bottom": 0.291962939314622,
+        "h": 0.35,
+        "height": 0.167,
+        "id": "red_near_tunnel_roof",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 57,
+        "w": 0.9550000000000001,
+        "x": 14.442499999999999,
+        "y": 13.2225
+      },
+      {
+        "bottom": 0.052437307942296854,
+        "h": 0.155,
+        "height": 0.417,
+        "id": "red_near_tunnel_side",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 57,
+        "w": 2.193911,
+        "x": 13.276089,
+        "y": 12.919999999999998
+      },
+      {
+        "bottom": 0.2274297528437233,
+        "h": 0.155,
+        "height": 0.27,
+        "id": "red_far_tunnel_side",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 59,
+        "w": 2.9000000000000004,
+        "x": 12.57,
+        "y": 13.875
+      },
+      {
+        "bottom": 0.20242219774514983,
+        "h": 0.155,
+        "height": 0.27,
+        "id": "red_far_tunnel_side",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 59,
+        "w": 2.9000000000000004,
+        "x": 12.57,
+        "y": 14.829999999999998
+      },
+      {
+        "bottom": 0.4649259752944366,
+        "h": 0.35,
+        "height": 0.02,
+        "id": "red_far_tunnel_roof",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 59,
+        "w": 1.1099999999999994,
+        "x": 13.445,
+        "y": 14.254999999999999
+      },
+      {
+        "bottom": 0.0013092960784593464,
+        "h": 0.15,
+        "height": 0.6,
+        "id": "red_kerb_0",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 49,
+        "w": 9.349,
+        "x": 3.129999999999999,
+        "y": -0.024999999999999994
+      },
+      {
+        "bottom": 0.051599358452082876,
+        "h": 0.2,
+        "height": 0.35,
+        "id": "red_kerb_1",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 57,
+        "w": 3.9410000000000007,
+        "x": 1.6394999999999995,
+        "y": 12.929499999999999
+      },
+      {
+        "bottom": 0.10123477278647665,
+        "h": 0.15,
+        "height": 0.35,
+        "id": "red_kerb_2",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 57,
+        "w": 2.0860000000000003,
+        "x": 3.51,
+        "y": 11.059000000000001
+      },
+      {
+        "bottom": 0.10512338213950093,
+        "h": 0.427,
+        "height": 0.35,
+        "id": "red_road_guard_end",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 57,
+        "w": 0.4720000000000004,
+        "x": 6.3629999999999995,
+        "y": 10.772
+      },
+      {
+        "bottom": 0.10317907746298877,
+        "h": 0.2,
+        "height": 0.35,
+        "id": "red_road_guard_taper",
+        "kind": "barrier",
+        "rotation": -0.19124526712085763,
+        "source_page": 57,
+        "w": 0.7812433999721209,
+        "x": 5.588878300013939,
+        "y": 10.959750000000001
+      },
+      {
+        "bottom": 0.056954379412981586,
+        "h": 0.45000000000000107,
+        "height": 0.4,
+        "id": "red_workbench",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 46,
+        "w": 0.75,
+        "x": 0.050000000000000044,
+        "y": 12.599999999999998
+      },
+      {
+        "bottom": 0.030113809804564975,
+        "h": 0.5,
+        "height": 1.1,
+        "id": "red_resource_frame",
+        "kind": "barrier",
+        "rotation": 0.0,
+        "source_page": 45,
+        "w": 0.37,
+        "x": 0.04999999999999999,
+        "y": 13.6
+      },
+      {
+        "bottom": 0.8450397850990016,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "blue_high_point_parapet_0",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 41,
+        "w": 1.360000000000003,
+        "x": 25.9,
+        "y": 13.229999999999999
+      },
+      {
+        "bottom": 0.8505388286285308,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "blue_high_point_parapet_1",
+        "kind": "barrier",
+        "rotation": -2.3561944901923426,
+        "source_page": 41,
+        "w": 0.5939696961966986,
+        "x": 25.393015151901647,
+        "y": 13.02
+      },
+      {
+        "bottom": 0.8971497690216835,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "blue_high_point_parapet_3",
+        "kind": "barrier",
+        "rotation": -0.7853981633974504,
+        "source_page": 41,
+        "w": 0.5939696961966986,
+        "x": 25.393015151901647,
+        "y": 11.239999999999998
+      },
+      {
+        "bottom": 0.8971497690216835,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "blue_high_point_parapet_5",
+        "kind": "barrier",
+        "rotation": 0.7853981633974504,
+        "source_page": 41,
+        "w": 0.5939696961966986,
+        "x": 27.173015151901648,
+        "y": 11.239999999999998
+      },
+      {
+        "bottom": 0.8738442988251072,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "blue_high_point_parapet_6",
+        "kind": "barrier",
+        "rotation": 1.5707963267948966,
+        "source_page": 41,
+        "w": 1.3599999999999994,
+        "x": 27.0,
+        "y": 12.129999999999999
+      },
+      {
+        "bottom": 0.8505388286285308,
+        "h": 0.1,
+        "height": 0.3,
+        "id": "blue_high_point_parapet_7",
+        "kind": "barrier",
+        "rotation": 2.3561944901923426,
+        "source_page": 41,
+        "w": 0.5939696961966986,
+        "x": 27.173015151901648,
+        "y": 13.02
+      },
+      {
+        "bottom": 0.018330145098430832,
+        "h": 1.1,
+        "height": 1.3,
+        "id": "blue_dart_station",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 40,
+        "w": 2.120000000000001,
+        "x": 25.799999999999997,
+        "y": 13.75
+      },
+      {
+        "bottom": 0.2566925201972897,
+        "h": 0.15,
+        "height": 0.15,
+        "id": "blue_road_kerb",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 57,
+        "w": 2.4019999999999975,
+        "x": 20.387999999999998,
+        "y": 2.09
+      },
+      {
+        "bottom": 0.5193111123542085,
+        "h": 1.0,
+        "height": 0.098,
+        "id": "blue_road_tunnel_roof",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 57,
+        "w": 0.3500000000000001,
+        "x": 18.505,
+        "y": 1.7649999999999997
+      },
+      {
+        "bottom": 0.16552887471001843,
+        "h": 0.1,
+        "height": 0.35378223764419,
+        "id": "blue_road_tunnel_post",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 57,
+        "w": 0.3500000000000001,
+        "x": 18.955,
+        "y": 2.215
+      },
+      {
+        "bottom": 0.16552887471001843,
+        "h": 0.1,
+        "height": 0.35378223764419,
+        "id": "blue_road_tunnel_post",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 57,
+        "w": 0.3500000000000001,
+        "x": 18.055,
+        "y": 2.215
+      },
+      {
+        "bottom": 0.291962939314622,
+        "h": 0.35,
+        "height": 0.167,
+        "id": "blue_near_tunnel_roof",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 57,
+        "w": 0.9550000000000001,
+        "x": 12.6025,
+        "y": 1.4275
+      },
+      {
+        "bottom": 0.05243730794229682,
+        "h": 0.155,
+        "height": 0.417,
+        "id": "blue_near_tunnel_side",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 57,
+        "w": 2.193911,
+        "x": 12.53,
+        "y": 1.925
+      },
+      {
+        "bottom": 0.22742975284372333,
+        "h": 0.155,
+        "height": 0.27,
+        "id": "blue_far_tunnel_side",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 59,
+        "w": 2.9000000000000004,
+        "x": 12.530000000000001,
+        "y": 0.9700000000000001
+      },
+      {
+        "bottom": 0.2024221977451498,
+        "h": 0.155,
+        "height": 0.27,
+        "id": "blue_far_tunnel_side",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 59,
+        "w": 2.9000000000000004,
+        "x": 12.530000000000001,
+        "y": 0.015
+      },
+      {
+        "bottom": 0.4649259752944366,
+        "h": 0.35,
+        "height": 0.02,
+        "id": "blue_far_tunnel_roof",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 59,
+        "w": 1.11,
+        "x": 13.445,
+        "y": 0.39499999999999996
+      },
+      {
+        "bottom": 0.001309296078459365,
+        "h": 0.15,
+        "height": 0.6,
+        "id": "blue_kerb_0",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 49,
+        "w": 9.349,
+        "x": 15.521000000000003,
+        "y": 14.875
+      },
+      {
+        "bottom": 0.05159935845208284,
+        "h": 0.2,
+        "height": 0.35,
+        "id": "blue_kerb_1",
+        "kind": "barrier",
+        "rotation": -1.5707963267948966,
+        "source_page": 57,
+        "w": 3.941,
+        "x": 22.4195,
+        "y": 1.8704999999999998
+      },
+      {
+        "bottom": 0.10123477278647666,
+        "h": 0.15,
+        "height": 0.35,
+        "id": "blue_kerb_2",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 57,
+        "w": 2.0859999999999985,
+        "x": 22.404,
+        "y": 3.791
+      },
+      {
+        "bottom": 0.10512338213950093,
+        "h": 0.427,
+        "height": 0.35,
+        "id": "blue_road_guard_end",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 57,
+        "w": 0.4720000000000013,
+        "x": 21.165,
+        "y": 3.801
+      },
+      {
+        "bottom": 0.10317907746298878,
+        "h": 0.2,
+        "height": 0.35,
+        "id": "blue_road_guard_taper",
+        "kind": "barrier",
+        "rotation": 2.9503473864689362,
+        "source_page": 57,
+        "w": 0.7812433999721208,
+        "x": 21.62987830001394,
+        "y": 3.8402499999999997
+      },
+      {
+        "bottom": 0.056954379412981565,
+        "h": 0.45000000000000107,
+        "height": 0.4,
+        "id": "blue_workbench",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 46,
+        "w": 0.75,
+        "x": 27.2,
+        "y": 1.9499999999999993
+      },
+      {
+        "bottom": 0.030113809804564965,
+        "h": 0.5,
+        "height": 1.1,
+        "id": "blue_resource_frame",
+        "kind": "barrier",
+        "rotation": 3.141592653589793,
+        "source_page": 45,
+        "w": 0.370000000000001,
+        "x": 27.58,
+        "y": 0.8999999999999999
+      },
+      {
+        "bottom": 0.596394411768902,
+        "h": 0.6,
+        "height": 0.1,
+        "id": "rune_pedestal",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 51,
+        "w": 1.9000000000000012,
+        "x": 13.049999999999999,
+        "y": 7.2
+      },
+      {
+        "bottom": 0.5751007326487322,
+        "h": 0.64,
+        "height": 0.36,
+        "id": "rune_post_foot",
+        "kind": "barrier",
+        "rotation": -0.7853981633974483,
+        "source_page": 51,
+        "w": 0.3999999999999992,
+        "x": 14.61317279836453,
+        "y": 6.36682720163547
+      },
+      {
+        "bottom": 0.9356562199301279,
+        "h": 0.165,
+        "height": 2.2,
+        "id": "rune_post",
+        "kind": "barrier",
+        "rotation": -0.7853981633974483,
+        "source_page": 54,
+        "w": 0.16499999999999992,
+        "x": 14.709459594928934,
+        "y": 6.625540405071067
+      },
+      {
+        "bottom": 0.5751007326487322,
+        "h": 0.64,
+        "height": 0.36,
+        "id": "rune_post_foot",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 51,
+        "w": 0.3999999999999992,
+        "x": 12.98682720163547,
+        "y": 7.9931727983645295
+      },
+      {
+        "bottom": 0.9356562199301279,
+        "h": 0.165,
+        "height": 2.2,
+        "id": "rune_post",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 54,
+        "w": 0.16499999999999992,
+        "x": 13.125540405071067,
+        "y": 8.209459594928934
+      },
+      {
+        "bottom": 2.8263944117689017,
+        "h": 0.1,
+        "height": 0.14,
+        "id": "rune_crossbeam_roof",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 54,
+        "w": 2.0749999999999997,
+        "x": 12.9625,
+        "y": 7.45
+      },
+      {
+        "bottom": 2.7663944117689017,
+        "h": 0.24,
+        "height": 0.26,
+        "id": "rune_gearbox_roof",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 54,
+        "w": 0.2600000000000005,
+        "x": 13.87,
+        "y": 7.38
+      },
+      {
+        "bottom": 1.7304716719704345,
+        "h": 0.4,
+        "height": 0.04,
+        "id": "red_hangar_platform_roof",
+        "kind": "barrier",
+        "rotation": 2.356194490192345,
+        "source_page": 53,
+        "w": 0.3999999999999992,
+        "x": 12.810050506338834,
+        "y": 8.289949493661167
+      },
+      {
+        "bottom": 1.7304716719704345,
+        "h": 0.4,
+        "height": 0.04,
+        "id": "blue_hangar_platform_roof",
+        "kind": "barrier",
+        "rotation": -0.7853981633974483,
+        "source_page": 53,
+        "w": 0.3999999999999992,
+        "x": 14.789949493661167,
+        "y": 6.3100505063388335
+      }
+    ],
+    "forbidden": [
+      {
+        "h": 1.6999999999999993,
+        "kind": "base",
+        "owner": null,
+        "w": 1.8999999999999997,
+        "x": 1.461,
+        "y": 6.65
+      },
+      {
+        "h": 3.17,
+        "kind": "supply",
+        "owner": "red",
+        "w": 3.51,
+        "x": 0,
+        "y": 11.83
+      },
+      {
+        "h": 1.2800000000000002,
+        "kind": "assembly",
+        "owner": "red",
+        "w": 1.2799999999999994,
+        "x": 12.64,
+        "y": 6.14
+      },
+      {
+        "h": 1.3,
+        "kind": "dart_station",
+        "owner": null,
+        "w": 2.3,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "h": 1.6999999999999993,
+        "kind": "base",
+        "owner": null,
+        "w": 1.9000000000000021,
+        "x": 24.639,
+        "y": 6.65
+      },
+      {
+        "h": 3.17,
+        "kind": "supply",
+        "owner": "blue",
+        "w": 3.5100000000000016,
+        "x": 24.49,
+        "y": 0
+      },
+      {
+        "h": 1.2799999999999994,
+        "kind": "assembly",
+        "owner": "blue",
+        "w": 1.2799999999999994,
+        "x": 14.08,
+        "y": 7.58
+      },
+      {
+        "h": 1.3000000000000007,
+        "kind": "dart_station",
+        "owner": null,
+        "w": 2.3000000000000007,
+        "x": 25.7,
+        "y": 13.7
+      }
+    ]
+  }
+}

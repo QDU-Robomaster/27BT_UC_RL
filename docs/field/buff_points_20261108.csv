@@ -1,0 +1,13 @@
+id,area,name,official_area_number,x,y,region,proposed_zone,inside_recorded_polygon
+201,red_outpost,己侧前哨,9,11.15,4.43,mid,retake,True
+202,red_outpost,己侧前哨,9,10.85,2.76,mid,retake,True
+203,blue_outpost,对侧前哨,9,16.85,10.57,mid,outpost,True
+204,blue_outpost,对侧前哨,9,17.15,12.24,mid,outpost,True
+205,red_fortress,己方堡垒,7,6.57,7.3,own_low,defend,True
+206,red_fortress,己方堡垒,7,6.57,7.7,own_low,defend,True
+207,blue_fortress,对方堡垒,7,21.43,7.7,enemy_low,harass,True
+208,blue_fortress,对方堡垒,7,21.43,7.3,enemy_low,harass,True
+209,red_base,己方基地,6,3.95,7.0,own_low,defend,True
+210,red_base,己方基地,6,3.95,8.0,own_low,defend,True
+211,blue_base,对方基地,6,24.05,8.0,enemy_low,harass,True
+212,blue_base,对方基地,6,24.05,7.0,enemy_low,harass,True
