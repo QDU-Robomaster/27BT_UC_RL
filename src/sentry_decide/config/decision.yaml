@@ -123,26 +123,20 @@ points:
   - {id: 143, x: 5.93, y: 13.74, region: own_high, zone: defend, phases: [outpost, post, late]}
   - {id: 153, x: 17.80, y: 14.25, region: mid, zone: hole, phases: [outpost, post, late]}
 
-  # 2026-11-08 增益区补点：位置与zone待看图复核，见docs/field/buff_points_20261108.md。
-  # 每区两种备选停车位，并非允许两车同时占位；官方区域号不等于离散点ID。
+  # 2026-11-08 用户看图确认：保留201/203/210/212，两个堡垒各取中心点。
+  # 每区一个点；zone已确认。官方区域号不等于离散点ID。
   # zone沿用现有任务用途，区域身份另在说明表记录，不新增增益规划任务。
   # 己侧前哨增益区[9]，region按用户指定为mid；避开前哨实体中心。
   - {id: 201, x: 11.15, y: 4.43, region: mid, zone: retake, phases: [outpost, post, late]}
-  - {id: 202, x: 10.85, y: 2.76, region: mid, zone: retake, phases: [outpost, post, late]}
   # 对侧前哨增益区[9]，与己侧绕场心旋转180°。
   - {id: 203, x: 16.85, y: 10.57, region: mid, zone: outpost, phases: [outpost, post, late]}
-  - {id: 204, x: 17.15, y: 12.24, region: mid, zone: outpost, phases: [outpost, post, late]}
-  # 己方堡垒增益区[7]，两点均位于小六边形内。
-  - {id: 205, x: 6.57, y: 7.30, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 206, x: 6.57, y: 7.70, region: own_low, zone: defend, phases: [outpost, post, late]}
-  # 对方堡垒增益区[7]。
-  - {id: 207, x: 21.43, y: 7.70, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-  - {id: 208, x: 21.43, y: 7.30, region: enemy_low, zone: harass, phases: [outpost, post, late]}
+  # 己方堡垒增益区[7]中心，沿用ID205。
+  - {id: 205, x: 6.571, y: 7.50, region: own_low, zone: defend, phases: [outpost, post, late]}
+  # 对方堡垒增益区[7]中心，沿用ID207。
+  - {id: 207, x: 21.429, y: 7.50, region: enemy_low, zone: harass, phases: [outpost, post, late]}
   # 己方基地增益区[6]，在实体朝场内一侧；不是家/免费补给区。
-  - {id: 209, x: 3.95, y: 7.00, region: own_low, zone: defend, phases: [outpost, post, late]}
   - {id: 210, x: 3.95, y: 8.00, region: own_low, zone: defend, phases: [outpost, post, late]}
   # 对方基地增益区[6]。
-  - {id: 211, x: 24.05, y: 8.00, region: enemy_low, zone: harass, phases: [outpost, post, late]}
   - {id: 212, x: 24.05, y: 7.00, region: enemy_low, zone: harass, phases: [outpost, post, late]}
 
 # 六条隧道为红方裁判坐标模板，蓝方运行期旋转中心/对正点/四角，region和ID含义不变。

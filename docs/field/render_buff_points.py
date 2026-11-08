@@ -20,12 +20,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 AREAS = (
-    ("red_base", "己方基地", 6, (209, 210)),
-    ("red_fortress", "己方堡垒", 7, (205, 206)),
-    ("red_outpost", "己侧前哨", 9, (201, 202)),
-    ("blue_base", "对方基地", 6, (211, 212)),
-    ("blue_fortress", "对方堡垒", 7, (207, 208)),
-    ("blue_outpost", "对侧前哨", 9, (203, 204)),
+    ("red_base", "己方基地", 6, (210,)),
+    ("red_fortress", "己方堡垒", 7, (205,)),
+    ("red_outpost", "己侧前哨", 9, (201,)),
+    ("blue_base", "对方基地", 6, (212,)),
+    ("blue_fortress", "对方堡垒", 7, (207,)),
+    ("blue_outpost", "对侧前哨", 9, (203,)),
 )
 COLORS = {"red": "#d34637", "blue": "#286cca"}
 
@@ -93,8 +93,7 @@ def draw_point(ax, point, color, detail=False):
     x, y = point["x"], point["y"]
     ax.scatter([x], [y], s=80 if detail else 66, color=color,
                edgecolors="white", linewidths=1.4, zorder=9)
-    label = f"{point['id']}  ({x:.2f}, {y:.2f})" if detail else str(point["id"])
-    # Separate the two fortress labels vertically despite their close positions.
+    label = f"{point['id']}  ({x:g}, {y:g})" if detail else str(point["id"])
     offset = (7, 9) if y >= 7.5 else (7, -14)
     ax.annotate(label, (x, y), xytext=offset, textcoords="offset points",
                 fontsize=9 if detail else 8, color=color, weight="bold", zorder=10,
@@ -124,7 +123,7 @@ def main():
                 raise ValueError(f"Point {pid} is outside {key}'s recorded buff polygon")
             rows.append(dict(id=pid, area=key, name=label, official_area_number=number,
                              x=point["x"], y=point["y"], region=point["region"],
-                             proposed_zone=point["zone"], inside_recorded_polygon=inside))
+                             zone=point["zone"], inside_recorded_polygon=inside))
 
     plt.rcParams["font.sans-serif"] = ["Noto Sans CJK JP", "DejaVu Sans"]
     plt.rcParams["axes.unicode_minus"] = False
@@ -150,7 +149,7 @@ def main():
     ax.scatter([home["x"]], [home["y"]], marker="*", s=150, color="#19856a", zorder=8)
     ax.text(home["x"] + 0.35, home["y"] - 0.4, "100 家 / 补给", color="#19856a", fontsize=9)
     ax.set(xlim=(0, 28), ylim=(0, 15), xticks=range(0, 29, 2), yticks=range(0, 16))
-    ax.set_title("新增12个增益区离散点 · 位置与zone待复核\n"
+    ax.set_title(f"新增{len(new_ids)}个增益区离散点 · 用户已确认位置与zone\n"
                  "己方为红方模板；蓝方运行期绕场心旋转180°，ID及region含义不变", fontsize=15, pad=16)
     ax.legend(handles=[
         Line2D([], [], marker="o", ls="none", color=COLORS["red"], label="己方新增点"),
@@ -174,8 +173,8 @@ def main():
         for pid in ids:
             draw_point(ax, points[pid], COLORS[zone["owner"]], detail=True)
         point = points[ids[0]]
-        ax.set_title(f"{label} [{number}]\nregion={point['region']} · zone暂用{point['zone']}", fontsize=11)
-    fig.suptitle("六处增益区放大图 · 每处两个备选位置（不是两车同时占位）", fontsize=15)
+        ax.set_title(f"{label} [{number}]\nregion={point['region']} · zone={point['zone']}", fontsize=11)
+    fig.suptitle("六处增益区确认点 · 每处一个点，两个堡垒取中心", fontsize=15)
     fig.text(0.5, 0.015, "深色：建筑实体示意；浅色：增益区及地形。基地点位于实体朝场内一侧，前哨点避开实体中心。",
              ha="center", fontsize=10, color="#536173")
     fig.tight_layout(rect=(0, 0.04, 1, 0.95))
