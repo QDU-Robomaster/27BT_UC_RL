@@ -78,3 +78,5 @@
 4. 定位、折叠、自瞄和导航的真实反馈与标定，沿用原有待联调状态；本票不操作实车。
 
 DeepSeek Harness会话79671以120秒上限执行两种消息来源的只读检查，退出124，仅得到部分报告。Codex核对并采用“v1无推进、ROS重复样本可刷新年龄”的证据，拒绝报告中“OutpostState默认HP为0”的错误推断（实际默认-1）；不计为独立审查通过。
+
+按用户要求延长的复查：在`/home/chengdong/deepseek-harness`通过`timeout 600s pnpm dsh --profile headless '<限定第1票差异和接收文件的只读检查>'`运行，会话97374最终退出124。日志`/tmp/ticket01-deepseek-long-review.log`只有任务启动文本，没有可用报告，不能计为检查完成或通过；没有因此将真实联调改为成功。
