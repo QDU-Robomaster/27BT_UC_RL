@@ -112,7 +112,7 @@ PACK_FMT = (
     'I'                        # radar_sequence
     + 'HBBffBHBBHBBHBB' * 4    # radar robots
     + 'HHBBBHHH'               # 金币 / 敌哨兵姿态 / 装甲
-    + 'ffBBH'                  # map
+    + 'ff'                     # map（操作手指点坐标）
     + 'BBHBBiiBHhi'            # custom control
 )
 
@@ -150,7 +150,7 @@ def build_pack():
         *ROBOT0, *ROBOT1, *ROBOT2, *ROBOT3,
         55, 66, 1, 4,             # 敌金币 / 敌哨兵姿态
         1, 12, 34, 56,            # 装甲
-        6.5, 7.5, 0, 0, 0,        # map
+        6.5, 7.5,                 # map 指点坐标
         1, 1, 42,                 # cc version/type/seq
         2, 4, -60, 45, 0x0F, 20, 5, 99,   # 前哨/激活/mask/age/event
     )
@@ -223,7 +223,7 @@ def main():
         assert m.radar_major_status[1] == 1
         assert m.enemy_coins_remaining == 55 and m.enemy_sentry_posture == 4
         assert m.armor_x_mm == 12 and m.armor_radius_mm == 56
-        assert abs(m.map_target_x - 6.5) < 1e-6 and m.map_cmd_source == 0
+        assert abs(m.map_target_x - 6.5) < 1e-6 and m.map_target_y == 7.5
         assert m.cc_sequence == 42 and m.r_outpost_status == 2
         assert m.r_mechanism_time == -60 and m.cc_event_param == 99
 

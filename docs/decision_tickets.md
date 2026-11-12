@@ -37,6 +37,14 @@
 - [x] `ports_regression_test` 按新语义重写并 PASS（雷达序号推进、cc_valid_mask 激活、sim 粘性守卫等）
 - [ ] 剩余：实车联调后按需微调（归 ACC-1）
 
+## MAP-1 操作手指点消费 ✅ 已完成（2026-11-13）
+
+- [x] Ports 新增 `operator_command()`（适配层自 summary 提取 map_target_x/y，值变化记 since_s）
+- [x] 保底规划器：指点坐标以 `Decision.op_goal` 直发导航（不查点表/隧道，最高人工权限）；超时 `operator_cmd_timeout_s`（默认 60s，<0 常驻）回落常规选点
+- [x] NavAction 支持任意坐标目标（含失败重试退避）；Guard 放行 op_goal 的开火条件
+- [x] 不做的部分：点敌方机器人头像（target_type/target_id 指定交战对象）不接，接口三字段已删
+- [x] 测试：适配层提取/变化检测/同值重发不重置、规划器覆盖/超时回落/Guard/NavAction 直发，全 PASS
+
 ## ACC-1 联调验收（整车）
 
 **状态：** 等 BR-1 + DEC-1（外部前提：电控侧按 `communication_design.md` §三完成接线，不属本合集跟踪）

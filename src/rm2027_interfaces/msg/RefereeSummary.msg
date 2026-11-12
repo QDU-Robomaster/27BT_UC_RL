@@ -160,11 +160,8 @@ uint16 armor_y_mm
 uint16 armor_radius_mm         # 0=无强化信息
 
 # ---- map（0x0303 操作手指令） ----
-float32 map_target_x           # 目标坐标 m；发 ID 时为 0
+float32 map_target_x           # 操作手指点坐标 m（发点）；0 = 无指令
 float32 map_target_y
-uint8 map_target_robot_id      # 点的敌方机器人 ID；发坐标时为 0
-uint8 map_cmd_keyboard         # 按键键值
-uint16 map_cmd_source          # 信息来源（区分操作手/云台手）
 
 # ---- custom control（0x0311 自定义终端） ----
 uint8 cc_version               # 应为 1

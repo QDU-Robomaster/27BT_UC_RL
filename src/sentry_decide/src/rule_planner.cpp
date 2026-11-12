@@ -123,6 +123,7 @@ RuleSense read_rule_sense(Ports& ports, const Config& cfg, PlanState& plan) {
   s.nav_state = ports.nav_state();
   s.fold_state = ports.fold_state();
   s.fold_ready = !cfg.caps.has_fold || s.fold_state == kFoldUnfolded;
+  s.op = ports.operator_command();
   return s;
 }
 
@@ -185,7 +186,19 @@ Decision planner_fallback(const RuleSense& s, const Config& c, PlanState& plan, 
     task = kRuleOwnOutpost;
   else if (!plan.opening_high_reached || rule_outpost_needs(s, 1))
     task = kRuleEnemyOutpost;
-  return select_rule_task(s, c, plan, task, now);
+  Decision d = select_rule_task(s, c, plan, task, now);
+  // 操作手指点（0x0303 常驻指令）：最高人工权限，直接以指点坐标为导航目标，
+  // 不查点表可用性；超时（operator_cmd_timeout_s，<0 = 常驻到被新点击替换）后回落常规选点。
+  const bool op_fresh = s.op.valid && s.op.since_s >= 0.0 &&
+                        (c.operator_cmd_timeout_s < 0.0 ||
+                         now - s.op.since_s <= c.operator_cmd_timeout_s);
+  if (op_fresh)
+  {
+    d.op_goal = true;
+    d.op_goal_x = s.op.x;
+    d.op_goal_y = s.op.y;
+  }
+  return d;
 }
 Decision apply_rule_guard(const Decision& in, const RuleSense& s, const Config& c, PlanState& plan,
                           double now) {
@@ -194,7 +207,10 @@ Decision apply_rule_guard(const Decision& in, const RuleSense& s, const Config& 
     d = Decision{};
     return d;
   }
-  if (plan.tunnel_lock_id >= 0) {
+  if (d.op_goal) {
+    // 操作手指点：坐标直接生效，不查点表、不配隧道、不动点表记账
+    d.tunnel_id = -1;
+  } else if (plan.tunnel_lock_id >= 0) {
     d.tunnel_id = plan.tunnel_lock_id;
     d.target_point = plan.tunnel_lock_point;
   } else {
@@ -220,7 +236,7 @@ Decision apply_rule_guard(const Decision& in, const RuleSense& s, const Config& 
   d.target_type = 0;
   d.target_id = 0;
   d.fire_allowed = d.fire_allowed && s.referee.hp > 0 && s.referee.shots > 0 && s.fold_ready &&
-                   plan.tunnel_lock_id < 0 && d.target_point >= 0;
+                   plan.tunnel_lock_id < 0 && (d.target_point >= 0 || d.op_goal);
   d.free_fire = d.fire_allowed;
   if (!referee_fresh(s, c, now)) {
     d.buy_ammo = false;

@@ -205,6 +205,7 @@ struct RuleSense
   int fold_state = kFoldUnknown;
   bool fold_ready = true;
   std::array<OutpostState, 2> outposts{};
+  OperatorCommand op;   // 操作手指点（常驻指令）
 };
 
 RuleSense read_rule_sense(Ports& ports, const Config& cfg, PlanState& plan);

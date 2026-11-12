@@ -327,6 +327,20 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.strengthened_defence_remain_s = m->strengthened_defence_remain_s;
         sentry_info_.strengthened_move_remain_s = m->strengthened_move_remain_s;
 
+        // ---- 操作手指点（0x0303 常驻：只有值变化才算新指令，since_s 记变化时刻） ----
+        {
+          const bool op_valid = alive && (m->map_target_x != 0.0f || m->map_target_y != 0.0f);
+          const double op_x = m->map_target_x;
+          const double op_y = m->map_target_y;
+          if (op_valid != op_cmd_.valid || op_x != op_cmd_.x || op_y != op_cmd_.y)
+          {
+            op_cmd_.valid = op_valid;
+            op_cmd_.x = op_x;
+            op_cmd_.y = op_y;
+            op_cmd_.since_s = now_s();
+          }
+        }
+
         // ---- 前哨状态镜像（HP 来自 0x0003 真值，四态/激活计时来自 0x0311） ----
         have_outpost_status_ = alive;
         outpost_status_.source_age_ms = 0;
@@ -683,6 +697,13 @@ int RosPorts::fold_state()
 }
 
 // ------------------------------------------------------------------ 裁判
+
+// 读操作手指点缓存。
+OperatorCommand RosPorts::operator_command()
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return op_cmd_;
+}
 
 // 读裁判摘要快照。
 // 参数：无

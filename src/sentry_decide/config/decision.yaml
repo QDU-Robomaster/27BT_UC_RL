@@ -54,6 +54,7 @@ safety:
   region_tag_radius_m: 1.0 # 走到已标定区域的点附近 → 以该点的区域为准
   outpost_lock_s: 120.0    # 已废弃（锁定改看"对面哨是否被推掉"），保留仅兼容
   ref_stale_ms: 2000.0
+  operator_cmd_timeout_s: 60.0   # 操作手指点生效秒数；超时回落常规选点。<0 = 常驻到新点击替换
   pose_stale_ms: 500.0
   aim_stale_ms: 300.0
   fold_stale_ms: 1000.0

@@ -137,11 +137,8 @@ struct [[gnu::packed]] RefereePackWire
   std::uint16_t armor_x_mm;
   std::uint16_t armor_y_mm;
   std::uint16_t armor_radius_mm;
-  float map_target_x;
+  float map_target_x;            // 0x0303 操作手指点坐标（只取坐标；机器人 ID/键值/来源不进接口）
   float map_target_y;
-  std::uint8_t map_target_robot_id;
-  std::uint8_t map_cmd_keyboard;
-  std::uint16_t map_cmd_source;
   std::uint8_t cc_version;
   std::uint8_t cc_message_type;
   std::uint16_t cc_sequence;

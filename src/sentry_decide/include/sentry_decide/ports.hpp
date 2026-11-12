@@ -195,6 +195,8 @@ public:
   // 返回值：RefereeSnapshot — 血量/发弹/金币/阶段时间等；先看 valid
   // 副作用：无（只读）
   virtual RefereeSnapshot referee() = 0;
+  // 读操作手小地图指令（0x0303 常驻指令）。默认无指令（Stub/未知实现安全降级）。
+  virtual OperatorCommand operator_command() { return {}; }
   // 终端官方四态快照；固定顺序为己方地图侧、对方地图侧，HP 与 status 独立未知。
   virtual std::array<OutpostState, 2> outpost_status() { return {}; }
 
@@ -329,6 +331,8 @@ public:
   // 返回全默认的裁判快照（valid=false）。
   // 参数：无；返回值：RefereeSnapshot{}；副作用：无
   RefereeSnapshot referee() override { return RefereeSnapshot{}; }
+  // 无操作手指点。
+  OperatorCommand operator_command() override { return {}; }
 
   // 空自瞄下发：不指定目标也不开火。
   // 参数：type/id/fire/free_fire 四个都未使用；返回值：无；副作用：无
@@ -348,6 +352,7 @@ class DebugPorts : public StubPorts
 {
 public:
   RefereeSnapshot ref;         // 裁判快照，referee() 原样返回；测试里手动填
+  OperatorCommand op_cmd;      // 操作手指点，operator_command() 原样返回；测试里手动填
   BasePose pose;               // 底盘位姿，base_pose() 返回它；x/y 单位 m，yaw 单位 rad
   TacticalState tactical;
   AimView aim;                 // 自瞄视角，aim_view() 返回它；手动填 count/targets
@@ -472,6 +477,7 @@ public:
   // 返回注入的裁判快照。
   // 参数：无；返回值：ref；副作用：无（只读）
   RefereeSnapshot referee() override { return ref; }
+  OperatorCommand operator_command() override { return op_cmd; }
 
   // 记下最后一次自瞄指令，供测试断言。
   // 参数：type — 装甲/目标类型编码；id — 目标机器人 ID

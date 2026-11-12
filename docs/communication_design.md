@@ -86,7 +86,7 @@ RobotPOS    robot_pos;         /* x float, y float, angle float（度，正北 0
 
 ### 4.2 新增部分（电控实现，命名沿用固件风格）
 
-> **线格式定稿说明（v3.2）：** 载荷全部为**整字段**（小端、紧凑、无对齐填充，不使用 C 位段），历史位段信息以"原始字 + 位移"表示（game_type_progress 1B、sentry_w1/w2 各 u32、rfid_bits 5B 连续 34 位、power_outputs 1B）。**权威机器可读布局 = `src/ros2_libxr/include/ros2_libxr/referee_pack.hpp`**，总长 **303 字节**；Python 侧等价格式见 `test/bridge_integration_test.py`。field_event 等新增段各占整字节（u8/u16），不做位压缩。
+> **线格式定稿说明（v3.2）：** 载荷全部为**整字段**（小端、紧凑、无对齐填充，不使用 C 位段），历史位段信息以"原始字 + 位移"表示（game_type_progress 1B、sentry_w1/w2 各 u32、rfid_bits 5B 连续 34 位、power_outputs 1B）。**权威机器可读布局 = `src/ros2_libxr/include/ros2_libxr/referee_pack.hpp`**，总长 **299 字节**；Python 侧等价格式见 `test/bridge_integration_test.py`。field_event 等新增段各占整字节（u8/u16），不做位压缩。
 
 ```c
 /* 裁判死活 */
@@ -219,7 +219,7 @@ uint8  state                    # 姿态 1/2/3 → sentry_state
 | 原始 RFID | 除 `own_blood_supply_unoverlapping/overlapping` 外全部 32 位 | 适配层的增益点判定从 field_event 推导，不读原始 RFID 位 |
 | 队友位置 | `sentry_pos_res_1..4`（保留位） | 重装/3/4 已消费（mate 位置）；2026 英雄/工程槽位随阵容移除 |
 | 本机裁判定位 | `x`、`y`、`angle`（0x0203） | 决策定位走 odom；此独立定位源可作交叉校验，未接 |
-| **地图指令** | `map_target_x/y`、`map_target_robot_id`、`map_cmd_keyboard`、`map_cmd_source` | **⚠ 操作手指点链路决策侧从未接消费**（旧架构也没接过）——要支持操作手指点需在决策侧新增消费 |
+| ~~地图指令~~ | — | **已消费并裁剪（v3.7）**：只保留指点坐标 `map_target_x/y`（决策侧操作手覆盖导航目标，超时回落）；点机器人头像/键值/来源三字段已从接口删除 |
 | 终端元数据 | `cc_version`、`cc_message_type`、`cc_sequence`、`cc_event_id`、`cc_event_param` | 前哨四态/激活计时/valid_mask/age_ms 已消费；版本与事件未接。**注意：纯映射桥与下位机目前都不做 cc_sequence 去重** |
 
 ---
@@ -252,3 +252,4 @@ uint8  state                    # 姿态 1/2/3 → sentry_state
 | 2026-11-13 | v3.4 | 前哨血量定为红蓝定死（outpost_r/b_hp 为准，own/enemy 上位机按阵营换算）；删 enemy_outpose，our_outpose 标记为固件基础段遗留，总长 307B |
 | 2026-11-13 | v3.5 | 删除有硬伤的 comm_interface_conflict_analysis.md；our_outpose 注释同步到 .msg；并入"真·未消费字段清单"（发现：地图指令决策侧从未接消费） |
 | 2026-11-13 | v3.6 | sentry_pos 按重排为 2027 阵容（重装+3+4+保留×4，修正 mate[0] 槽位映射 bug）；删雷达弹量字段；删除 rm2026_vision_interface 视觉雷达包（雷达唯一来源=sentry_ref 内嵌快照），总长 303B |
+| 2026-11-13 | v3.7 | 操作手指点接入决策（0x0303 常驻指令：值变化才算新点击，超时回落常规选点，最高人工权限直发坐标）；接口只留 map_target_x/y，删 map_target_robot_id/map_cmd_keyboard/map_cmd_source，总长 299B |

@@ -313,6 +313,10 @@ public:
   // 副作用：仅加锁读 ref_。注意适配层没填 battery_ratio 与 power_limit_w，这两个字段一直是 -1（未知）；
   //         没收到过 /referee/summary 时 valid 为 false。
   RefereeSnapshot referee() override;
+  // 读操作手小地图指令（来自 /referee/summary 的 map_target_x/y；值变化才算新指令）。
+  // 参数：无。返回值：OperatorCommand 值拷贝（含变化时刻 since_s）。
+  // 副作用：仅加锁读。
+  OperatorCommand operator_command() override;
   std::array<OutpostState, 2> outpost_status() override;
 
   // 读雷达健康状态。
@@ -468,6 +472,7 @@ private:
   SentryInfoState sentry_info_;
   rm2027_interfaces::msg::RefereeSummary summary_;   // 最近一帧裁判总话题（权威入口）
   bool have_summary_ = false;
+  OperatorCommand op_cmd_;  // 操作手指点缓存（0x0303 常驻，值变化时更新 since_s）
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
   AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
   std::array<Observation::Enemy, 5> radar_enemies_{};

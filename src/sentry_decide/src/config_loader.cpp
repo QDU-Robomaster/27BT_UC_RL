@@ -174,6 +174,7 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   geti("enemy_rel_frame", c.enemy_rel_frame);      // 雷达敌人相对坐标的系：0=车体系 1=世界系
   getd("high_ground_near_m", c.high_ground_near_m);  // "在高地"附加判据的距离阈值（m）
   getd("ref_stale_ms", c.ref_stale_ms);
+  getd("operator_cmd_timeout_s", c.operator_cmd_timeout_s);
   getd("pose_stale_ms", c.pose_stale_ms);
   getd("aim_stale_ms", c.aim_stale_ms);
   getd("fold_stale_ms", c.fold_stale_ms);

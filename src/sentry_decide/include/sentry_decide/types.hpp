@@ -144,6 +144,18 @@ struct Operation
 
 // Decision — 高层决策的一帧，也就是 RL 的输出格式：13 个整数（含等价于 0/1 的开关）。
 // 数据流：RL（或保底）产出 Decision → 仲裁 → Guard 安全过滤 → 才下发给执行层。
+// 操作手小地图指令（0x0303：服务器 5 连发后 1Hz 持续重发最后一次 = 常驻指令，
+// 只有操作手的新点击才替换旧值，协议无"撤销"）。只消费指点坐标（发点），
+// 点机器人头像/键值/来源不在接口内。适配层只报告数值与其变化时刻，
+// 超时/生效策略由决策层（Config::operator_cmd_timeout_s）决定。
+struct OperatorCommand
+{
+  bool valid = false;        // 存在有效指令（裁判活着且坐标非零）
+  double x = 0.0;            // 场地系坐标 m
+  double y = 0.0;
+  double since_s = -1.0;     // 指令数值最后一次变化的单调秒；-1 = 还没收到过
+};
+
 struct Decision
 {
   int target_point = -1;    // 点表 id；-1 = 原地保持
@@ -154,6 +166,9 @@ struct Decision
   bool free_fire = false;   // 目标由自瞄自选（退化模式）
   bool buy_ammo = false;    // 请求购买弹药（裁判/客户端执行，远程兑换有延迟）
   bool buy_hp = false;      // 请求购买血量
+  bool op_goal = false;     // 操作手指点坐标生效：NavAction 直接以此坐标为目标（不查点表/隧道）
+  double op_goal_x = 0.0;   // 指点坐标 x，m（op_goal 时有效）
+  double op_goal_y = 0.0;   // 指点坐标 y，m
   Operation op;             // 场外操作明细（买弹/买血/复活/切姿态），与上面两个 buy_* 互补
   // 元数据
   uint32_t obs_seq = 0;     // 对应观测的序号，用来把 obs 与 action 对齐
@@ -341,6 +356,7 @@ struct Config
   double nav_timeout_s = 25.0;
   double nav_retry_s = 5.0;
   double ref_stale_ms = 2000.0;    // 裁判数据超过这么久没更新 → 降级（停车/停火）
+  double operator_cmd_timeout_s = 60.0;  // 操作手指点生效时长；超时回落常规选点。<0 = 常驻到被新点击替换
   double battery_home_ratio = 0.20; // 电量低于此比例 → 强制回家（阈值待确认）
   double battery_stop_ratio = 0.10; // 电量低于此比例 → 原地停车（阈值待确认）
   double hp_resume_ratio = 0.60;   // 回家后血量回到这里才解除"回家"锁存（旧决策层的 resume 阈值）

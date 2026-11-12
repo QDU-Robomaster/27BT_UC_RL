@@ -69,7 +69,7 @@ private:
   // 副作用：若 applied_ >= 0 则调用 nav_cancel()，并把 applied_ 复位为 -2。
   void onHalted() override
   {
-    if (applied_ >= 0) ctx_->ports->nav_cancel();
+    if (applied_ >= 0 || applied_ == -3) ctx_->ports->nav_cancel();
     applied_ = -2;
   }
 
@@ -81,6 +81,39 @@ private:
   NodeStatus step()
   {
     const auto safe = input<Decision>(*this, "safe");
+    // 操作手指点：以任意坐标直接为目标，不查点表/隧道（最高人工权限）
+    if (safe.op_goal)
+    {
+      const double now = ctx_->ports->now_s();
+      if (now < retry_after_s_)
+      {
+        ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
+        return NodeStatus::RUNNING;
+      }
+      if (applied_ != -3 || op_x_ != safe.op_goal_x || op_y_ != safe.op_goal_y)
+      {
+        if (applied_ >= 0 || applied_ == -3) ctx_->ports->nav_cancel();
+        if (!ctx_->ports->nav_set_goal(safe.op_goal_x, safe.op_goal_y))
+        {
+          applied_ = -2;  // 下一 tick 重试
+          return NodeStatus::RUNNING;
+        }
+        applied_ = -3;
+        op_x_ = safe.op_goal_x;
+        op_y_ = safe.op_goal_y;
+        goal_started_s_ = now;
+      }
+      const auto op_nav = ctx_->ports->nav_state();
+      if (op_nav == kGoalFailure || op_nav == kGoalIdle ||
+          (op_nav != kGoalSuccess && now - goal_started_s_ > ctx_->cfg.nav_timeout_s))
+      {
+        ctx_->ports->nav_cancel();
+        ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
+        retry_after_s_ = now + ctx_->cfg.nav_retry_s;
+        applied_ = -2;
+      }
+      return NodeStatus::RUNNING;
+    }
     const int pid = safe.target_point;  // 决策给出的目标点 id；-1 = 原地保持
     if (pid < 0)
     {
@@ -138,7 +171,9 @@ private:
   std::shared_ptr<Context> ctx_;  // 共享上下文（配置/观测/Ports）
   double goal_started_s_ = 0.0;
   double retry_after_s_ = 0.0;
-  int applied_ = -2;              // 已下发的目标点 id；-2 = 尚未下发，>=0 = 点 id
+  int applied_ = -2;              // 已下发目标：-2 尚未下发，>=0 点表 id，-3 操作手指点
+  double op_x_ = 0.0;             // 已下发指点坐标（applied_ == -3 时有效）
+  double op_y_ = 0.0;
 };
 
 // ------------------------------------------------------------ 攻击动作

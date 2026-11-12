@@ -126,6 +126,22 @@ int main(int argc, char** argv) {
               std::abs(goal.pose.position.y - 3) < 1e-6,
           "inverse referee goal to navigation transform");
 
+    // ---------------------------------------------------------------- 操作手指点
+    s.map_target_x = 6.5; s.map_target_y = 7.5;
+    refpub->publish(s); spin(20);
+    const auto op1 = ports.operator_command();
+    check(op1.valid && std::abs(op1.x - 6.5) < 1e-6 && std::abs(op1.y - 7.5) < 1e-6 &&
+              op1.since_s >= 0.0, "operator point arrives");
+    const double op_stamp = op1.since_s;
+    spin(100); refpub->publish(s); spin(20);  // 同值重发不算新指令
+    check(ports.operator_command().since_s == op_stamp, "identical resend is not a new command");
+    s.map_target_x = 9.0; s.map_target_y = 1.0;
+    refpub->publish(s); spin(20);
+    check(ports.operator_command().x == 9.0, "new click replaces the standing point");
+    s.map_target_x = 0; s.map_target_y = 0;
+    refpub->publish(s); spin(20);
+    check(!ports.operator_command().valid, "zeroed target invalidates the command");
+
     // ---------------------------------------------------------------- 前哨状态
     auto red_posts = ports.outpost_status(); auto blue_posts = blue_ports.outpost_status();
     check(red_posts[0].hp == 321 && red_posts[0].status == 2 &&

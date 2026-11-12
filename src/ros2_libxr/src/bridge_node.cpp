@@ -384,9 +384,6 @@ private:
 
     m.map_target_x = w.map_target_x;
     m.map_target_y = w.map_target_y;
-    m.map_target_robot_id = w.map_target_robot_id;
-    m.map_cmd_keyboard = w.map_cmd_keyboard;
-    m.map_cmd_source = w.map_cmd_source;
 
     m.cc_version = w.cc_version;
     m.cc_message_type = w.cc_message_type;

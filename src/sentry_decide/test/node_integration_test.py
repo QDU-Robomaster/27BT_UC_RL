@@ -13,17 +13,16 @@ from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Float64MultiArray, Int32, String
-from rm2027_interfaces.msg import RobotStatus, DecisionInput
+from std_msgs.msg import String, UInt8
+from rm2027_interfaces.msg import RefereeSummary, DecisionInput
 
 rclpy.init();node=rclpy.create_node('decision_node_test')
 inputs=[];goals=[]
 node.create_subscription(DecisionInput,'/sentry/rl/input',inputs.append,10)
 node.create_subscription(PoseStamped,'/goal_pose',goals.append,10)
-refpub=node.create_publisher(Float64MultiArray,'/referee/summary',10)
-idpub=node.create_publisher(RobotStatus,'/referee/robot_status',10)
+refpub=node.create_publisher(RefereeSummary,'/referee/summary',10)
 odompub=node.create_publisher(Odometry,'/odom',10)
-foldpub=node.create_publisher(Int32,'/gimbal_fold_state',10)
+foldpub=node.create_publisher(UInt8,'/fold_state',10)
 sourcepub=node.create_publisher(String,'/sentry/data_source',10)
 root=Path(__file__).resolve().parents[3]
 source=(root/'src/sentry_decide/config/decision.yaml').read_text().replace(
@@ -40,19 +39,21 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             result=subprocess.run(base+team_args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                                   text=True,timeout=5)
             assert result.returncode!=0 and 'own_team' in result.stdout, result.stdout
-        ref=Float64MultiArray(data=[4.,50.,400.,300.,0.,1000.,0.,1.,300.,100.,10000.,0.,0.,1000.])
+        ref=RefereeSummary()
+        ref.referee_alive=True; ref.game_progress=4; ref.stage_remain_time=300
+        ref.remain_hp=50; ref.max_hp=400; ref.bullet_17_remain=300
+        ref.our_outpose=1000; ref.outpost_r_hp=1000; ref.outpost_b_hp=1000
+        ref.red_base=10000; ref.outpost_r_control=0; ref.outpost_b_control=0
         odom=Odometry();odom.pose.pose.orientation.w=1.0
-        status=None
         def pump(seconds):
             end=time.monotonic()+seconds
             while time.monotonic()<end:
                 refpub.publish(ref)
-                if status is not None: idpub.publish(status)
-                odompub.publish(odom);foldpub.publish(Int32(data=4))
+                odompub.publish(odom);foldpub.publish(UInt8(data=4))
                 rclpy.spin_once(node,timeout_sec=0.04)
         for team,faction,home,opposite_id in (
                 ('red',1,(2.61,1.52),107), ('blue',2,(2.61,1.52),7)):
-            inputs.clear();goals.clear();status=None
+            inputs.clear();goals.clear();ref.robot_id=107 if team=='red' else 7
             odom.pose.pose.position.x=home[0]-.6;odom.pose.pose.position.y=home[1]+.5
             proc=subprocess.Popen(base+['-p',f'own_team:={team}'],stdout=log,stderr=log)
             pump(1.3)
@@ -69,13 +70,13 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
                 assert goals, f'{team}: missing manual-side home goal'
                 assert all(abs(g.pose.position.x-home[0])<1e-6 and
                            abs(g.pose.position.y-home[1])<1e-6 for g in goals), (team,goals)
-            check_side()  # Works before any RobotStatus has arrived.
+            check_side()  # Works before any referee id has arrived.
             for referee_id in (opposite_id,0):
-                status=RobotStatus(robot_id=referee_id)
+                ref.robot_id=referee_id
                 old_seq=inputs[-1].sequence;pump(.4)
                 assert inputs[-1].sequence>old_seq,'referee identity must not stop decisions'
                 check_side()
-            status=None;old_seq=inputs[-1].sequence;pump(2.2)
+            old_seq=inputs[-1].sequence;pump(2.2)
             assert inputs[-1].sequence>old_seq,'stale referee identity must not stop decisions'
             check_side()
             client=AsyncParameterClient(node,'sentry_decide')

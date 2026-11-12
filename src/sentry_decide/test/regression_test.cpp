@@ -54,6 +54,40 @@ int main() {
     ports->time_s=2.2; tree.tickOnce(); check(ports->goal_count==1,"nav retry cooldown");
     ports->time_s=3.2; tree.tickOnce(); check(ports->goal_count==2,"bounded retry resumes");
     tree.haltTree();
+    // 操作手指点：规划器覆盖 + Guard 放行 + 超时回落 + NavAction 直发坐标
+    {
+      RuleSense rs;
+      rs.referee.valid = true; rs.referee.game_progress = 4;
+      rs.referee.hp = 100; rs.referee.hp_max = 400; rs.referee.shots = 50; rs.referee.coins = 500;
+      rs.pose_valid = true; rs.region = kOwnLow; rs.fold_ready = true;
+      PlanState lp;
+      ports->op_cmd.valid = true; ports->op_cmd.x = 12.0; ports->op_cmd.y = 6.0;
+      ports->op_cmd.since_s = 10.0;
+      rs.op = ports->op_cmd;
+      auto od = planner_fallback(rs, ctx->cfg, lp, 20.0);
+      check(od.op_goal && od.op_goal_x == 12.0 && od.op_goal_y == 6.0,
+            "operator point overrides planner");
+      auto osafe = apply_rule_guard(od, rs, ctx->cfg, lp, 20.0);
+      check(osafe.op_goal && osafe.tunnel_id == -1 && osafe.fire_allowed,
+            "guard keeps operator goal and allows fire");
+      rs.op.since_s = 0.0;
+      od = planner_fallback(rs, ctx->cfg, lp, 120.0);
+      check(!od.op_goal, "expired operator command falls back to normal planning");
+      Decision opdec; opdec.op_goal = true; opdec.op_goal_x = 12.0; opdec.op_goal_y = 6.0;
+      opdec.fire_allowed = true;
+      bb->set("safe", opdec);
+      auto optree = factory.createTreeFromText(
+          R"(<root BTCPP_format="4"><BehaviorTree ID="OP"><NavAction/></BehaviorTree></root>)", bb);
+      const int op_gc0 = ports->goal_count;
+      ports->time_s = 1; optree.tickOnce();
+      check(ports->goal_count == op_gc0 + 1 && ports->goal_x == 12.0 && ports->goal_y == 6.0,
+            "NavAction sends operator coordinates directly");
+      optree.tickOnce();
+      check(ports->goal_count == op_gc0 + 1, "same operator point is not resent");
+      optree.haltTree();
+      ports->op_cmd = OperatorCommand{};
+      bb->set("safe", command);
+    }
     auto phase=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="P"><Sequence><ReadRuleSense/><SelectPhase/></Sequence></BehaviorTree></root>)",bb);
     ports->ref.own_outpost_hp=100; ports->ref.enemy_outpost_hp=0;
     ports->tactical.own_outpost_control=0; ports->tactical.enemy_outpost_control=0;
