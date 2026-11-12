@@ -76,13 +76,17 @@ SentryInfo  sentry_info;       /* 位段: exchanged_bullet_num:11, exchanged_bul
                                   （2027 补齐字段见 4.2） */
 RFID        rfid;              /* 72 个位段，现名不动（own_base … enemy_tunnel_zrapezium_up） */
 uint16_t    bullet_17_remain;  /* 17mm 剩余发弹量 */
-uint16_t    our_outpose;       /* 己方前哨血量 */
+uint16_t    our_outpose;       /* 固件基础段遗留；上位机以 outpost_r/b_hp（红蓝）为准 */
 uint16_t    red_base;          /* 己方基地血量 */
-RobotPosForSentry sentry_pos;  /* hero/engineer/standard_3/standard_4 各 x,y float + res_1,res_2 */
+float heavy_x, heavy_y;      /* 2027 阵容：己方重装（第 0 槽；2026 英雄/工程已不存在） */
+float standard_3_x/y, standard_4_x/y;
+float 保留位 ×4                /* 0x020B 共 10 个 float */
 RobotPOS    robot_pos;         /* x float, y float, angle float（度，正北 0） */
 ```
 
 ### 4.2 新增部分（电控实现，命名沿用固件风格）
+
+> **线格式定稿说明（v3.2）：** 载荷全部为**整字段**（小端、紧凑、无对齐填充，不使用 C 位段），历史位段信息以"原始字 + 位移"表示（game_type_progress 1B、sentry_w1/w2 各 u32、rfid_bits 5B 连续 34 位、power_outputs 1B）。**权威机器可读布局 = `src/ros2_libxr/include/ros2_libxr/referee_pack.hpp`**，总长 **303 字节**；Python 侧等价格式见 `test/bridge_integration_test.py`。field_event 等新增段各占整字节（u8/u16），不做位压缩。
 
 ```c
 /* 裁判死活 */
@@ -93,11 +97,13 @@ bool referee_alive;            /* true=链路活/数据可信；判据电控自�
 uint16_t ally_1_hp;            /* 己方 1 号重装 */
 uint16_t ally_3_hp;            /* 己方 3 号步兵 */
 uint16_t ally_4_hp;            /* 己方 4 号步兵 */
-uint16_t enemy_outpose;        /* 对方前哨 */
 uint16_t enemy_base;           /* 对方基地 */
+uint16_t outpost_r_hp;         // R 前哨血量（红蓝定死，own/enemy 由上位机按阵营换算）
+uint16_t outpost_b_hp;         // B 前哨血量
 int16_t  damage_difference;    /* 己方总伤害 − 对方总伤害 */
 uint16_t ally_control_degree;  /* 己方累计控制度 */
 uint16_t enemy_control_degree; /* 对方累计控制度 */
+uint16_t remaining_gold_coin;  /* 0x0208 剩余金币（哨兵只用 17mm，无 42mm/堡垒弹量） */
 
 /* 0x0101 场地事件（位段风格同 RFID，字段序同 2027 协议表 1-12） */
 FieldEvent field_event;        /* supply_zone_active:1, small/big_energy_state:2+2,
@@ -127,7 +133,6 @@ struct { /* ×4 */
   uint16_t robot_id;  bool position_known;  bool visible;
   float x;  float y;                        /* 米，official 场地系 */
   bool hp_known;      uint16_t hp;          /* 未知=65535，不是 0 */
-  bool ammo_known;    uint16_t ammo;
   bool buff_known;    uint8_t healing_buff; uint16_t cooling_buff;
   uint8_t defence_buff;  uint8_t neg_defence;  uint16_t attack_buff;
   bool major_known;   uint8_t major_status; /* 0 存活/1 阵亡/2 无敌/3 无敌且弱化 */
@@ -201,6 +206,24 @@ uint8  state                    # 姿态 1/2/3 → sentry_state
 
 ---
 
+# 二·五、传输但决策未消费的字段（保留传输，按需取用）
+
+> 原则：不需要的字段不删，决策收到不取即可。下表是按决策代码实际读取核实出的**真·未消费清单**（2026-11-13，对照 ports_adapter 全部 `m->` 读取）。新增消费需求时直接从 summary 取。
+
+| 类别 | 字段 | 说明 |
+|---|---|---|
+| 比赛元数据 | `game_type`、`sync_time_stamp` | 只用 game_progress / stage_remain_time |
+| 本机遥测 | `robot_id`、`robot_level` | 阵营=开局人工配置，robot_id 仅遥测 |
+| 保留不用（已定） | `shooter_cooling_value`、`shooter_heat_limit`、`chassis_power_limit`、`power_gimbal/chassis/launcher_output` | 决策不取 |
+| 前哨遗留 | `our_outpose` | 上位机以 outpost_r/b_hp（红蓝）为准 |
+| 原始 RFID | 除 `own_blood_supply_unoverlapping/overlapping` 外全部 32 位 | 适配层的增益点判定从 field_event 推导，不读原始 RFID 位 |
+| 队友位置 | `sentry_pos_res_1..4`（保留位） | 重装/3/4 已消费（mate 位置）；2026 英雄/工程槽位随阵容移除 |
+| 本机裁判定位 | `x`、`y`、`angle`（0x0203） | 决策定位走 odom；此独立定位源可作交叉校验，未接 |
+| **地图指令** | `map_target_x/y`、`map_target_robot_id`、`map_cmd_keyboard`、`map_cmd_source` | **⚠ 操作手指点链路决策侧从未接消费**（旧架构也没接过）——要支持操作手指点需在决策侧新增消费 |
+| 终端元数据 | `cc_version`、`cc_message_type`、`cc_sequence`、`cc_event_id`、`cc_event_param` | 前哨四态/激活计时/valid_mask/age_ms 已消费；版本与事件未接。**注意：纯映射桥与下位机目前都不做 cc_sequence 去重** |
+
+---
+
 # 三、电控侧改造清单
 
 1. `xrobot.yaml`：SharedTopicClient 发送清单改 `{sentry_ref, fold_state}`；SharedTopic 接收清单改 `{sentry_buy_bullet_num, sentry_remote_buy_bullet_times, sentry_remote_buy_hp_times, sentry_state, fold_cmd}`；移除 `chassis_data/chassis_mode/target_euler/ahrs_quaternion/yawmotor_angle`
@@ -224,3 +247,8 @@ uint8  state                    # 姿态 1/2/3 → sentry_state
 | 2026-11-12 | v2.0–2.1 | 桥退纯映射；裁判数据合为单话题 |
 | 2026-11-13 | v3.0 | 按 new_daohangxiaoche 固件核实：对齐 LibXR 命名与类型 |
 | 2026-11-13 | v3.1 | 定稿：并入电控话题文档，本文成为唯一通信事实源 |
+| 2026-11-13 | v3.2 | 线格式冻结：整字段布局（referee_pack.hpp 为权威）；补 outpost_r/b_hp、金币；field_event 定为整字段 |
+| 2026-11-13 | v3.3 | 删 allowance_42mm/allowance_fortress（哨兵只用 17mm，无 42mm/堡垒弹量），总长 309B |
+| 2026-11-13 | v3.4 | 前哨血量定为红蓝定死（outpost_r/b_hp 为准，own/enemy 上位机按阵营换算）；删 enemy_outpose，our_outpose 标记为固件基础段遗留，总长 307B |
+| 2026-11-13 | v3.5 | 删除有硬伤的 comm_interface_conflict_analysis.md；our_outpose 注释同步到 .msg；并入"真·未消费字段清单"（发现：地图指令决策侧从未接消费） |
+| 2026-11-13 | v3.6 | sentry_pos 按重排为 2027 阵容（重装+3+4+保留×4，修正 mate[0] 槽位映射 bug）；删雷达弹量字段；删除 rm2026_vision_interface 视觉雷达包（雷达唯一来源=sentry_ref 内嵌快照），总长 303B |

@@ -1,138 +1,39 @@
-// ros2_libxr: STM32 下位机 ↔ ROS 2 转接桥（2027 赛季版）
-//
-// 设计要点
-//  1) 下位机按命令白名单转发决策所需裁判帧（常规链路 = 电源管理模块 UART、
-//     图传链路 = 图传发送端 UART）。CRC 通过后，整帧原样通过
-//     SharedTopic 话题 ref_frame 转发上来，本节点负责组帧/拆帧/字段解析。
-//     位域修改在此处理；新增 cmd_id 还需同步电控转发白名单。
-//  2) 上行 ref_tx 携带 cmd_id、内容数据段和 bus；下位机负责添加裁判帧头、
-//     seq、CRC8/CRC16，按 bus 发出。
-//  3) 每个 cmd_id 都发一份结构化消息（rm2027_interfaces），另外发一份给决策层的
-//     兼容摘要 /referee/summary，保持既有 Ports 契约不变。
-#include <poll.h>
-#include <termios.h>
-#include <unistd.h>
+// ros2_libxr 转接桥：libxr 串口话题 ↔ ROS2 话题的纯字段映射。
+// 接口唯一事实源：docs/communication_design.md（v3.x）
+//   下行: sentry_ref → /referee/summary ； fold_state → /fold_state
+//   上行: /ref_tx   → sentry_buy_bullet_num / sentry_remote_buy_bullet_times /
+//                     sentry_remote_buy_hp_times / sentry_state
+//         /fold_cmd → fold_cmd
+// 桥不做协议解析、不做裁判编码、不做策略、不管时间；收什么转发什么。
 
-#include <fcntl.h>
-
-#include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
-#include <map>
-#include <memory>
-#include <mutex>
+#include <fcntl.h>
+#include <poll.h>
 #include <string>
+#include <termios.h>
 #include <thread>
+#include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
+#include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/u_int8.hpp>
 
-#include "geometry_msgs/msg/twist.hpp"
-#include "nav_msgs/msg/odometry.hpp"
-#include "sensor_msgs/msg/joint_state.hpp"
-#include "std_msgs/msg/float32.hpp"
-#include "std_msgs/msg/float64_multi_array.hpp"
-#include "std_msgs/msg/int32.hpp"
-#include "std_msgs/msg/u_int8.hpp"
-
-#include "rm2027_interfaces/msg/chassis_state.hpp"
-#include "rm2027_interfaces/msg/field_event.hpp"
-#include "rm2027_interfaces/msg/game_result.hpp"
-#include "rm2027_interfaces/msg/game_status.hpp"
-#include "rm2027_interfaces/msg/ground_robot_position.hpp"
-#include "rm2027_interfaces/msg/outpost_status.hpp"
-#include "rm2027_interfaces/msg/power_heat.hpp"
-#include "rm2027_interfaces/msg/projectile_allowance.hpp"
-#include "rm2027_interfaces/msg/radar_telemetry.hpp"
-#include "rm2027_interfaces/msg/referee_frame.hpp"
-#include "rm2027_interfaces/msg/referee_tx.hpp"
-#include "rm2027_interfaces/msg/referee_warning.hpp"
-#include "rm2027_interfaces/msg/rfid_status.hpp"
-#include "rm2027_interfaces/msg/robot_buff.hpp"
-#include "rm2027_interfaces/msg/robot_damage.hpp"
-#include "rm2027_interfaces/msg/robot_hp.hpp"
-#include "rm2027_interfaces/msg/robot_interaction.hpp"
-#include "rm2027_interfaces/msg/robot_position.hpp"
-#include "rm2027_interfaces/msg/robot_status.hpp"
+#include "rm2027_interfaces/msg/referee_summary.hpp"
 #include "rm2027_interfaces/msg/sentry_command.hpp"
-#include "rm2027_interfaces/msg/sentry_info.hpp"
-
-
-#include <climits>
-#include "ros2_libxr/referee_2027.hpp"
+#include "ros2_libxr/referee_pack.hpp"
 #include "ros2_libxr/shared_topic.hpp"
 
-namespace ros2_libxr
-{
 namespace
 {
-constexpr std::uint16_t kCmdGameStatus = 0x0001;
-constexpr std::uint16_t kCmdGameResult = 0x0002;
-constexpr std::uint16_t kCmdRobotHP = 0x0003;
-constexpr std::uint16_t kCmdFieldEvent = 0x0101;
-constexpr std::uint16_t kCmdWarning = 0x0104;
-constexpr std::uint16_t kCmdRobotStatus = 0x0201;
-constexpr std::uint16_t kCmdPowerHeat = 0x0202;
-constexpr std::uint16_t kCmdRobotPos = 0x0203;
-constexpr std::uint16_t kCmdRobotBuff = 0x0204;
-constexpr std::uint16_t kCmdRobotDamage = 0x0206;
-constexpr std::uint16_t kCmdProjectileAllowance = 0x0208;
-constexpr std::uint16_t kCmdRfid = 0x0209;
-constexpr std::uint16_t kCmdGroundRobotPos = 0x020B;
-constexpr std::uint16_t kCmdSentryInfo = 0x020D;
-constexpr std::uint16_t kCmdSentryCmd0301 = 0x0301;
-constexpr std::uint16_t kCmdCustomControl = 0x0311;
-
-constexpr std::uint8_t kMaxFramesPerEpoch = 16;
-constexpr std::size_t kMaxRobotPos = 16;
-constexpr std::size_t kMaxBuffs = 32;
-constexpr std::size_t kMaxEvents = 16;
-constexpr std::size_t kMaxStatic = 32;
-constexpr std::int16_t kUnknownI16 = std::numeric_limits<std::int16_t>::min();
-constexpr std::int32_t kUnknownI32 = std::numeric_limits<std::int32_t>::min();
-
-// 底盘模式（与下位机 HostChassisMode 一致）
-constexpr std::uint8_t kModeRelax = 0;
-constexpr std::uint8_t kModeIndependent = 1;
-constexpr std::uint8_t kModeRotor = 2;
-constexpr std::uint8_t kModeFollow = 3;
-
-constexpr std::uint16_t kSubCmdSentryDecision = 0x0120;
-constexpr std::uint16_t kSubCmdRadarTelemetry = 0x0201;
-constexpr std::uint16_t kIdRefereeServer = 0x8080;
-
-// 0x0003 机器人血量数据在 data 段里的下标（2027 是"己方/对方"视角，不是红蓝）
-enum HpIndex : int
+std::uint64_t now_us()
 {
-  HP_ALLY_HEAVY = 0,
-  HP_RESERVED = 1,
-  HP_ALLY_STD3 = 2,
-  HP_ALLY_STD4 = 3,
-  HP_DAMAGE_DIFF = 4,
-  HP_ALLY_SENTRY = 5,
-  HP_OUTPOST_R = 6,
-  HP_ALLY_BASE = 7,
-  HP_OUTPOST_B = 8,
-  HP_ENEMY_BASE = 9,
-  HP_ALLY_CONTROL = 10,
-  HP_ENEMY_CONTROL = 11,
-  HP_COUNT = 12
-};
-
-template <typename T>
-T read_le(const std::uint8_t * p)
-{
-  T v{};
-  std::memcpy(&v, p, sizeof(T));
-  return v;
-}
-
-std::uint32_t steady_ms()
-{
-  return static_cast<std::uint32_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
 }
@@ -157,7 +58,6 @@ int open_serial(const std::string & port, int baud)
     case 921600: sp = B921600; break;
     case 460800: sp = B460800; break;
     case 230400: sp = B230400; break;
-    case 115200: sp = B115200; break;
     default: sp = B115200; break;
   }
   ::cfsetispeed(&tio, sp);
@@ -176,6 +76,12 @@ int open_serial(const std::string & port, int baud)
 }
 }  // namespace
 
+namespace ros2_libxr
+{
+
+using RefereeSummary = rm2027_interfaces::msg::RefereeSummary;
+using SentryCommand = rm2027_interfaces::msg::SentryCommand;
+
 class BridgeNode : public rclcpp::Node
 {
 public:
@@ -183,57 +89,29 @@ public:
   {
     port_ = declare_parameter<std::string>("port", "/dev/ttyACM0");
     baud_ = declare_parameter<int>("baud", 115200);
-    rcl_interfaces::msg::ParameterDescriptor team_descriptor;
-    team_descriptor.description = "Operator selects red/blue at startup; restart to change side";
-    team_descriptor.read_only = true;
-    const auto own_team = declare_parameter<std::string>("own_team", "", team_descriptor);
-    if (own_team != "red" && own_team != "blue")
-      throw std::invalid_argument("own_team must be explicitly set to red or blue at startup");
-    // The operator chooses our side. The referee's reported robot_id is telemetry,
-    // not an authority to change or veto that choice.
-    robot_id_ = own_team == "red" ? 7 : 107;
-    publish_raw_ = declare_parameter<bool>("publish_raw", true);
-    rcl_interfaces::msg::ParameterDescriptor commands_descriptor;
-    commands_descriptor.read_only = true;
-    commands_descriptor.description = "Official referee cmd_id allowlist required by decision consumers";
-    referee_cmd_ids_ = declare_parameter<std::vector<std::int64_t>>(
-        "referee_cmd_ids", {0x0001, 0x0003, 0x0101, 0x0201, 0x0208,
-                            0x0209, 0x020B, 0x020D, 0x0301, 0x0311}, commands_descriptor);
-    for (const auto id : referee_cmd_ids_)
-      if (id < 0 || id > 0xFFFF) throw std::invalid_argument("referee_cmd_ids out of range");
-    zero_vel_timeout_ms_ = declare_parameter<int>("zero_vel_timeout_ms", 200);
-    referee_timeout_ms_ = declare_parameter<int>("referee_timeout_ms", 2000);
-    outpost_timeout_ms_ = declare_parameter<int>("outpost_timeout_ms", 2500);
-    summary_rate_hz_ = declare_parameter<double>("summary_rate_hz", 20.0);
-    cmd_vel_topic_ = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
-    move_mode_topic_ = declare_parameter<std::string>("move_mode_topic", "/move_mode");
-    spin_topic_ = declare_parameter<std::string>("spin_topic", "/cmd_spin");
-    fold_cmd_topic_ = declare_parameter<std::string>("fold_cmd_topic", "/gimbal_fold_cmd");
-    sentry_cmd_rate_hz_ = declare_parameter<double>("sentry_cmd_rate_hz", 5.0);
-    sentry_cmd_hold_s_ = declare_parameter<double>("sentry_cmd_hold_s", 3.0);
 
-    if (zero_vel_timeout_ms_ <= 0 || referee_timeout_ms_ <= 0 || outpost_timeout_ms_ <= 0 ||
-        !std::isfinite(summary_rate_hz_) || summary_rate_hz_ <= 0.0 ||
-        !std::isfinite(sentry_cmd_rate_hz_) || sentry_cmd_rate_hz_ <= 0.0 || sentry_cmd_rate_hz_ > 10.0 ||
-        !std::isfinite(sentry_cmd_hold_s_) || sentry_cmd_hold_s_ <= 0.0)
-      throw std::invalid_argument("invalid bridge timeout/rate parameters");
-    RCLCPP_INFO(get_logger(), "Operator selected own_team=%s, sentry sender_id=%d",
-                own_team.c_str(), robot_id_);
+    summary_pub_ = create_publisher<RefereeSummary>("/referee/summary", rclcpp::QoS(1));
+    fold_state_pub_ = create_publisher<std_msgs::msg::UInt8>("/fold_state", rclcpp::QoS(1));
 
-    init_topics();
-    init_publishers();
-    init_subscribers();
-
-    summary_timer_ = create_wall_timer(
-        std::chrono::duration<double>(1.0 / std::max(1.0, summary_rate_hz_)),
-        [this]() {
-          publish_summary();
-          publish_outpost_status();
+    // 收到一条 /ref_tx，把 4 个字段各自打包成一帧串口话题，无缓存无重发
+    ref_tx_sub_ = create_subscription<SentryCommand>(
+        "/ref_tx", 10, [this](const SentryCommand::SharedPtr msg) {
+          const SentryBulletNumWire bullet = msg->buy_bullet_num;
+          send_topic("sentry_buy_bullet_num", &bullet, sizeof(bullet));
+          const SentryBulletTimesWire bullet_times = msg->remote_buy_bullet_times;
+          send_topic("sentry_remote_buy_bullet_times", &bullet_times, sizeof(bullet_times));
+          const SentryHpTimesWire hp_times = msg->remote_buy_hp_times;
+          send_topic("sentry_remote_buy_hp_times", &hp_times, sizeof(hp_times));
+          const SentryStateWire state = msg->state;
+          send_topic("sentry_state", &state, sizeof(state));
         });
-    watchdog_timer_ = create_wall_timer(std::chrono::milliseconds(10), [this]() {
-      publish_zero_velocity_if_timed_out();
-      maybe_send_sentry_command();
-    });
+
+    fold_cmd_sub_ = create_subscription<std_msgs::msg::UInt8>(
+        "/fold_cmd", 10, [this](const std_msgs::msg::UInt8::SharedPtr msg) {
+          if (msg->data > 2) return;  // 0 保持 / 1 折叠 / 2 展开
+          const FoldCmdWire v = msg->data;
+          send_topic("fold_cmd", &v, sizeof(v));
+        });
 
     serial_thread_ = std::thread([this]() { serial_loop(); });
   }
@@ -254,152 +132,14 @@ public:
   }
 
 private:
-  // ------------------------------------------------------------------ 话题表
-  void init_topics()
-  {
-    rx_names_ = {"ref_frame", "chassis_state", "ahrs_quaternion", "yawmotor_angle"};
-    tx_names_ = {"chassis_data", "chassis_mode", "ref_tx", "fold_cmd"};
-    for (const auto & n : rx_names_)
-    {
-      rx_crc_[TopicNameCrc32(n)] = n;
-    }
-    for (const auto & n : tx_names_)
-    {
-      tx_crc_[n] = TopicNameCrc32(n);
-    }
-  }
-
-  void init_publishers()
-  {
-    interaction_pub_ = create_publisher<rm2027_interfaces::msg::RobotInteraction>(
-        "referee/robot_interaction", rclcpp::QoS(20));
-    outpost_status_pub_ = create_publisher<rm2027_interfaces::msg::OutpostStatus>(
-        "referee/outpost_status", rclcpp::QoS(1));
-    radar_telemetry_pub_ = create_publisher<rm2027_interfaces::msg::RadarTelemetry>(
-        "referee/radar_telemetry", rclcpp::QoS(10));
-    raw_pub_ = create_publisher<rm2027_interfaces::msg::RefereeFrame>(
-        "referee/raw", rclcpp::QoS(20));
-    game_status_pub_ = create_publisher<rm2027_interfaces::msg::GameStatus>(
-        "referee/game_status", rclcpp::QoS(1));
-    game_result_pub_ = create_publisher<rm2027_interfaces::msg::GameResult>(
-        "referee/game_result", rclcpp::QoS(1));
-    robot_hp_pub_ = create_publisher<rm2027_interfaces::msg::RobotHP>(
-        "referee/robot_hp", rclcpp::QoS(1));
-    field_event_pub_ = create_publisher<rm2027_interfaces::msg::FieldEvent>(
-        "referee/field_event", rclcpp::QoS(1));
-    warning_pub_ = create_publisher<rm2027_interfaces::msg::RefereeWarning>(
-        "referee/warning", rclcpp::QoS(5));
-    robot_status_pub_ = create_publisher<rm2027_interfaces::msg::RobotStatus>(
-        "referee/robot_status", rclcpp::QoS(1));
-    power_heat_pub_ = create_publisher<rm2027_interfaces::msg::PowerHeat>(
-        "referee/power_heat", rclcpp::QoS(1));
-    robot_pos_pub_ = create_publisher<rm2027_interfaces::msg::RobotPosition>(
-        "referee/robot_pos", rclcpp::QoS(1));
-    buff_pub_ = create_publisher<rm2027_interfaces::msg::RobotBuff>(
-        "referee/buff", rclcpp::QoS(1));
-    damage_pub_ = create_publisher<rm2027_interfaces::msg::RobotDamage>(
-        "referee/damage", rclcpp::QoS(10));
-    allowance_pub_ = create_publisher<rm2027_interfaces::msg::ProjectileAllowance>(
-        "referee/projectile_allowance", rclcpp::QoS(1));
-    rfid_pub_ =
-        create_publisher<rm2027_interfaces::msg::RfidStatus>("referee/rfid", rclcpp::QoS(1));
-    ground_pos_pub_ = create_publisher<rm2027_interfaces::msg::GroundRobotPosition>(
-        "referee/ground_robot_position", rclcpp::QoS(1));
-    sentry_info_pub_ = create_publisher<rm2027_interfaces::msg::SentryInfo>(
-        "referee/sentry_info", rclcpp::QoS(1));
-
-    summary_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>(
-        "/referee/summary", rclcpp::QoS(1));
-    yaw_pub_ = create_publisher<std_msgs::msg::Float32>("/yawmotor_angle", rclcpp::QoS(50));
-    fold_state_pub_ =
-        create_publisher<std_msgs::msg::Int32>("/gimbal_fold_state", rclcpp::QoS(1));
-    joint_pub_ = create_publisher<sensor_msgs::msg::JointState>(
-        "serial/gimbal_joint_state", rclcpp::QoS(20));
-    chassis_state_pub_ = create_publisher<rm2027_interfaces::msg::ChassisState>(
-        "chassis/state", rclcpp::QoS(5));
-  }
-
-  void init_subscribers()
-  {
-    cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
-        cmd_vel_topic_, 10, [this](const geometry_msgs::msg::Twist::SharedPtr msg) {
-          // 车体系：ROS 的 x 向前、y 向左；下位机 struct move_vec 用 vx/vy/wz。
-          if (!std::isfinite(msg->linear.x) || !std::isfinite(msg->linear.y) ||
-              !std::isfinite(msg->angular.z)) return;
-          MoveVecWire mv{};
-          mv.vx = static_cast<float>(msg->linear.x);
-          mv.vy = static_cast<float>(msg->linear.y);
-          mv.wz = static_cast<float>(effective_wz(msg->angular.z));
-          if (!std::isfinite(mv.vx) || !std::isfinite(mv.vy) || !std::isfinite(mv.wz)) return;
-          last_move_ = mv;
-          send_topic("chassis_data", &mv, sizeof(mv));
-          last_cmd_vel_ms_.store(steady_ms());
-          zero_vel_sent_ = false;
-        });
-
-    // 底盘模式：0 RELAX / 1 INDEPENDENT / 2 ROTOR / 3 FOLLOW
-    mode_sub_ = create_subscription<std_msgs::msg::Int32>(
-        move_mode_topic_, 10, [this](const std_msgs::msg::Int32::SharedPtr msg) {
-          const int m = msg->data;
-          if (m < 0 || m > 3)
-          {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                                 "底盘模式 %d 超出 0-3，已忽略", m);
-            return;
-          }
-          chassis_mode_ = static_cast<std::uint8_t>(m);
-          const std::uint8_t v = chassis_mode_;
-          send_topic("chassis_mode", &v, sizeof(v));
-          // 切到 ROTOR 时立刻把当前小陀螺角速度下发一次，避免底盘用旧值起转
-          MoveVecWire mv{};
-          const bool fresh = steady_ms() - last_cmd_vel_ms_.load() < static_cast<std::uint32_t>(zero_vel_timeout_ms_);
-          mv.vx = fresh ? last_move_.vx : 0.0F;
-          mv.vy = fresh ? last_move_.vy : 0.0F;
-          mv.wz = static_cast<float>(effective_wz(0.0));
-          send_topic("chassis_data", &mv, sizeof(mv));
-        });
-
-    // 小陀螺目标角速度：只在 ROTOR 模式下生效，见 effective_wz()
-    spin_sub_ = create_subscription<std_msgs::msg::Float32>(
-        spin_topic_, 10, [this](const std_msgs::msg::Float32::SharedPtr msg) {
-          if (!std::isfinite(msg->data)) return;
-          spin_wz_ = static_cast<double>(msg->data);
-          last_spin_ms_ = steady_ms();
-          if (chassis_mode_ == kModeRotor)
-          {
-            MoveVecWire mv{};
-            const bool fresh = steady_ms() - last_cmd_vel_ms_.load() < static_cast<std::uint32_t>(zero_vel_timeout_ms_);
-            mv.vx = fresh ? last_move_.vx : 0.0F;
-            mv.vy = fresh ? last_move_.vy : 0.0F;
-            mv.wz = static_cast<float>(effective_wz(0.0));
-            send_topic("chassis_data", &mv, sizeof(mv));
-          }
-        });
-
-    fold_cmd_sub_ = create_subscription<std_msgs::msg::UInt8>(
-        fold_cmd_topic_, 10, [this](const std_msgs::msg::UInt8::SharedPtr msg) {
-          if (msg->data > 2) return;  // 0 hold / 1 fold / 2 unfold
-          std::uint8_t v = msg->data;
-          send_topic("fold_cmd", &v, sizeof(v));
-        });
-
-    sentry_cmd_sub_ = create_subscription<rm2027_interfaces::msg::SentryCommand>(
-        "referee/sentry_command", 10,
-        [this](const rm2027_interfaces::msg::SentryCommand::SharedPtr msg) {
-          std::lock_guard<std::mutex> state_lock(state_mtx_);
-          pending_sentry_cmd_ = *msg;
-          have_pending_sentry_cmd_ = true;
-          sentry_cmd_rx_ms_ = steady_ms();
-        });
-  }
-
-  // ------------------------------------------------------------------ 串口线程
+  // ------------------------------------------------------------------ 串口接收
   void serial_loop()
   {
     SharedTopicParser parser(8192);
-    parser.set_handler([this](const SharedTopicParser::Frame & f) { on_shared_frame(f); });
+    parser.set_handler([this](const SharedTopicParser::Frame & f) { on_frame(f); });
 
     std::vector<std::uint8_t> buffer(4096);
+    std::uint64_t bad_reported = 0;
     while (running_.load())
     {
       if (fd_ < 0)
@@ -444,9 +184,9 @@ private:
       if (n > 0)
       {
         parser.push(buffer.data(), static_cast<std::size_t>(n));
-        if (parser.frames_bad() > bad_frames_reported_ + 100)
+        if (parser.frames_bad() > bad_reported + 100)
         {
-          bad_frames_reported_ = parser.frames_bad();
+          bad_reported = parser.frames_bad();
           RCLCPP_WARN(get_logger(), "SharedTopic 坏帧累计 %lu（丢字节 %lu）",
                       static_cast<unsigned long>(parser.frames_bad()),
                       static_cast<unsigned long>(parser.bytes_dropped()));
@@ -459,6 +199,211 @@ private:
     }
   }
 
+  void on_frame(const SharedTopicParser::Frame & f)
+  {
+    if (f.topic_crc32 == sentry_ref_crc_)
+    {
+      if (f.payload_len != sizeof(RefereePackWire)) return;
+      RefereePackWire wire{};
+      std::memcpy(&wire, f.payload, sizeof(wire));
+      publish_summary(wire);
+    }
+    else if (f.topic_crc32 == fold_state_crc_)
+    {
+      if (f.payload_len != sizeof(FoldStateWire)) return;
+      FoldStateWire v{};
+      std::memcpy(&v, f.payload, sizeof(v));
+      std_msgs::msg::UInt8 msg;
+      msg.data = v;
+      fold_state_pub_->publish(msg);
+    }
+    // 其余话题不在接口内，整帧丢弃
+  }
+
+  // ------------------------------------------------------------------ 字段搬运
+  static bool rfid_bit(const RefereePackWire & w, std::size_t i)
+  {
+    return ((w.rfid_bits[i / 8] >> (i % 8)) & 0x1U) != 0U;
+  }
+
+  void publish_summary(const RefereePackWire & w)
+  {
+    RefereeSummary m;
+    m.header.stamp = now();
+
+    m.referee_alive = w.referee_alive != 0;
+
+    m.game_type = w.game_type_progress & 0x0FU;
+    m.game_progress = (w.game_type_progress >> 4) & 0x0FU;
+    m.stage_remain_time = w.stage_remain_time;
+    m.sync_time_stamp = w.sync_time_stamp;
+
+    m.robot_id = w.robot_id;
+    m.robot_level = w.robot_level;
+    m.remain_hp = w.remain_hp;
+    m.max_hp = w.max_hp;
+    m.shooter_cooling_value = w.shooter_cooling_value;
+    m.shooter_heat_limit = w.shooter_heat_limit;
+    m.chassis_power_limit = w.chassis_power_limit;
+    m.power_gimbal_output = (w.power_outputs & 0x1U) != 0U;
+    m.power_chassis_output = (w.power_outputs & 0x2U) != 0U;
+    m.power_launcher_output = (w.power_outputs & 0x4U) != 0U;
+
+    m.exchanged_bullet_num = w.sentry_w1 & 0x7FFU;
+    m.exchanged_bullet_times = (w.sentry_w1 >> 11) & 0x0FU;
+    m.exchanged_blood_times = (w.sentry_w1 >> 15) & 0x0FU;
+    m.could_risen_free = ((w.sentry_w1 >> 19) & 0x1U) != 0U;
+    m.could_risen_exchanged = ((w.sentry_w1 >> 20) & 0x1U) != 0U;
+    m.risen_cost = (w.sentry_w1 >> 21) & 0x3FFU;
+    m.current_state = w.sentry_w2 & 0x3U;
+    m.own_mech_state = ((w.sentry_w2 >> 2) & 0x1U) != 0U;
+    m.out_of_combat = w.out_of_combat != 0;
+    m.team_allowance_left = w.team_allowance_left;
+    m.posture_strengthened = w.posture_strengthened != 0;
+    m.attack_pose_remain_s = w.attack_pose_remain_s;
+    m.defence_pose_remain_s = w.defence_pose_remain_s;
+    m.move_pose_remain_s = w.move_pose_remain_s;
+    m.strengthened_attack_remain_s = w.strengthened_attack_remain_s;
+    m.strengthened_defence_remain_s = w.strengthened_defence_remain_s;
+    m.strengthened_move_remain_s = w.strengthened_move_remain_s;
+
+    static constexpr bool RefereeSummary::* kRfid[kRfidBits] = {
+        &RefereeSummary::own_base,
+        &RefereeSummary::own_highland_center,
+        &RefereeSummary::enemy_highland_center,
+        &RefereeSummary::own_trapezium,
+        &RefereeSummary::enemy_trapezium,
+        &RefereeSummary::own_slope_before_r1b1,
+        &RefereeSummary::own_slope_after_r1b1,
+        &RefereeSummary::enemy_slope_before_r4b4,
+        &RefereeSummary::enemy_slope_after_r4b4,
+        &RefereeSummary::own_terrain_crossing_up_r2b2,
+        &RefereeSummary::own_terrain_crossing_down_r2b2,
+        &RefereeSummary::enemy_terrain_corrssing_up_r2b2,
+        &RefereeSummary::enemy_terrain_corrssing_down_r2b2,
+        &RefereeSummary::own_terrain_crossing_up_r3b3,
+        &RefereeSummary::own_terrain_crossing_down_r3b3,
+        &RefereeSummary::enemy_terrain_corrssing_up_r3b5,
+        &RefereeSummary::enemy_terrain_corrssing_down_r3b3,
+        &RefereeSummary::own_fortress,
+        &RefereeSummary::own_outpost,
+        &RefereeSummary::own_blood_supply_unoverlapping,
+        &RefereeSummary::own_blood_supply_overlapping,
+        &RefereeSummary::own_assemble,
+        &RefereeSummary::enemy_assemble,
+        &RefereeSummary::center_resource_rmul,
+        &RefereeSummary::enemy_fortress,
+        &RefereeSummary::enemy_outpost,
+        &RefereeSummary::own_tunnel_cross_down,
+        &RefereeSummary::own_tunnel_cross_up,
+        &RefereeSummary::own_tunnel_zrapezium_down,
+        &RefereeSummary::own_tunnel_zrapezium_up,
+        &RefereeSummary::enemy_tunnel_cross_down,
+        &RefereeSummary::enemy_tunnel_cross_up,
+        &RefereeSummary::enemy_tunnel_zrapezium_down,
+        &RefereeSummary::enemy_tunnel_zrapezium_up,
+    };
+    for (std::size_t i = 0; i < kRfidBits; ++i) m.*kRfid[i] = rfid_bit(w, i);
+
+    m.bullet_17_remain = w.bullet_17_remain;
+    m.our_outpose = w.our_outpose;
+    m.red_base = w.red_base;
+    m.ally_1_hp = w.ally_1_hp;
+    m.ally_3_hp = w.ally_3_hp;
+    m.ally_4_hp = w.ally_4_hp;
+    m.enemy_base = w.enemy_base;
+    m.outpost_r_hp = w.outpost_r_hp;
+    m.outpost_b_hp = w.outpost_b_hp;
+    m.damage_difference = w.damage_difference;
+    m.ally_control_degree = w.ally_control_degree;
+    m.enemy_control_degree = w.enemy_control_degree;
+    m.remaining_gold_coin = w.remaining_gold_coin;
+
+    m.supply_zone_active = w.supply_zone_active;
+    m.small_energy_state = w.small_energy_state;
+    m.big_energy_state = w.big_energy_state;
+    m.fortress_r_state = w.fortress_r_state;
+    m.fortress_b_state = w.fortress_b_state;
+    m.base_gain_r_state = w.base_gain_r_state;
+    m.base_gain_b_state = w.base_gain_b_state;
+    m.own_highland_gain = w.own_highland_gain != 0;
+    m.central_highland_r_state = w.central_highland_r_state;
+    m.central_highland_b_state = w.central_highland_b_state;
+    m.outpost_gain_r_state = w.outpost_gain_r_state;
+    m.outpost_gain_b_state = w.outpost_gain_b_state;
+    m.outpost_r_control = w.outpost_r_control;
+    m.outpost_b_control = w.outpost_b_control;
+    m.base_r_control = w.base_r_control;
+    m.base_b_control = w.base_b_control;
+    m.enemy_dart_hit_time_s = w.enemy_dart_hit_time_s;
+    m.enemy_dart_hit_target = w.enemy_dart_hit_target;
+    m.rmul_r_highland_activate = w.rmul_r_highland_activate;
+    m.rmul_r_highland_control = w.rmul_r_highland_control;
+    m.rmul_b_highland_activate = w.rmul_b_highland_activate;
+    m.rmul_b_highland_control = w.rmul_b_highland_control;
+    m.rmul_center_activate = w.rmul_center_activate;
+    m.rmul_center_control = w.rmul_center_control;
+
+    m.heavy_x = w.heavy_x;
+    m.heavy_y = w.heavy_y;
+    m.standard_3_x = w.standard_3_x;
+    m.standard_3_y = w.standard_3_y;
+    m.standard_4_x = w.standard_4_x;
+    m.standard_4_y = w.standard_4_y;
+    m.x = w.x;
+    m.y = w.y;
+    m.angle = w.angle;
+
+    m.radar_sequence = w.radar_sequence;
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.radar_robot_id[i] = w.radar[i].robot_id;
+      m.radar_position_known[i] = w.radar[i].position_known != 0;
+      m.radar_visible[i] = w.radar[i].visible != 0;
+      m.radar_x[i] = w.radar[i].x;
+      m.radar_y[i] = w.radar[i].y;
+      m.radar_hp_known[i] = w.radar[i].hp_known != 0;
+      m.radar_hp[i] = w.radar[i].hp;
+      m.radar_buff_known[i] = w.radar[i].buff_known != 0;
+      m.radar_healing_buff[i] = w.radar[i].healing_buff;
+      m.radar_cooling_buff[i] = w.radar[i].cooling_buff;
+      m.radar_defence_buff[i] = w.radar[i].defence_buff;
+      m.radar_neg_defence[i] = w.radar[i].neg_defence;
+      m.radar_attack_buff[i] = w.radar[i].attack_buff;
+      m.radar_major_known[i] = w.radar[i].major_known != 0;
+      m.radar_major_status[i] = w.radar[i].major_status;
+    }
+    m.enemy_coins_remaining = w.enemy_coins_remaining;
+    m.enemy_coins_cumulative = w.enemy_coins_cumulative;
+    m.enemy_sentry_posture_known = w.enemy_sentry_posture_known != 0;
+    m.enemy_sentry_posture = w.enemy_sentry_posture;
+    m.armor_known = w.armor_known != 0;
+    m.armor_x_mm = w.armor_x_mm;
+    m.armor_y_mm = w.armor_y_mm;
+    m.armor_radius_mm = w.armor_radius_mm;
+
+    m.map_target_x = w.map_target_x;
+    m.map_target_y = w.map_target_y;
+    m.map_target_robot_id = w.map_target_robot_id;
+    m.map_cmd_keyboard = w.map_cmd_keyboard;
+    m.map_cmd_source = w.map_cmd_source;
+
+    m.cc_version = w.cc_version;
+    m.cc_message_type = w.cc_message_type;
+    m.cc_sequence = w.cc_sequence;
+    m.r_outpost_status = w.r_outpost_status;
+    m.b_outpost_status = w.b_outpost_status;
+    m.r_mechanism_time = w.r_mechanism_time;
+    m.b_mechanism_time = w.b_mechanism_time;
+    m.cc_valid_mask = w.cc_valid_mask;
+    m.cc_age_ms = w.cc_age_ms;
+    m.cc_event_id = w.cc_event_id;
+    m.cc_event_param = w.cc_event_param;
+
+    summary_pub_->publish(m);
+  }
+
+  // ------------------------------------------------------------------ 串口发送
   void send_topic(const std::string & name, const void * payload, std::size_t len)
   {
     const auto it = tx_crc_.find(name);
@@ -467,8 +412,8 @@ private:
       return;
     }
     std::uint8_t packet[512];
-    const std::size_t total = EncodeSharedTopic(it->second, payload, len, now_us(), packet,
-                                                sizeof(packet));
+    const std::size_t total =
+        EncodeSharedTopic(it->second, payload, len, now_us(), packet, sizeof(packet));
     if (total == 0)
     {
       return;
@@ -490,1047 +435,28 @@ private:
     }
   }
 
-  std::uint64_t now_us() const
-  {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-  }
-
-  // 做什么：算出真正要下发的底盘角速度。
-  // 参数：cmd_vel_wz — /cmd_vel 给的角速度，rad/s。
-  // 返回：ROTOR 模式下返回小陀螺目标角速度（/cmd_spin），否则返回 cmd_vel_wz。
-  // 副作用：无。
-  // 说明：下位机的 chassis_data.wz 只有一个字段，所以两种语义按模式复用：
-  //       ROTOR 模式 = 小陀螺目标角速度；其他模式 = 底盘转向角速度。
-  double effective_wz(double cmd_vel_wz) const
-  {
-    const bool spin_fresh = last_spin_ms_ != 0 &&
-        steady_ms() - last_spin_ms_ < static_cast<std::uint32_t>(zero_vel_timeout_ms_);
-    return chassis_mode_ == kModeRotor ? (spin_fresh ? spin_wz_ : 0.0) : cmd_vel_wz;
-  }
-
-  // ------------------------------------------------------------------ 收包分发
-  void on_shared_frame(const SharedTopicParser::Frame & frame)
-  {
-    std::lock_guard<std::mutex> state_lock(state_mtx_);
-    const auto it = rx_crc_.find(frame.topic_crc32);
-    if (it == rx_crc_.end())
-    {
-      return;
-    }
-    const std::string & name = it->second;
-    if (name == "ref_frame")
-    {
-      // 下位机按 sizeof(RefFrameWire)=136 发；这里容忍尾部被截断（调试/伪终端场景），
-      // 只要求头部 8 字节在，且 raw 里的 len 不超过实际收到的字节数。
-      if (frame.payload_len < 8)
-      {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                             "ref_frame 长度 %zu 小于最小头部 8", frame.payload_len);
-        return;
-      }
-      RefFrameWire wire{};
-      const std::size_t avail = std::min<std::size_t>(
-          frame.payload_len, sizeof(RefFrameWire));
-      std::memcpy(&wire, frame.payload, avail);
-      if (wire.len > avail - 8)
-      {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                             "ref_frame 声明 len=%u 但只收到 %zu 字节",
-                             static_cast<unsigned>(wire.len), avail - 8);
-        return;
-      }
-      on_ref_frame(wire);
-    }
-    else if (name == "chassis_state")
-    {
-      if (frame.payload_len < sizeof(ChassisStateWire))
-      {
-        return;
-      }
-      ChassisStateWire wire{};
-      std::memcpy(&wire, frame.payload, sizeof(wire));
-      on_chassis_state(wire);
-    }
-    else if (name == "yawmotor_angle")
-    {
-      if (frame.payload_len < sizeof(float))
-      {
-        return;
-      }
-      float angle = 0.0F;
-      std::memcpy(&angle, frame.payload, sizeof(angle));
-      std_msgs::msg::Float32 msg;
-      msg.data = angle;
-      yaw_pub_->publish(msg);
-      yawmotor_angle_ = angle;
-      have_yaw_ = true;
-      publish_joint_state();
-    }
-    else if (name == "ahrs_quaternion")
-    {
-      if (frame.payload_len < sizeof(QuatWire))
-      {
-        return;
-      }
-      QuatWire q{};
-      std::memcpy(&q, frame.payload, sizeof(q));
-      quat_ = q;
-      have_quat_ = true;
-      publish_joint_state();
-    }
-  }
-
-  void publish_joint_state()
-  {
-    if (!have_quat_ || !have_yaw_)
-    {
-      return;
-    }
-    const double roll = 0.0;
-    (void)roll;
-    // 与旧桥保持一致：ZYX 顺序，pitch = asin(2(wy - zx))
-    double sinp = 2.0 * (static_cast<double>(quat_.w) * quat_.y -
-                         static_cast<double>(quat_.z) * quat_.x);
-    sinp = std::max(-1.0, std::min(1.0, sinp));
-    const double pitch = std::asin(sinp);
-    sensor_msgs::msg::JointState js;
-    js.header.stamp = now();
-    js.name = {"gimbal_pitch_joint", "gimbal_yaw_joint"};
-    js.position = {pitch, static_cast<double>(yawmotor_angle_)};
-    joint_pub_->publish(js);
-  }
-
-  void on_chassis_state(const ChassisStateWire & wire)
-  {
-    rm2027_interfaces::msg::ChassisState msg;
-    msg.header.stamp = now();
-    msg.vx = wire.vx;
-    msg.vy = wire.vy;
-    msg.wz = wire.wz;
-    msg.fold_state = wire.fold_state <= 4 ? wire.fold_state : 0;
-    msg.posture = wire.posture <= 6 ? wire.posture : 0;
-    msg.buffer_energy_j = wire.buffer_energy_j;
-    msg.power_w = wire.power_w;
-    msg.tick_ms = wire.tick_ms;
-    chassis_state_pub_->publish(msg);
-
-    std_msgs::msg::Int32 fold;
-    fold.data = msg.fold_state;
-    fold_state_pub_->publish(fold);
-
-    if (msg.posture > 0)
-    {
-      posture_from_chassis_ = msg.posture;
-      have_posture_from_chassis_ = true;
-    }
-  }
-
-  // ------------------------------------------------------------------ 裁判帧
-  void on_ref_frame(const RefFrameWire & wire)
-  {
-    const std::uint16_t len = std::min<std::uint16_t>(wire.len, kRefRawCap);
-    RefFrameView view{};
-    const bool ok = ParseRefFrame(wire.raw, len, view);
-
-    // Ignore unneeded commands before either raw publication or field decoding.
-    if (ok && std::find(referee_cmd_ids_.begin(), referee_cmd_ids_.end(), view.cmd_id) ==
-                  referee_cmd_ids_.end()) return;
-    if (publish_raw_)
-    {
-      rm2027_interfaces::msg::RefereeFrame msg;
-      msg.header.stamp = now();
-      msg.bus = wire.bus;
-      msg.seq = wire.seq;
-      msg.tick_ms = wire.tick_ms;
-      msg.len = len;
-      msg.cmd_id = ok ? view.cmd_id : 0;
-      msg.raw.assign(wire.raw, wire.raw + len);
-      raw_pub_->publish(msg);
-    }
-    if (!ok)
-    {
-      ++bad_ref_frames_;
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                           "裁判帧校验失败（bus=%u len=%u，累计 %lu）", wire.bus, len,
-                           static_cast<unsigned long>(bad_ref_frames_));
-      return;
-    }
-    handle_command(wire.bus, view, wire.tick_ms);
-  }
-
-  void handle_command(std::uint8_t bus, const RefFrameView & view, std::uint32_t tick_ms)
-  {
-    const std::uint8_t * p = view.payload;
-    const std::uint16_t n = view.payload_len;
-    const rclcpp::Time stamp = now();
-
-    auto need = [&](std::size_t want) {
-      if (n < want)
-      {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                             "cmd 0x%04X 长度 %u 小于协议 %zu", view.cmd_id, n, want);
-        return false;
-      }
-      command_rx_ms_[view.cmd_id] = steady_ms();
-      return true;
-    };
-
-    switch (view.cmd_id)
-    {
-      case kCmdGameStatus: {
-        if (!need(11))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::GameStatus msg;
-        msg.header.stamp = stamp;
-        msg.game_type = p[0] & 0x0FU;
-        msg.game_progress = (p[0] >> 4) & 0x0FU;
-        msg.stage_remain_time = read_le<std::uint16_t>(p + 1);
-        msg.sync_time_stamp = read_le<std::uint64_t>(p + 3);
-        game_status_pub_->publish(msg);
-        if (st_.game_progress == 4 && msg.game_progress != 4)
-        {
-          last_allowance_total_ = 0;
-          last_remote_allowance_ = 0;
-          last_remote_hp_ = 0;
-          have_pending_sentry_cmd_ = false;
-        }
-        st_.game_progress = msg.game_progress;
-        st_.game_type = msg.game_type;
-        st_.stage_remain_time = msg.stage_remain_time;
-        st_.has_game_status = true;
-        break;
-      }
-      case kCmdGameResult: {
-        if (!need(1))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::GameResult msg;
-        msg.header.stamp = stamp;
-        msg.winner = p[0];
-        game_result_pub_->publish(msg);
-        break;
-      }
-      case kCmdRobotHP: {
-        if (!need(24))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::RobotHP msg;
-        msg.header.stamp = stamp;
-        msg.ally_1_robot_hp = read_le<std::uint16_t>(p + 0);
-        msg.reserved = read_le<std::uint16_t>(p + 2);
-        msg.ally_3_robot_hp = read_le<std::uint16_t>(p + 4);
-        msg.ally_4_robot_hp = read_le<std::uint16_t>(p + 6);
-        msg.damage_difference = read_le<std::int16_t>(p + 8);
-        msg.ally_7_robot_hp = read_le<std::uint16_t>(p + 10);
-        msg.outpost_r_hp = read_le<std::uint16_t>(p + 12);
-        msg.ally_base_hp = read_le<std::uint16_t>(p + 14);
-        msg.outpost_b_hp = read_le<std::uint16_t>(p + 16);
-        msg.enemy_base_hp = read_le<std::uint16_t>(p + 18);
-        msg.ally_control_degree = read_le<std::uint16_t>(p + 20);
-        msg.enemy_control_degree = read_le<std::uint16_t>(p + 22);
-        robot_hp_pub_->publish(msg);
-        st_.hp[HP_ALLY_HEAVY] = msg.ally_1_robot_hp;
-        st_.hp[HP_RESERVED] = msg.reserved;
-        st_.hp[HP_ALLY_STD3] = msg.ally_3_robot_hp;
-        st_.hp[HP_ALLY_STD4] = msg.ally_4_robot_hp;
-        st_.hp[HP_ALLY_SENTRY] = msg.ally_7_robot_hp;
-        st_.hp[HP_OUTPOST_R] = msg.outpost_r_hp;
-        st_.hp[HP_OUTPOST_B] = msg.outpost_b_hp;
-        st_.hp[HP_ALLY_BASE] = msg.ally_base_hp;
-        st_.hp[HP_ENEMY_BASE] = msg.enemy_base_hp;
-        st_.hp[HP_ALLY_CONTROL] = msg.ally_control_degree;
-        st_.hp[HP_ENEMY_CONTROL] = msg.enemy_control_degree;
-        st_.damage_difference = msg.damage_difference;
-        st_.has_robot_hp = true;
-        break;
-      }
-      case kCmdFieldEvent: {
-        if (!need(8))
-        {
-          return;
-        }
-        const std::uint32_t e1 = read_le<std::uint32_t>(p);
-        const std::uint32_t e2 = read_le<std::uint32_t>(p + 4);
-        rm2027_interfaces::msg::FieldEvent msg;
-        msg.header.stamp = stamp;
-        msg.event_data = e1;
-        msg.event_data_2 = e2;
-        msg.supply_zone_active = static_cast<std::uint8_t>(e1 & 0x1U);
-        msg.small_energy_state = static_cast<std::uint8_t>((e1 >> 1) & 0x3U);
-        msg.big_energy_state = static_cast<std::uint8_t>((e1 >> 3) & 0x3U);
-        msg.fortress_r_state = static_cast<std::uint8_t>((e1 >> 5) & 0x7U);
-        msg.fortress_b_state = static_cast<std::uint8_t>((e1 >> 8) & 0x7U);
-        msg.base_gain_r_state = static_cast<std::uint8_t>((e1 >> 11) & 0x7U);
-        msg.base_gain_b_state = static_cast<std::uint8_t>((e1 >> 14) & 0x7U);
-        msg.own_highland_gain = ((e1 >> 17) & 0x1U) != 0U;
-        msg.central_highland_r_state = static_cast<std::uint8_t>((e1 >> 18) & 0x3U);
-        msg.central_highland_b_state = static_cast<std::uint8_t>((e1 >> 20) & 0x3U);
-        msg.outpost_gain_r_state = static_cast<std::uint8_t>((e1 >> 22) & 0x7U);
-        msg.outpost_gain_b_state = static_cast<std::uint8_t>((e1 >> 25) & 0x7U);
-        msg.outpost_r_control = static_cast<std::uint8_t>((e1 >> 28) & 0x3U);
-        msg.outpost_b_control = static_cast<std::uint8_t>((e1 >> 30) & 0x3U);
-        msg.base_r_control = static_cast<std::uint8_t>(e2 & 0x3U);
-        msg.base_b_control = static_cast<std::uint8_t>((e2 >> 2) & 0x3U);
-        msg.enemy_dart_last_hit_time_s = static_cast<std::uint16_t>((e2 >> 4) & 0x1FFU);
-        msg.enemy_dart_last_hit_target = static_cast<std::uint8_t>((e2 >> 13) & 0x7U);
-        msg.rmul_r_highland_activate = static_cast<std::uint8_t>((e2 >> 16) & 0x3U);
-        msg.rmul_r_highland_control = static_cast<std::uint8_t>((e2 >> 18) & 0x3U);
-        msg.rmul_b_highland_activate = static_cast<std::uint8_t>((e2 >> 20) & 0x3U);
-        msg.rmul_b_highland_control = static_cast<std::uint8_t>((e2 >> 22) & 0x3U);
-        msg.rmul_center_activate = static_cast<std::uint8_t>((e2 >> 24) & 0x3U);
-        msg.rmul_center_control = static_cast<std::uint8_t>((e2 >> 26) & 0x3U);
-        field_event_pub_->publish(msg);
-        st_.event_data = e1;
-        st_.event_data_2 = e2;
-        st_.has_field_event = true;
-        break;
-      }
-      case kCmdWarning: {
-        if (!need(3))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::RefereeWarning msg;
-        msg.header.stamp = stamp;
-        msg.level = p[0];
-        msg.offending_robot_id = p[1];
-        msg.count = p[2];
-        warning_pub_->publish(msg);
-        break;
-      }
-      case kCmdRobotStatus: {
-        if (!need(17))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::RobotStatus msg;
-        msg.header.stamp = stamp;
-        msg.robot_id = p[0];
-        msg.robot_level = p[1];
-        msg.current_hp = read_le<std::uint16_t>(p + 2);
-        msg.maximum_hp = read_le<std::uint16_t>(p + 4);
-        msg.shooter_barrel_cooling_value = read_le<std::uint16_t>(p + 6);
-        msg.shooter_barrel_heat_limit = read_le<std::uint16_t>(p + 8);
-        msg.chassis_power_limit = read_le<std::uint16_t>(p + 10);
-        msg.shooter_initial_speed = read_le<float>(p + 12);
-        msg.power_gimbal_output = (p[16] & 0x1U) != 0U;
-        msg.power_chassis_output = (p[16] & 0x2U) != 0U;
-        msg.power_launcher_output = (p[16] & 0x4U) != 0U;
-        robot_status_pub_->publish(msg);
-        st_.robot_status = msg;
-        st_.has_robot_status = true;
-        break;
-      }
-      case kCmdPowerHeat: {
-        if (!need(14))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::PowerHeat msg;
-        msg.header.stamp = stamp;
-        msg.buffer_energy = read_le<std::uint16_t>(p + 8);
-        msg.shooter_17mm_heat = read_le<std::uint16_t>(p + 10);
-        msg.shooter_42mm_heat = read_le<std::uint16_t>(p + 12);
-        power_heat_pub_->publish(msg);
-        st_.power_heat = msg;
-        st_.has_power_heat = true;
-        break;
-      }
-      case kCmdRobotPos: {
-        if (!need(12))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::RobotPosition msg;
-        msg.header.stamp = stamp;
-        msg.x = read_le<float>(p + 0);
-        msg.y = read_le<float>(p + 4);
-        msg.angle = read_le<float>(p + 8);
-        robot_pos_pub_->publish(msg);
-        st_.robot_pos = msg;
-        st_.has_robot_pos = true;
-        break;
-      }
-      case kCmdRobotBuff: {
-        if (!need(7))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::RobotBuff msg;
-        msg.header.stamp = stamp;
-        msg.recovery_buff = p[0];
-        msg.cooling_buff = read_le<std::uint16_t>(p + 1);
-        msg.defence_buff = p[3];
-        msg.vulnerability_buff = p[4];
-        msg.attack_buff = read_le<std::uint16_t>(p + 5);
-        buff_pub_->publish(msg);
-        break;
-      }
-      case kCmdRobotDamage: {
-        if (!need(7))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::RobotDamage msg;
-        msg.header.stamp = stamp;
-        msg.armor_id = static_cast<std::uint8_t>(p[0] & 0x0FU);
-        msg.hp_deduction_reason = static_cast<std::uint8_t>((p[0] >> 4) & 0x0FU);
-        msg.hit_sequence = read_le<std::uint16_t>(p + 1);
-        msg.hit_position_x = read_le<std::int16_t>(p + 3);
-        msg.hit_position_y = read_le<std::int16_t>(p + 5);
-        damage_pub_->publish(msg);
-        break;
-      }
-      case kCmdProjectileAllowance: {
-        if (!need(8))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::ProjectileAllowance msg;
-        msg.header.stamp = stamp;
-        msg.projectile_allowance_17mm = read_le<std::uint16_t>(p + 0);
-        msg.projectile_allowance_42mm = read_le<std::uint16_t>(p + 2);
-        msg.remaining_gold_coin = read_le<std::uint16_t>(p + 4);
-        msg.projectile_allowance_fortress = read_le<std::uint16_t>(p + 6);
-        allowance_pub_->publish(msg);
-        st_.allowance = msg;
-        st_.has_allowance = true;
-        break;
-      }
-      case kCmdRfid: {
-        if (!need(6))
-        {
-          return;
-        }
-        const std::uint32_t w1 = read_le<std::uint32_t>(p);
-        const std::uint16_t w2 = read_le<std::uint16_t>(p + 4);
-        rm2027_interfaces::msg::RfidStatus msg;
-        msg.header.stamp = stamp;
-        msg.rfid_status = w1;
-        msg.rfid_status_2 = w2;
-        auto bit = [](std::uint32_t v, int i) { return ((v >> i) & 0x1U) != 0U; };
-        msg.supply_zone_own = bit(w1, 0);
-        msg.assembly_own = bit(w1, 1);
-        msg.base_gain_r = bit(w1, 2);
-        msg.base_gain_b = bit(w1, 3);
-        msg.fortress_r = bit(w1, 4);
-        msg.fortress_b = bit(w1, 5);
-        msg.central_highland_r = bit(w1, 6);
-        msg.central_highland_b = bit(w1, 7);
-        msg.outpost_r = bit(w1, 8);
-        msg.outpost_b = bit(w1, 9);
-        msg.highland_own = bit(w1, 10);
-        msg.rmul_r_highland = bit(w1, 11);
-        msg.rmul_b_highland = bit(w1, 12);
-        msg.rmul_center = bit(w1, 13);
-        msg.terrain_cross_own_center_down = bit(w1, 14);
-        msg.terrain_cross_own_center_up = bit(w1, 15);
-        msg.terrain_cross_enemy_center_down = bit(w1, 16);
-        msg.terrain_cross_enemy_center_up = bit(w1, 17);
-        msg.terrain_cross_own_highway_down = bit(w1, 18);
-        msg.terrain_cross_own_highway_up = bit(w1, 19);
-        msg.terrain_cross_enemy_highway_down = bit(w1, 20);
-        msg.terrain_cross_enemy_highway_up = bit(w1, 21);
-        msg.tunnel_own_highway_down = bit(w1, 22);
-        msg.tunnel_own_highway_mid = bit(w1, 23);
-        msg.tunnel_own_highway_up = bit(w1, 24);
-        msg.tunnel_near_own_trapezoid_low = bit(w1, 25);
-        msg.tunnel_near_own_trapezoid_mid = bit(w1, 26);
-        msg.tunnel_near_own_trapezoid_high = bit(w1, 27);
-        msg.tunnel_far_own_trapezoid_far = bit(w1, 28);
-        msg.tunnel_far_own_trapezoid_mid = bit(w1, 29);
-        msg.tunnel_far_own_trapezoid_near = bit(w1, 30);
-        msg.tunnel_enemy_highway_down = bit(w2, 0);
-        msg.tunnel_enemy_highway_mid = bit(w2, 1);
-        msg.tunnel_enemy_highway_up = bit(w2, 2);
-        msg.tunnel_near_enemy_trapezoid_low = bit(w2, 3);
-        msg.tunnel_near_enemy_trapezoid_mid = bit(w2, 4);
-        msg.tunnel_near_enemy_trapezoid_high = bit(w2, 5);
-        msg.tunnel_far_enemy_trapezoid_far = bit(w2, 6);
-        msg.tunnel_far_enemy_trapezoid_mid = bit(w2, 7);
-        msg.tunnel_far_enemy_trapezoid_near = bit(w2, 8);
-        rfid_pub_->publish(msg);
-        st_.rfid = msg;
-        st_.has_rfid = true;
-        break;
-      }
-      case kCmdGroundRobotPos: {
-        if (!need(40))
-        {
-          return;
-        }
-        rm2027_interfaces::msg::GroundRobotPosition msg;
-        msg.header.stamp = stamp;
-        msg.heavy_engineer.x = read_le<float>(p + 0);
-        msg.heavy_engineer.y = read_le<float>(p + 4);
-        msg.standard_3.x = read_le<float>(p + 16);
-        msg.standard_3.y = read_le<float>(p + 20);
-        msg.standard_4.x = read_le<float>(p + 24);
-        msg.standard_4.y = read_le<float>(p + 28);
-        msg.valid = true;
-        ground_pos_pub_->publish(msg);
-        st_.ground_pos = msg;
-        st_.has_ground_pos = true;
-        break;
-      }
-      case kCmdSentryInfo: {
-        if (!need(14))
-        {
-          return;
-        }
-        const std::uint32_t w1 = read_le<std::uint32_t>(p);
-        const std::uint16_t w2 = read_le<std::uint16_t>(p + 4);
-        const std::uint64_t w3 = read_le<std::uint64_t>(p + 6);
-        rm2027_interfaces::msg::SentryInfo msg;
-        msg.header.stamp = stamp;
-        msg.sentry_info = w1;
-        msg.sentry_info_2 = w2;
-        msg.sentry_info_3 = w3;
-        msg.exchanged_projectile_allowance = static_cast<std::uint16_t>(w1 & 0x7FFU);
-        msg.remote_allowance_exchange_times = static_cast<std::uint8_t>((w1 >> 11) & 0x0FU);
-        msg.remote_hp_exchange_times = static_cast<std::uint8_t>((w1 >> 15) & 0x0FU);
-        msg.can_free_respawn = ((w1 >> 19) & 0x1U) != 0U;
-        msg.can_buy_respawn = ((w1 >> 20) & 0x1U) != 0U;
-        msg.respawn_cost_coin = static_cast<std::uint16_t>((w1 >> 21) & 0x3FFU);
-        msg.out_of_combat = (w2 & 0x1U) != 0U;
-        msg.team_allowance_exchangeable = static_cast<std::uint16_t>((w2 >> 1) & 0x7FFU);
-        msg.posture = static_cast<std::uint8_t>((w2 >> 12) & 0x3U);
-        msg.energy_mechanism_activatable = ((w2 >> 14) & 0x1U) != 0U;
-        msg.posture_strengthened = ((w2 >> 15) & 0x1U) != 0U;
-        msg.attack_pose_remain_s = static_cast<std::uint8_t>(w3 & 0xFFU);
-        msg.defence_pose_remain_s = static_cast<std::uint8_t>((w3 >> 8) & 0xFFU);
-        msg.move_pose_remain_s = static_cast<std::uint8_t>((w3 >> 16) & 0xFFU);
-        msg.strengthened_attack_remain_s = static_cast<std::uint8_t>((w3 >> 32) & 0xFFU);
-        msg.strengthened_defence_remain_s = static_cast<std::uint8_t>((w3 >> 40) & 0xFFU);
-        msg.strengthened_move_remain_s = static_cast<std::uint8_t>((w3 >> 48) & 0xFFU);
-        sentry_info_pub_->publish(msg);
-        st_.sentry_info = msg;
-        st_.has_sentry_info = true;
-        if (msg.posture > 0)
-        {
-          posture_from_referee_ = msg.posture + (msg.posture_strengthened ? 3 : 0);
-          have_posture_from_referee_ = true;
-        }
-        break;
-      }
-      case kCmdSentryCmd0301: {
-        // Official interaction header + <=112 opaque bytes. Only allied radar
-        // may send robot-to-robot data to our sentry (rules table 3-6).
-        if (bus != 0 || n < 6 || n > 118) return;
-        const auto subcmd = read_le<std::uint16_t>(p);
-        const auto sender = read_le<std::uint16_t>(p + 2);
-        const auto receiver = read_le<std::uint16_t>(p + 4);
-        if (subcmd < 0x0200 || subcmd > 0x02FF ||
-            sender != robot_id_ + 2 || receiver != robot_id_) return;
-        rm2027_interfaces::msg::RobotInteraction msg;
-        msg.header.stamp = stamp;
-        msg.bus = bus;
-        msg.seq = view.seq;
-        msg.tick_ms = tick_ms;
-        msg.data_cmd_id = subcmd;
-        msg.sender_id = sender;
-        msg.receiver_id = receiver;
-        msg.user_data.assign(p + 6, p + n);
-        interaction_pub_->publish(msg);
-        if (subcmd == kSubCmdRadarTelemetry) handle_radar_telemetry(p + 6, n - 6, stamp);
-        break;
-      }
-      case kCmdCustomControl: {
-        // The team layout extends v1's four facts with optional official
-        // GlobalSpecialMechanism values. Never reinterpret v1's reserved bits.
-        const bool v1 = n == 16 && p[0] == 1;
-        const bool v2 = n == 26 && p[0] == 2;
-        if (bus != 1 || (!v1 && !v2) || (p[1] & (v2 ? 0xC0U : 0xF0U)) != 0 || p[2] != 0 ||
-            p[3] != 0)
-        {
-          return;
-        }
-        const auto status_valid = [](std::uint8_t status) {
-          return status >= 1 && status <= 4;
-        };
-        if (((p[1] & 0x02U) && !status_valid(p[10])) ||
-            ((p[1] & 0x08U) && !status_valid(p[13]))) return;
-        const auto sample_seq = read_le<std::uint32_t>(p + 4);
-        if (have_outpost_status_)
-        {
-          // RFC1982-style serial ordering. Same/older samples never refresh
-          // receipt time, age, values or validity. Exactly half a range is
-          // ambiguous and rejected. Sender restarts require external reset.
-          const std::uint32_t delta = sample_seq - outpost_status_.sample_seq;
-          if (delta == 0 || delta >= 0x80000000U) return;
-        }
-        outpost_status_.sample_seq = sample_seq;
-        outpost_status_.outpost_r_hp_valid = (p[1] & 0x01U) != 0;
-        outpost_status_.outpost_r_status_valid = (p[1] & 0x02U) != 0;
-        outpost_status_.outpost_b_hp_valid = (p[1] & 0x04U) != 0;
-        outpost_status_.outpost_b_status_valid = (p[1] & 0x08U) != 0;
-        outpost_status_.outpost_r_hp = outpost_status_.outpost_r_hp_valid ?
-            read_le<std::uint16_t>(p + 8) : 0;
-        outpost_status_.outpost_r_status = outpost_status_.outpost_r_status_valid ? p[10] : 0;
-        outpost_status_.outpost_b_hp = outpost_status_.outpost_b_hp_valid ?
-            read_le<std::uint16_t>(p + 11) : 0;
-        outpost_status_.outpost_b_status = outpost_status_.outpost_b_status_valid ? p[13] : 0;
-        outpost_status_.outpost_r_activation_known = v2 && (p[1] & 0x10U) != 0;
-        outpost_status_.outpost_b_activation_known = v2 && (p[1] & 0x20U) != 0;
-        outpost_status_.outpost_r_activation_time_s =
-            outpost_status_.outpost_r_activation_known ? read_le<std::int32_t>(p + 16)
-                                                       : 0;
-        outpost_status_.outpost_b_activation_time_s =
-            outpost_status_.outpost_b_activation_known ? read_le<std::int32_t>(p + 20)
-                                                       : 0;
-        outpost_initial_age_ms_ = read_le<std::uint16_t>(p + 14);
-        outpost_activation_initial_age_ms_ =
-            v2 ? read_le<std::uint16_t>(p + 24) : UINT16_MAX;
-        outpost_received_at_ = std::chrono::steady_clock::now();
-        have_outpost_status_ = true;
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  void handle_radar_telemetry(const std::uint8_t * p, std::size_t n,
-                             const rclcpp::Time & stamp)
-  {
-    // The official 0x0301 envelope is checked before calling this decoder. Its
-    // 0x0201 subcommand is our private schema, distinct from main cmd 0x0201.
-    if (n != 104 || p[0] != 1 || p[81] != 0 ||
-        p[100] != 0 || p[101] != 0 || p[102] != 0 || p[103] != 0) return;
-    for (std::size_t offset = 1; offset <= 6; ++offset)
-      if ((p[offset] & 0xF0U) != 0) return;
-    if ((p[7] & 0xF8U) != 0 || (p[2] & ~p[1]) != 0) return;
-    for (std::size_t i = 0; i < 4; ++i)
-    {
-      const auto bit = 1U << i;
-      if ((p[1] & bit) && (read_le<std::uint16_t>(p + 16 + 4 * i) > 2800 ||
-                          read_le<std::uint16_t>(p + 18 + 4 * i) > 1500)) return;
-      if ((p[6] & bit) && p[76 + i] > 3) return;
-    }
-    if ((p[7] & 0x02U) && (p[80] < 1 || p[80] > 6)) return;
-    const auto pipeline_epoch = read_le<std::uint32_t>(p + 8);
-    const auto sequence = read_le<std::uint32_t>(p + 12);
-    if (have_radar_sequence_ && pipeline_epoch == radar_pipeline_epoch_)
-    {
-      const std::uint32_t delta = sequence - radar_sequence_;
-      if (delta == 0 || delta >= 0x80000000U) return;
-    }
-
-    // Construct every snapshot from defaults: dropping a known flag clears that
-    // field instead of retaining a previous robot value or epoch's cache.
-    rm2027_interfaces::msg::RadarTelemetry msg;
-    msg.header.stamp = stamp;
-    msg.header.frame_id = "referee_field";
-    msg.pipeline_epoch = pipeline_epoch;
-    msg.sequence = sequence;
-    constexpr std::uint16_t roles[] = {1, 3, 4, 7};
-    const std::uint16_t enemy_id_base = robot_id_ == 7 ? 100 : 0;
-    for (std::size_t i = 0; i < msg.robots.size(); ++i)
-    {
-      auto & robot = msg.robots[i];
-      const auto bit = 1U << i;
-      robot.official_robot_id = enemy_id_base + roles[i];
-      robot.position_known = (p[1] & bit) != 0;
-      robot.visible = (p[2] & bit) != 0;
-      if (robot.position_known)
-      {
-        robot.x_m = static_cast<float>(read_le<std::uint16_t>(p + 16 + 4 * i)) / 100.0F;
-        robot.y_m = static_cast<float>(read_le<std::uint16_t>(p + 18 + 4 * i)) / 100.0F;
-      }
-      robot.hp_known = (p[3] & bit) != 0;
-      robot.hp = robot.hp_known ? read_le<std::uint16_t>(p + 32 + 2 * i) : UINT16_MAX;
-      robot.ammo_known = (p[4] & bit) != 0;
-      if (robot.ammo_known) robot.ammo = read_le<std::uint16_t>(p + 40 + 2 * i);
-      robot.buff_known = (p[5] & bit) != 0;
-      if (robot.buff_known)
-      {
-        const auto * buff = p + 48 + 7 * i;
-        robot.healing_buff = buff[0];
-        robot.cooling_buff = read_le<std::uint16_t>(buff + 1);
-        robot.defence_buff = buff[3];
-        robot.negative_defence_buff = buff[4];
-        robot.attack_buff = read_le<std::uint16_t>(buff + 5);
-      }
-      robot.major_status_known = (p[6] & bit) != 0;
-      if (robot.major_status_known) robot.major_status = p[76 + i];
-    }
-    msg.macro_known = (p[7] & 0x01U) != 0;
-    if (msg.macro_known)
-    {
-      msg.enemy_remaining_coins = read_le<std::uint16_t>(p + 82);
-      msg.enemy_cumulative_coins = read_le<std::uint16_t>(p + 84);
-      msg.enemy_gain_word = read_le<std::uint32_t>(p + 86);
-      msg.enemy_detection_control_word = read_le<std::uint32_t>(p + 90);
-    }
-    msg.sentry_posture_known = (p[7] & 0x02U) != 0;
-    if (msg.sentry_posture_known) msg.sentry_posture = p[80];
-    msg.armor_known = (p[7] & 0x04U) != 0;
-    if (msg.armor_known)
-    {
-      msg.armor_x_mm = read_le<std::uint16_t>(p + 94);
-      msg.armor_y_mm = read_le<std::uint16_t>(p + 96);
-      msg.armor_radius_mm = read_le<std::uint16_t>(p + 98);
-    }
-    radar_pipeline_epoch_ = pipeline_epoch;
-    radar_sequence_ = sequence;
-    have_radar_sequence_ = true;
-    radar_telemetry_pub_->publish(msg);
-  }
-
-  void publish_outpost_status()
-  {
-    std::lock_guard<std::mutex> state_lock(state_mtx_);
-    if (!have_outpost_status_) return;
-    auto msg = outpost_status_;
-    msg.header.stamp = now();
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - outpost_received_at_)
-                             .count();
-    const auto age = [&](std::uint16_t initial_age) -> std::uint32_t
-    {
-      if (initial_age == UINT16_MAX)
-      {
-        return UINT32_MAX;
-      }
-      return static_cast<std::uint32_t>(std::min<std::uint64_t>(
-          UINT32_MAX, static_cast<std::uint64_t>(initial_age) + elapsed));
-    };
-    msg.source_age_ms = age(outpost_initial_age_ms_);
-    msg.activation_source_age_ms = age(outpost_activation_initial_age_ms_);
-    if (msg.source_age_ms > static_cast<std::uint32_t>(outpost_timeout_ms_))
-    {
-      msg.outpost_r_hp_valid = false;
-      msg.outpost_r_status_valid = false;
-      msg.outpost_b_hp_valid = false;
-      msg.outpost_b_status_valid = false;
-    }
-    if (msg.activation_source_age_ms > static_cast<std::uint32_t>(outpost_timeout_ms_))
-    {
-      msg.outpost_r_activation_known = false;
-      msg.outpost_b_activation_known = false;
-    }
-    outpost_status_pub_->publish(msg);
-  }
-
-  // ------------------------------------------------------------------ 摘要
-  void publish_summary()
-  {
-    std::lock_guard<std::mutex> state_lock(state_mtx_);
-    const auto now_ms = steady_ms();
-    const auto age = [&](std::uint16_t cmd) -> std::uint32_t {
-      const auto it = command_rx_ms_.find(cmd);
-      return it == command_rx_ms_.end() ? UINT32_MAX : now_ms - it->second;
-    };
-    const auto source_age = std::max({age(kCmdGameStatus), age(kCmdRobotStatus),
-                                      age(kCmdProjectileAllowance)});
-    // Do not turn a live timer into a heartbeat for a disconnected referee.
-    if (source_age > static_cast<std::uint32_t>(referee_timeout_ms_)) return;
-    std_msgs::msg::Float64MultiArray msg;
-    msg.data.resize(14, -1.0);
-    msg.data[7] = 0.0;
-    const bool red = robot_id_ == 7;
-
-    if (st_.has_game_status)
-    {
-      msg.data[0] = static_cast<double>(st_.game_progress);
-      msg.data[8] = static_cast<double>(st_.stage_remain_time);
-    }
-    if (st_.has_robot_status)
-    {
-      msg.data[1] = static_cast<double>(st_.robot_status.current_hp);
-      msg.data[2] = static_cast<double>(st_.robot_status.maximum_hp);
-    }
-    if (st_.has_allowance)
-    {
-      msg.data[3] = static_cast<double>(st_.allowance.projectile_allowance_17mm);
-      msg.data[4] = static_cast<double>(st_.allowance.remaining_gold_coin);
-    }
-    if (st_.has_robot_hp && age(kCmdRobotHP) <= static_cast<std::uint32_t>(referee_timeout_ms_))
-    {
-      const int own_outpost = red ? HP_OUTPOST_R : HP_OUTPOST_B;
-      msg.data[5] = static_cast<double>(st_.hp[own_outpost]);
-      msg.data[13] = st_.hp[red ? HP_OUTPOST_B : HP_OUTPOST_R];
-      msg.data[10] = static_cast<double>(st_.hp[HP_ALLY_BASE]);
-      // [11] 己方累计控制度（0x0003 偏移 20，量纲以协议为准，协议没写单位，别当百分比用）
-      msg.data[11] = static_cast<double>(st_.hp[HP_ALLY_CONTROL]);
-    }
-    if (st_.has_field_event &&
-        age(kCmdFieldEvent) <= static_cast<std::uint32_t>(referee_timeout_ms_))
-    {
-      const std::uint8_t ctrl = red ? ((st_.event_data >> 28) & 0x3U)
-                                    : ((st_.event_data >> 30) & 0x3U);
-      // [6] 己方前哨阵地控制状态原始码：0 完全控制 / 1 临时控制 / 2 未控制
-      // 3 是协议保留/非法值，不能让决策层把它当成“未控制”。
-      if (ctrl <= 2U)
-      {
-        msg.data[6] = static_cast<double>(ctrl);
-        msg.data[7] = 1.0;
-      }
-    }
-    msg.data[9] = static_cast<double>(now_ms - source_age);
-    msg.data[12] = source_age;
-    summary_pub_->publish(msg);
-  }
-
-  // ------------------------------------------------------------------ 上行
-  void publish_zero_velocity_if_timed_out()
-  {
-    const std::uint32_t now = steady_ms();
-    const std::uint32_t last = last_cmd_vel_ms_.load();
-    if ((last == 0 && last_spin_ms_ == 0) ||
-        (last != 0 && now - last < static_cast<std::uint32_t>(zero_vel_timeout_ms_)) ||
-        (last == 0 && now - last_spin_ms_ < static_cast<std::uint32_t>(zero_vel_timeout_ms_)))
-    {
-      return;
-    }
-    if (!zero_vel_sent_)
-    {
-      RCLCPP_WARN(get_logger(), "/cmd_vel 超过 %d ms 没有更新，下发零速", zero_vel_timeout_ms_);
-      zero_vel_sent_ = true;
-    }
-    // 断流时所有自由度归零；电控必须实现独立的通信看门狗。
-    spin_wz_ = 0.0;
-    MoveVecWire mv{};
-    send_topic("chassis_data", &mv, sizeof(mv));
-  }
-
-  void maybe_send_sentry_command()
-  {
-    std::lock_guard<std::mutex> state_lock(state_mtx_);
-    if (!have_pending_sentry_cmd_)
-    {
-      return;
-    }
-    const std::uint32_t now = steady_ms();
-    const double age_s = (now - sentry_cmd_rx_ms_) / 1000.0;
-    if (age_s > sentry_cmd_hold_s_)
-    {
-      have_pending_sentry_cmd_ = false;
-      return;
-    }
-    const std::uint32_t period_ms =
-        static_cast<std::uint32_t>(1000.0 / std::max(1.0, sentry_cmd_rate_hz_));
-    if (last_sentry_tx_ms_ != 0 && now - last_sentry_tx_ms_ < period_ms)
-    {
-      return;
-    }
-    last_sentry_tx_ms_ = now;
-    if (!send_sentry_command(pending_sentry_cmd_))
-    {
-      return;
-    }
-  }
-
-  bool send_sentry_command(const rm2027_interfaces::msg::SentryCommand & cmd)
-  {
-    if (command_rx_ms_.count(kCmdSentryInfo) == 0 ||
-        steady_ms() - command_rx_ms_.at(kCmdSentryInfo) > static_cast<std::uint32_t>(referee_timeout_ms_)) return false;
-    if (cmd.exchange_allowance_total > 2047 || cmd.remote_allowance_times > 15 || cmd.remote_hp_times > 15) return false;
-    // Synchronize after bridge restart; a request counter may only advance by one.
-    last_allowance_total_ = std::max(last_allowance_total_, st_.sentry_info.exchanged_projectile_allowance);
-    last_remote_allowance_ = std::max(last_remote_allowance_, st_.sentry_info.remote_allowance_exchange_times);
-    last_remote_hp_ = std::max(last_remote_hp_, st_.sentry_info.remote_hp_exchange_times);
-    if (cmd.remote_allowance_times > last_remote_allowance_ + 1 || cmd.remote_hp_times > last_remote_hp_ + 1) return false;
-    if (command_rx_ms_.count(kCmdGameStatus) == 0 ||
-        steady_ms() - command_rx_ms_.at(kCmdGameStatus) > static_cast<std::uint32_t>(referee_timeout_ms_) ||
-        st_.game_progress != 4) return false;
-    // 姿态：0 表示"不改"，用裁判回读的姿态兜底；都没有就拒绝发送，绝不瞎猜。
-    std::uint8_t posture = cmd.posture;
-    if (posture == 0)
-    {
-      if (have_posture_from_referee_)
-      {
-        posture = posture_from_referee_;
-      }
-      else if (have_posture_from_chassis_)
-      {
-        posture = posture_from_chassis_;
-      }
-      else
-      {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
-                             "姿态未知（既没收到 0x020D 回读，也没有过底盘状态），"
-                             "暂不发送 0x0120");
-        return false;
-      }
-    }
-    if (posture > 6)
-    {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000, "姿态 %u 超出 1~6，丢弃",
-                           posture);
-      return false;
-    }
-
-    // 协议要求这些累计值单调不减，这里做钳位，避免因乱序/重发被服务器判非法。
-    last_allowance_total_ = std::max(last_allowance_total_, cmd.exchange_allowance_total);
-    last_remote_allowance_ = std::max(last_remote_allowance_, cmd.remote_allowance_times);
-    last_remote_hp_ = std::max(last_remote_hp_, cmd.remote_hp_times);
-
-    std::uint32_t bits = 0;
-    bits |= (cmd.confirm_respawn ? 1U : 0U) << 0;
-    bits |= (cmd.confirm_buy_respawn ? 1U : 0U) << 1;
-    bits |= (static_cast<std::uint32_t>(last_allowance_total_) & 0x7FFU) << 2;
-    bits |= (static_cast<std::uint32_t>(last_remote_allowance_) & 0x0FU) << 13;
-    bits |= (static_cast<std::uint32_t>(last_remote_hp_) & 0x0FU) << 17;
-    bits |= (static_cast<std::uint32_t>(posture) & 0x07U) << 21;
-    bits |= (cmd.activate_energy_mechanism ? 1U : 0U) << 24;
-
-    // 0x0301 内容数据段 = data_cmd_id(2) + sender_id(2) + receiver_id(2) + 子内容
-    std::uint8_t data[10];
-    data[0] = static_cast<std::uint8_t>(kSubCmdSentryDecision & 0xFFU);
-    data[1] = static_cast<std::uint8_t>((kSubCmdSentryDecision >> 8) & 0xFFU);
-    data[2] = static_cast<std::uint8_t>(robot_id_ & 0xFFU);
-    data[3] = static_cast<std::uint8_t>((robot_id_ >> 8) & 0xFFU);
-    data[4] = static_cast<std::uint8_t>(kIdRefereeServer & 0xFFU);
-    data[5] = static_cast<std::uint8_t>((kIdRefereeServer >> 8) & 0xFFU);
-    std::memcpy(&data[6], &bits, sizeof(bits));
-
-    // ref_tx 送的是内容数据段，组帧（SOF/长度/seq/CRC8/CRC16）由下位机完成。
-    RefTxWire wire{};
-    wire.cmd_id = kCmdSentryCmd0301;
-    wire.len = static_cast<std::uint16_t>(sizeof(data));
-    wire.bus = 0;
-    std::memset(wire.rsv, 0, sizeof(wire.rsv));
-    std::memcpy(wire.data, data, sizeof(data));
-    send_topic("ref_tx", &wire, sizeof(wire));
-    return true;
-  }
-
   // ------------------------------------------------------------------ 状态
-  struct RefereeState
-  {
-    bool has_game_status{false};
-    std::uint8_t game_progress{0};
-    std::uint8_t game_type{0};
-    std::uint16_t stage_remain_time{0};
-    bool has_robot_hp{false};
-    std::uint16_t hp[HP_COUNT]{};
-    std::int16_t damage_difference{0};
-    bool has_field_event{false};
-    std::uint32_t event_data{0};
-    std::uint32_t event_data_2{0};
-    bool has_robot_status{false};
-    rm2027_interfaces::msg::RobotStatus robot_status;
-    bool has_power_heat{false};
-    rm2027_interfaces::msg::PowerHeat power_heat;
-    bool has_robot_pos{false};
-    rm2027_interfaces::msg::RobotPosition robot_pos;
-    bool has_allowance{false};
-    rm2027_interfaces::msg::ProjectileAllowance allowance;
-    bool has_rfid{false};
-    rm2027_interfaces::msg::RfidStatus rfid;
-    bool has_ground_pos{false};
-    rm2027_interfaces::msg::GroundRobotPosition ground_pos;
-    bool has_sentry_info{false};
-    rm2027_interfaces::msg::SentryInfo sentry_info;
-  };
-
-  // 参数
   std::string port_;
   int baud_{115200};
-  int robot_id_{0};
-  bool publish_raw_{true};
-  int zero_vel_timeout_ms_{200};
-  int referee_timeout_ms_{2000};
-  int outpost_timeout_ms_{2500};
-  double summary_rate_hz_{20.0};
-  std::string cmd_vel_topic_{"/cmd_vel"};
-  std::string move_mode_topic_{"/move_mode"};
-  std::string spin_topic_{"/cmd_spin"};
-  std::string fold_cmd_topic_{"/gimbal_fold_cmd"};
-  std::uint8_t chassis_mode_{kModeIndependent};
-  MoveVecWire last_move_{};
-  double spin_wz_{0.0};
-  std::uint32_t last_spin_ms_{0};
-  double sentry_cmd_rate_hz_{5.0};
-  double sentry_cmd_hold_s_{3.0};
-  // 串口
   std::atomic<bool> running_{true};
   std::atomic<int> fd_{-1};
-  std::mutex state_mtx_;
-  std::map<std::uint16_t, std::uint32_t> command_rx_ms_;
   std::mutex write_mtx_;
   std::thread serial_thread_;
-  std::uint64_t bad_frames_reported_{0};
-  std::uint64_t bad_ref_frames_{0};
 
-  // 话题
-  std::vector<std::string> rx_names_;
-  std::vector<std::string> tx_names_;
-  std::map<std::uint32_t, std::string> rx_crc_;
-  std::map<std::string, std::uint32_t> tx_crc_;
-
-  std::vector<std::int64_t> referee_cmd_ids_;
-
-  // 发布者
-  rclcpp::Publisher<rm2027_interfaces::msg::RobotInteraction>::SharedPtr interaction_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::OutpostStatus>::SharedPtr outpost_status_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RadarTelemetry>::SharedPtr radar_telemetry_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RefereeFrame>::SharedPtr raw_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::GameStatus>::SharedPtr game_status_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::GameResult>::SharedPtr game_result_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RobotHP>::SharedPtr robot_hp_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::FieldEvent>::SharedPtr field_event_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RefereeWarning>::SharedPtr warning_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RobotStatus>::SharedPtr robot_status_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::PowerHeat>::SharedPtr power_heat_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RobotPosition>::SharedPtr robot_pos_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RobotBuff>::SharedPtr buff_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RobotDamage>::SharedPtr damage_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::ProjectileAllowance>::SharedPtr allowance_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::RfidStatus>::SharedPtr rfid_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::GroundRobotPosition>::SharedPtr ground_pos_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::SentryInfo>::SharedPtr sentry_info_pub_;
-  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr summary_pub_;
-  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr yaw_pub_;
-  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr fold_state_pub_;
-  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_pub_;
-  rclcpp::Publisher<rm2027_interfaces::msg::ChassisState>::SharedPtr chassis_state_pub_;
-
-  // 订阅者
-  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
-  rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr mode_sub_;
-  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr spin_sub_;
+  rclcpp::Publisher<RefereeSummary>::SharedPtr summary_pub_;
+  rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr fold_state_pub_;
+  rclcpp::Subscription<SentryCommand>::SharedPtr ref_tx_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr fold_cmd_sub_;
-  rclcpp::Subscription<rm2027_interfaces::msg::SentryCommand>::SharedPtr sentry_cmd_sub_;
 
-  rclcpp::TimerBase::SharedPtr summary_timer_;
-  rclcpp::TimerBase::SharedPtr watchdog_timer_;
-
-  // 运行时状态
-  RefereeState st_;
-  rm2027_interfaces::msg::OutpostStatus outpost_status_;
-  bool have_outpost_status_{false};
-  bool have_radar_sequence_{false};
-  std::uint32_t radar_pipeline_epoch_{0};
-  std::uint32_t radar_sequence_{0};
-  std::uint16_t outpost_initial_age_ms_{UINT16_MAX};
-  std::uint16_t outpost_activation_initial_age_ms_{UINT16_MAX};
-  std::chrono::steady_clock::time_point outpost_received_at_{};
-  std::atomic<std::uint32_t> last_cmd_vel_ms_{0};
-  bool zero_vel_sent_{false};
-  QuatWire quat_{};
-  bool have_quat_{false};
-  float yawmotor_angle_{0.0F};
-  bool have_yaw_{false};
-  std::uint8_t posture_from_referee_{0};
-  bool have_posture_from_referee_{false};
-  std::uint8_t posture_from_chassis_{0};
-  bool have_posture_from_chassis_{false};
-  rm2027_interfaces::msg::SentryCommand pending_sentry_cmd_;
-  bool have_pending_sentry_cmd_{false};
-  std::uint32_t sentry_cmd_rx_ms_{0};
-  std::uint32_t last_sentry_tx_ms_{0};
-  std::uint16_t last_allowance_total_{0};
-  std::uint8_t last_remote_allowance_{0};
-  std::uint8_t last_remote_hp_{0};
+  std::unordered_map<std::string, std::uint32_t> tx_crc_ = {
+      {"sentry_buy_bullet_num", TopicNameCrc32("sentry_buy_bullet_num")},
+      {"sentry_remote_buy_bullet_times", TopicNameCrc32("sentry_remote_buy_bullet_times")},
+      {"sentry_remote_buy_hp_times", TopicNameCrc32("sentry_remote_buy_hp_times")},
+      {"sentry_state", TopicNameCrc32("sentry_state")},
+      {"fold_cmd", TopicNameCrc32("fold_cmd")},
+  };
+  std::uint32_t sentry_ref_crc_{TopicNameCrc32("sentry_ref")};
+  std::uint32_t fold_state_crc_{TopicNameCrc32("fold_state")};
 };
 
 }  // namespace ros2_libxr

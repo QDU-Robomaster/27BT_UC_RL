@@ -19,7 +19,6 @@
   <depend>sensor_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>rm2027_interfaces</depend>
-  <depend>rm2026_vision_interface</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

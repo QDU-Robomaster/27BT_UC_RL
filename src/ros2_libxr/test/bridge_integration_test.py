@@ -1,367 +1,271 @@
 #!/usr/bin/env python3
-"""Isolated production bridge / PTY / ROS test; never opens a physical device."""
-import importlib.util
+"""新架构桥集成测试：伪终端上模拟下位机。
+
+验证：
+  sentry_ref → /referee/summary 全字段搬运（含位段原始字解码）
+  fold_state → /fold_state
+  /ref_tx  → 4 条串口哨兵指令话题（一字段一帧）
+  /fold_cmd → fold_cmd；非法值（>2）不下发
+"""
 import os
 import pty
-import resource
 import struct
 import subprocess
 import sys
-import time
 import tty
-from pathlib import Path
+import time
 
-os.environ['ROS_DOMAIN_ID'] = '198'
-os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
 import rclpy
-from rclpy.parameter import Parameter
-from rclpy.parameter_client import AsyncParameterClient
-from std_msgs.msg import Float64MultiArray, Float32, Int32, UInt8
-from geometry_msgs.msg import Twist
-from rm2027_interfaces.msg import (
-    GameStatus, RobotStatus, SentryCommand, RobotInteraction, RefereeFrame, OutpostStatus)
+from rclpy.node import Node
+from std_msgs.msg import UInt8
+from rm2027_interfaces.msg import RefereeSummary, SentryCommand
 
-root = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location(
-    'fake', root/'src/ros2_libxr/scripts/fake_lower_machine.py')
-fake = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fake)
-exe = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-    root/'install/ros2_libxr/lib/ros2_libxr/ros2_libxr_node')
+# ---------------------------------------------------------------- SharedTopic 线格式
+CRC8_TAB = []
+for i in range(256):
+    c = i
+    for _ in range(8):
+        c = (c >> 1) ^ 0x8C if c & 1 else c >> 1
+    CRC8_TAB.append(c)
 
-# A missing/obsolete automatic side selection must not silently choose a team.
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-for own_team in ('', 'auto', 'green'):
-    args = [str(exe), '--ros-args']
-    if own_team:
-        args += ['-p', 'own_team:=' + own_team]
-    invalid = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             timeout=3, text=True)
-    assert invalid.returncode != 0 and 'own_team must be explicitly set' in invalid.stdout
-
-rclpy.init()
-node = rclpy.create_node('bridge_integration_test')
-games, summaries, statuses, interactions, raw_frames, folds = [], [], [], [], [], []
-outposts = []
-node.create_subscription(GameStatus, '/referee/game_status', games.append, 10)
-node.create_subscription(Float64MultiArray, '/referee/summary', summaries.append, 10)
-node.create_subscription(RobotStatus, '/referee/robot_status', statuses.append, 10)
-node.create_subscription(RobotInteraction, "/referee/robot_interaction", interactions.append, 20)
-node.create_subscription(RefereeFrame, "/referee/raw", raw_frames.append, 20)
-node.create_subscription(Int32, "/gimbal_fold_state", folds.append, 10)
-node.create_subscription(OutpostStatus, "/referee/outpost_status", outposts.append, 50)
-foldpub = node.create_publisher(UInt8, "/gimbal_fold_cmd", 10)
-velpub = node.create_publisher(Twist, '/cmd_vel', 10)
-modepub = node.create_publisher(Int32, '/move_mode', 10)
-spinpub = node.create_publisher(Float32, '/cmd_spin', 10)
-cmdpub = node.create_publisher(SentryCommand, '/referee/sentry_command', 10)
-parameter_client = AsyncParameterClient(node, '/ros2_libxr_bridge')
+CRC32_TAB = []
+for i in range(256):
+    c = i
+    for _ in range(8):
+        c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+    CRC32_TAB.append(c)
 
 
-def check_team(own_team):
+def crc8(data):
+    c = 0xFF
+    for b in data:
+        c = CRC8_TAB[(c ^ b) & 0xFF]
+    return c
+
+
+def crc32(data):
+    c = 0xFFFFFFFF
+    for b in data:
+        c = CRC32_TAB[(c ^ b) & 0xFF] ^ (c >> 8)
+    return c & 0xFFFFFFFF
+
+
+def topic_crc(name):
+    return crc32(name.encode())
+
+
+def encode(topic, payload, ts_us=1000):
+    head = bytearray(16)
+    head[0] = 0x5A
+    n = len(payload)
+    head[1:4] = n.to_bytes(3, 'little')
+    head[4:8] = topic_crc(topic).to_bytes(4, 'little')
+    head[8:14] = ts_us.to_bytes(6, 'little')
+    head[14] = 0x01
+    head[15] = crc8(head[:15])
+    body = bytes(head) + payload
+    return body + bytes([crc8(body)])
+
+
+class Parser:
+    def __init__(self):
+        self.buf = b''
+        self.frames = []
+
+    def feed(self, data):
+        self.buf += data
+        while True:
+            i = self.buf.find(b'\x5a')
+            if i < 0:
+                self.buf = b''
+                return
+            if len(self.buf) - i < 17:
+                self.buf = self.buf[i:]
+                return
+            head = self.buf[i:i + 16]
+            n = int.from_bytes(head[1:4], 'little')
+            if len(self.buf) - i < 17 + n:
+                self.buf = self.buf[i:]
+                return
+            frame = self.buf[i:i + 17 + n]
+            if crc8(frame[:-1]) == frame[-1] and crc8(head[:15]) == head[15]:
+                self.frames.append((int.from_bytes(head[4:8], 'little'),
+                                    frame[16:16 + n]))
+            self.buf = self.buf[i + 17 + n:]
+
+
+# ---------------------------------------------------------------- sentry_ref 载荷
+PACK_FMT = (
+    '<'
+    'B' 'B'                    # robot_id, robot_level
+    'H' 'H' 'H' 'H' 'H'        # remain_hp, max_hp, cooling, heat, power_limit
+    'B'                        # power_outputs
+    'B' 'H' 'Q'                # game_type_progress, stage_remain, sync
+    'I' 'I'                    # sentry_w1, sentry_w2
+    '5s'                       # rfid_bits
+    'H' 'H' 'H'                # bullet_17_remain, our_outpose, red_base
+    '13f'                      # 己方地面位置(10: 重装+3+4+保留4) + robot_pos(3)
+    'B'                        # referee_alive
+    '6H' 'h' '3H'               # 全量血量+R/B前哨 / 伤害差 / 控制度+金币
+    '16B' 'H' 'B' '6B'         # field_event
+    'B' 'H' '7B'               # sentry_info 扩展
+    'I'                        # radar_sequence
+    + 'HBBffBHBBHBBHBB' * 4    # radar robots
+    + 'HHBBBHHH'               # 金币 / 敌哨兵姿态 / 装甲
+    + 'ffBBH'                  # map
+    + 'BBHBBiiBHhi'            # custom control
+)
+
+W1 = 100 | (3 << 11) | (2 << 15) | (1 << 19) | (777 << 21)
+W2 = 2 | (1 << 2)  # current_state=2, own_mech_state=1
+ROBOT0 = (101, 1, 1, 2.5, 3.5, 1, 400, 1, 10, 20, 30, 5, 200, 1, 0)
+ROBOT1 = (102, 1, 0, 0.0, 0.0, 1, 65535, 0, 0, 0, 0, 0, 0, 1, 1)
+ROBOT2 = (103,) + ROBOT1[1:]
+ROBOT3 = (107,) + ROBOT1[1:]
+
+
+def build_pack():
+    return struct.pack(
+        PACK_FMT,
+        7, 3,                      # robot_id, level
+        250, 400, 45, 240, 60,     # hp/max/cooling/heat/power
+        0b101,                     # 云台+发射输出，底盘关
+        (1 | (4 << 4)), 300, 0x1122334455667788,  # 类型1 阶段4
+        W1, W2,
+        bytes([0b00000101, 0, 0, 0, 0]),          # rfid bit0、bit2
+        80, 1100, 500,            # 弹量 / 己方前哨 / 基地
+        1.0, 2.0, 5.0, 6.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0,  # 重装/3/4 + 保留
+        9.0, 8.0, 90.0,           # robot_pos
+        1,                        # referee_alive
+        300, 280, 260, 800, 1150, 850,  # ally hp + 敌基地 + R/B 前哨
+        -15, 120, 100,            # 伤害差 / 控制度
+        500,                      # 金币
+        1, 2, 0, 1, 2, 0, 1,      # field_event 状态们
+        1, 0, 1, 2, 0, 1, 2, 0, 1,
+        120, 3,                   # dart time/target
+        1, 0, 2, 1, 0, 2,         # rmul
+        1, 1000, 1,               # out_of_combat / team / strengthened
+        10, 20, 30, 40, 50, 60,   # 姿态剩余时间
+        77,                       # radar_sequence
+        *ROBOT0, *ROBOT1, *ROBOT2, *ROBOT3,
+        55, 66, 1, 4,             # 敌金币 / 敌哨兵姿态
+        1, 12, 34, 56,            # 装甲
+        6.5, 7.5, 0, 0, 0,        # map
+        1, 1, 42,                 # cc version/type/seq
+        2, 4, -60, 45, 0x0F, 20, 5, 99,   # 前哨/激活/mask/age/event
+    )
+
+
+def main():
+    exe = sys.argv[1]
+    rclpy.init()
+    node = Node('bridge_integration_test')
+    summaries, folds = [], []
+    node.create_subscription(RefereeSummary, '/referee/summary', summaries.append, 10)
+    node.create_subscription(UInt8, '/fold_state', folds.append, 10)
+    ref_tx_pub = node.create_publisher(SentryCommand, '/ref_tx', 10)
+    fold_cmd_pub = node.create_publisher(UInt8, '/fold_cmd', 10)
+
     master, slave = pty.openpty()
     tty.setraw(master)
     tty.setraw(slave)
     os.set_blocking(master, False)
-    parser = fake.Parser()
-    received = []
-    proc = None
+    parser = Parser()
+
+    proc = subprocess.Popen(
+        [str(exe), '--ros-args', '-p', f'port:={os.ttyname(slave)}'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def spin(seconds):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.01)
             try:
-                data = os.read(master, 65536)
-                if data:
-                    received.extend(parser.feed(data))
+                parser.feed(os.read(master, 65536))
             except BlockingIOError:
                 pass
 
-    def send(cmd, payload, bus=0):
-        raw = fake.ref_frame(cmd, payload, 1)
-        wire = struct.pack('<BBHI', bus, 1, len(raw), 10) + raw.ljust(128, b'\0')
-        os.write(master, fake.pack('ref_frame', wire, 10000))
-
-    def sentry_frames():
-        bodies = []
-        for name, payload, _ in received:
-            if name != 'ref_tx':
-                continue
-            cmd, length, bus = struct.unpack_from('<HHB', payload)
-            assert (cmd, length, bus) == (0x0301, 10, 0)
-            body = payload[8:8 + length]
-            subcmd, sender, receiver, bits = struct.unpack('<HHHI', body)
-            assert subcmd == 0x0120 and receiver == 0x8080
-            assert sender == (7 if own_team == 'red' else 107), 'sender must follow operator selection'
-            bodies.append(bits)
-        return bodies
-
-    def outpost_payload(seq, mask=0x0F, r_hp=1100, r_status=1, b_hp=900,
-                        b_status=4, age=20, version=1, reserved=0):
-        return struct.pack('<BBHIHBHBH', version, mask, reserved, seq, r_hp,
-                           r_status, b_hp, b_status, age)
-
-    def outpost_validity(message):
-        return (message.outpost_r_hp_valid, message.outpost_r_status_valid,
-                message.outpost_b_hp_valid, message.outpost_b_status_valid)
-
     try:
-        proc = subprocess.Popen([
-            str(exe), '--ros-args', '-p', f'port:={os.ttyname(slave)}',
-            '-p', f'own_team:={own_team}', '-p', 'referee_timeout_ms:=400',
-            '-p', 'outpost_timeout_ms:=250',
-            '-p', 'sentry_cmd_rate_hz:=10.0', '-p', 'sentry_cmd_hold_s:=0.2'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        spin(0.65)
-        games.clear()
-        summaries.clear()
-        statuses.clear()
-        assert proc.poll() is None
-        assert parameter_client.wait_for_services(timeout_sec=1.0)
-        change = parameter_client.set_parameters([
-            Parameter('own_team', value='blue' if own_team == 'red' else 'red')])
-        spin(0.1)
-        assert change.done() and not change.result().results[0].successful, 'team is fixed for the run'
-        spin(0.06)
-        assert not summaries, 'no summary before receiving required referee sources'
-        # Commands never synthesize an arrival acknowledgment.
-        folds.clear()
-        for command in (1, 2):
-            foldpub.publish(UInt8(data=command))
-            spin(0.06)
-            assert any(name == 'fold_cmd' and payload == bytes([command])
-                       for name, payload, _ in received)
-        assert not folds, 'sending a fold command must not report completion'
-        before = sum(name == 'fold_cmd' for name, _, _ in received)
-        foldpub.publish(UInt8(data=255))
-        spin(0.06)
-        assert sum(name == 'fold_cmd' for name, _, _ in received) == before
-        for state in (0, 1, 2, 3, 4, 255):
-            wire = struct.pack('<fffBBHHI', 0.0, 0.0, 0.0, state, 0, 0, 0, 10)
-            os.write(master, fake.pack('chassis_state', wire, 10000))
-            spin(0.04)
-            assert folds[-1].data == (state if state <= 4 else 0)
-        # CustomControl is an independent bus=1 channel, not an ally-relative
-        # FieldEvent control code. Both own_team runs retain the same R/B data.
-        outposts.clear()
-        for payload, bus in (
-            (outpost_payload(50), 0),
-            (outpost_payload(50)[:-1], 1),
-            (outpost_payload(50) + b'\0', 1),
-            (outpost_payload(50, version=2), 1),
-            (outpost_payload(50, mask=0x1F), 1),
-            (outpost_payload(50, reserved=1), 1),
-            (outpost_payload(50, r_status=0), 1),
-            (outpost_payload(50, b_status=5), 1),
-        ):
-            send(0x0311, payload, bus)
-        spin(0.08)
-        assert not outposts, 'bad custom control must not create a typed sample'
-        send(0x0311, outpost_payload(0xFFFFFFFE), 1)
-        spin(0.08)
-        assert outposts
-        m = outposts[-1]
-        assert (m.sample_seq, m.outpost_r_hp, m.outpost_r_status,
-                m.outpost_b_hp, m.outpost_b_status) == (0xFFFFFFFE, 1100, 1, 900, 4)
-        assert outpost_validity(m) == (True, True, True, True)
-        assert 20 <= m.source_age_ms < 200
-        first_outpost_age = m.source_age_ms
-        send(0x0311, outpost_payload(0xFFFFFFFE, r_hp=999, age=0), 1)
-        send(0x0311, outpost_payload(0xFFFFFFFD, r_hp=888, age=0), 1)
-        send(0x0311, outpost_payload(0x7FFFFFFE, r_hp=777, age=0), 1)
-        send(0x0311, outpost_payload(0xFFFFFFFF, r_status=0, age=0), 1)
-        spin(0.08)
-        assert outposts[-1].sample_seq == 0xFFFFFFFE, 'malformed newer samples do not replace state'
-        assert outposts[-1].outpost_r_hp == 1100
-        assert outposts[-1].source_age_ms > first_outpost_age, 'duplicate must not refresh age'
-        spin(0.14)
-        for _ in range(2):
-            send(0x0311, outpost_payload(0xFFFFFFFE, age=0), 1)
-            spin(0.06)
-        assert outposts[-1].source_age_ms > 250
-        assert outpost_validity(outposts[-1]) == (False, False, False, False), (
-            'old source stays stale despite repeated terminal delivery')
-        send(0x0311, outpost_payload(0xFFFFFFFF, mask=0x03, r_status=2,
-                                   b_status=255, age=0), 1)
-        spin(0.08)
-        assert outposts[-1].sample_seq == 0xFFFFFFFF
-        assert outpost_validity(outposts[-1]) == (True, True, False, False)
-        assert (outposts[-1].outpost_b_hp, outposts[-1].outpost_b_status) == (0, 0)
-        send(0x0311, outpost_payload(0, mask=0x0C, r_status=255, b_status=3, age=0), 1)
-        spin(0.08)
-        assert outposts[-1].sample_seq == 0, 'sample sequence wraps modulo uint32'
-        assert outpost_validity(outposts[-1]) == (False, False, True, True)
-        assert outposts[-1].outpost_b_status == 3
-        send(0x0311, outpost_payload(1, age=65535), 1)
-        spin(0.08)
-        assert outposts[-1].source_age_ms == 0xFFFFFFFF
-        assert outpost_validity(outposts[-1]) == (False, False, False, False)
-        send(0x0311, outpost_payload(2, age=300), 1)
-        spin(0.08)
-        assert outposts[-1].source_age_ms >= 300
-        assert outpost_validity(outposts[-1]) == (False, False, False, False)
-        send(0x0311, outpost_payload(3, r_status=4, b_status=1, age=0), 1)
-        spin(0.08)
-        assert outposts[-1].sample_seq == 3
-        assert outpost_validity(outposts[-1]) == (True, True, True, True)
-        # v2 adds only optional signed outpost activation parameters. The old
-        # four fields and serial ordering have exactly the same meaning.
-        payload_v2 = bytearray(outpost_payload(4, mask=0x3F, age=0, version=2))
-        payload_v2.extend(struct.pack('<iiH', -9, 0, 0))
-        send(0x0311, payload_v2, 1)
-        spin(0.08)
-        m = outposts[-1]
-        assert m.sample_seq == 4, 'v2 outpost activation input must be accepted'
-        assert m.outpost_r_activation_known and m.outpost_b_activation_known
-        assert (m.outpost_r_activation_time_s, m.outpost_b_activation_time_s) == (-9, 0)
-        spin(0.25)
-        assert not outposts[-1].outpost_r_activation_known
-        assert not outposts[-1].outpost_b_activation_known
-        # Returning to v1 clears optional v2 facts rather than inheriting them.
-        send(0x0311, outpost_payload(5, age=0), 1)
-        spin(0.06)
-        assert outposts[-1].sample_seq == 5
-        assert not outposts[-1].outpost_r_activation_known
-        assert not outposts[-1].outpost_b_activation_known
-        stale_units = bytearray(outpost_payload(6, mask=0x3F, age=300, version=2))
-        stale_units.extend(struct.pack('<iiH', 7, -3, 0))
-        send(0x0311, stale_units, 1)
-        spin(0.06)
-        assert outpost_validity(outposts[-1]) == (False, False, False, False)
-        assert outposts[-1].outpost_r_activation_known and outposts[-1].outpost_b_activation_known
-        stale_activation = bytearray(outpost_payload(7, mask=0x3F, age=0, version=2))
-        stale_activation.extend(struct.pack('<iiH', 7, -3, 300))
-        send(0x0311, stale_activation, 1)
-        spin(0.06)
-        assert outpost_validity(outposts[-1]) == (True, True, True, True)
-        assert not outposts[-1].outpost_r_activation_known
-        assert not outposts[-1].outpost_b_activation_known
-        interactions.clear()
-        raw_frames.clear()
-        # Only code-required referee commands are forwarded by default.
-        send(0x0202, b'\0' * 14)
-        spin(0.06)
-        assert not raw_frames, 'unused referee command must not be published'
-        radar, sentry = (9, 7) if own_team == 'red' else (109, 107)
-        content = bytes(range(112))
-        send(0x0301, struct.pack('<HHH', 0x0200, radar, sentry) + content)
-        spin(0.08)
-        assert len(interactions) == 1
-        m = interactions[-1]
-        assert (m.data_cmd_id, m.sender_id, m.receiver_id, m.bus, m.seq, m.tick_ms) == (
-            0x0200, radar, sentry, 0, 1, 10)
-        assert bytes(m.user_data) == content, 'custom payload must remain opaque'
-        for subcmd, sender, receiver, payload, bus in (
-            (0x0200, radar + 100, sentry, b'x', 0),  # wrong team
-            (0x0200, sentry, sentry, b'x', 0),  # robot other than radar
-            (0x0200, radar, sentry + 1, b'x', 0),  # wrong recipient
-            (0x0120, radar, sentry, b'x', 0),  # not robot-to-robot data
-            (0x0200, radar, sentry, b'x', 1),  # wrong physical referee bus
-        ):
-            send(0x0301, struct.pack('<HHH', subcmd, sender, receiver) + payload, bus)
-        send(0x0301, struct.pack('<HHH', 0x0200, radar, sentry) + bytes(113))
-        send(0x0301, b'\0' * 5)  # truncated interaction header
-        spin(0.08)
-        assert len(interactions) == 1, 'invalid radar envelope must not become data'
-        send(0x0301, struct.pack('<HHH', 0x02FF, radar, sentry))
-        spin(0.06)
-        assert len(interactions) == 2 and not interactions[-1].user_data
-        frames = dict(fake.build_round(120, own_team))
-        frames[fake.CMD_GAME_STATUS] = struct.pack('<BHQ', 0x41, 300, 0x1122334455667788)
-        hp = bytearray(frames[fake.CMD_ROBOT_HP])
-        struct.pack_into('<H', hp, 12, 151)  # red outpost
-        struct.pack_into('<H', hp, 16, 263)  # blue outpost
-        frames[fake.CMD_ROBOT_HP] = bytes(hp)
-        robot_status = frames[fake.CMD_ROBOT_STATUS]
+        spin(0.5)
+        assert proc.poll() is None, 'bridge died'
 
-        # Even the first status with unknown ID uses the operator's perspective.
-        frames[fake.CMD_ROBOT_STATUS] = b'\x00' + robot_status[1:]
-        for cmd, data in frames.items():
-            send(cmd, data)
-        spin(0.12)
-        assert games and (games[-1].game_type, games[-1].game_progress,
-                          games[-1].stage_remain_time) == (1, 4, 300)
-        assert games[-1].sync_time_stamp == 0x1122334455667788, 'unaligned game timestamp'
-        expected = [151, 1, 1, 263] if own_team == 'red' else [263, 2, 1, 151]
-        assert summaries and len(summaries[-1].data) == 14
-        assert [summaries[-1].data[i] for i in (5, 6, 7, 13)] == expected
-        assert summaries[-1].data[10] == 5000, 'protocol ally-base field retains ally perspective'
-        first_age = summaries[-1].data[12]
-        deadline = time.monotonic() + 0.3
-        while summaries[-1].data[12] <= first_age and time.monotonic() < deadline:
-            spin(0.01)
-        assert summaries[-1].data[12] > first_age, 'source age advances without new source frames'
+        os.write(master, encode('sentry_ref', build_pack()))
+        os.write(master, encode('fold_state', bytes([3])))
+        spin(0.5)
 
-        # A wrong (opposite), unknown, or matching referee ID never changes that side.
-        wrong_id = 107 if own_team == 'red' else 7
-        for reported_id in (wrong_id, 0, 7 if own_team == 'red' else 107):
-            send(fake.CMD_ROBOT_STATUS, bytes([reported_id]) + robot_status[1:])
-            spin(0.06)
-            assert statuses[-1].robot_id == reported_id, 'raw referee ID remains observable'
-            assert [summaries[-1].data[i] for i in (5, 6, 7, 13)] == expected
-        send(fake.CMD_ROBOT_STATUS, bytes([wrong_id]) + robot_status[1:])
-        send(fake.CMD_GAME_STATUS, frames[fake.CMD_GAME_STATUS])
-        send(fake.CMD_SENTRY_INFO, frames[fake.CMD_SENTRY_INFO])
-        spin(0.04)
-        request = SentryCommand(posture=1, remote_allowance_times=1)
-        cmdpub.publish(request)
-        spin(0.13)
-        assert any((bits >> 13) & 15 == 1 for bits in sentry_frames()), 'wrong referee ID must not veto purchase'
+        assert summaries, 'no /referee/summary received'
+        m = summaries[-1]
+        assert m.referee_alive is True
+        assert m.robot_id == 7 and m.robot_level == 3
+        assert m.remain_hp == 250 and m.max_hp == 400
+        assert m.power_gimbal_output and not m.power_chassis_output and m.power_launcher_output
+        assert m.game_type == 1 and m.game_progress == 4
+        assert m.stage_remain_time == 300
+        assert m.exchanged_bullet_num == 100
+        assert m.exchanged_bullet_times == 3
+        assert m.exchanged_blood_times == 2
+        assert m.could_risen_free is True
+        assert m.risen_cost == 777
+        assert m.current_state == 2 and m.own_mech_state is True
+        assert m.out_of_combat is True and m.team_allowance_left == 1000
+        assert m.posture_strengthened is True and m.attack_pose_remain_s == 10
+        assert m.own_base is True and m.own_highland_center is False
+        assert m.enemy_highland_center is True
+        assert m.bullet_17_remain == 80 and m.our_outpose == 1100 and m.red_base == 500
+        assert m.ally_1_hp == 300 and m.enemy_base == 800 and m.damage_difference == -15
+        assert m.remaining_gold_coin == 500
+        assert m.fortress_r_state == 1 and m.outpost_r_control == 1 and m.outpost_b_control == 2
+        assert abs(m.heavy_x - 1.0) < 1e-6 and abs(m.standard_4_y - 8.0) < 1e-6
+        assert abs(m.x - 9.0) < 1e-6 and abs(m.angle - 90.0) < 1e-6
+        assert m.radar_sequence == 77
+        assert m.radar_robot_id[0] == 101 and abs(m.radar_x[0] - 2.5) < 1e-6
+        assert m.radar_hp[0] == 400 and m.radar_hp[1] == 65535
+        assert m.radar_major_status[1] == 1
+        assert m.enemy_coins_remaining == 55 and m.enemy_sentry_posture == 4
+        assert m.armor_x_mm == 12 and m.armor_radius_mm == 56
+        assert abs(m.map_target_x - 6.5) < 1e-6 and m.map_cmd_source == 0
+        assert m.cc_sequence == 42 and m.r_outpost_status == 2
+        assert m.r_mechanism_time == -60 and m.cc_event_param == 99
 
-        spin(0.45)
-        count = len(summaries)
-        spin(0.08)
-        assert len(summaries) == count, 'stale HP/ammo data must stop live summaries'
+        assert folds and folds[-1].data == 3, 'no /fold_state'
 
-        # Robot status is now stale; purchases only depend on the fresh data they use.
-        send(fake.CMD_GAME_STATUS, frames[fake.CMD_GAME_STATUS])
-        send(fake.CMD_SENTRY_INFO, frames[fake.CMD_SENTRY_INFO])
-        cmdpub.publish(SentryCommand(posture=1, remote_allowance_times=2))
-        received.clear()
-        spin(0.16)
-        assert any((bits >> 13) & 15 == 2 for bits in sentry_frames()), 'stale referee ID must not veto configured sender'
+        # 上行：一条 /ref_tx → 4 帧串口话题
+        parser.frames.clear()
+        ref_tx_pub.publish(SentryCommand(buy_bullet_num=100,
+                                         remote_buy_bullet_times=3,
+                                         remote_buy_hp_times=2,
+                                         state=2))
+        spin(0.5)
+        got = {crc: payload for crc, payload in parser.frames}
+        assert got.get(topic_crc('sentry_buy_bullet_num')) == struct.pack('<H', 100)
+        assert got.get(topic_crc('sentry_remote_buy_bullet_times')) == bytes([3])
+        assert got.get(topic_crc('sentry_remote_buy_hp_times')) == bytes([2])
+        assert got.get(topic_crc('sentry_state')) == bytes([2])
 
-        # Identity changes do not remove freshness or monotonic-counter rule checks.
-        spin(0.45)
-        send(fake.CMD_GAME_STATUS, frames[fake.CMD_GAME_STATUS])
-        received.clear()
-        cmdpub.publish(SentryCommand(posture=1, remote_allowance_times=3))
-        spin(0.23)
-        assert not sentry_frames(), 'stale sentry counters still reject purchases'
-        send(fake.CMD_SENTRY_INFO, frames[fake.CMD_SENTRY_INFO])
-        send(fake.CMD_GAME_STATUS, frames[fake.CMD_GAME_STATUS])
-        cmdpub.publish(SentryCommand(posture=1, remote_allowance_times=4))
-        received.clear()
-        spin(0.23)
-        assert not sentry_frames(), 'remote request counter may only advance by one'
-
-        modepub.publish(Int32(data=2))
-        spinpub.publish(Float32(data=3.0))
-        vel = Twist()
-        vel.linear.x = 0.2
-        velpub.publish(vel)
-        spin(0.1)
+        # fold_cmd 合法值下发、非法值拦截
+        parser.frames.clear()
+        fold_cmd_pub.publish(UInt8(data=1))
         spin(0.3)
-        moves = [struct.unpack('<fff', p) for name, p, _ in received if name == 'chassis_data']
-        assert moves and moves[-1] == (0.0, 0.0, 0.0), 'watchdog stops all velocity axes'
+        assert parser.frames and parser.frames[0][0] == topic_crc('fold_cmd')
+        assert parser.frames[0][1] == bytes([1])
+        parser.frames.clear()
+        fold_cmd_pub.publish(UInt8(data=3))
+        spin(0.3)
+        assert not parser.frames, 'fold_cmd=3 must be rejected'
+
+        print('PASS: bridge pure mapping (sentry_ref/fold_state downlink, '
+              'ref_tx/fold_cmd uplink)')
     finally:
-        if proc is not None:
+        if proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait()
         os.close(master)
         os.close(slave)
+        rclpy.shutdown()
 
 
-try:
-    for own_team in ('red', 'blue'):
-        check_team(own_team)
-    print('PASS: manual red/blue, referee IDs, native wire, radar envelope, terminal outpost '
-          'validation/sequence/freshness, fold feedback, purchase gates and watchdog')
-finally:
-    node.destroy_node()
-    rclpy.shutdown()
+if __name__ == '__main__':
+    main()

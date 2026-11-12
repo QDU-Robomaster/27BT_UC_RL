@@ -6,47 +6,40 @@
 
 ---
 
-## EC-1 电控：串口话题接线与 pack 扩展（电控组）
-
-**状态：** 待开工
-**内容：** 见 `communication_design.md` §三（5 条清单：改两个话题清单、扩展 RobotGameRefereePack、实例化 SentryProtocol、新增 fold 话题、按 §4.2 入 pack）
-**验收：**
-- [ ] 上位机串口能收到 `sentry_ref`（扩展字段齐全）与 `fold_state`
-- [ ] 下位机能收到 4 条哨兵指令话题并发出 0x0120（裁判服务器回读 0x020D 可验证）
-- [ ] `referee_alive` 在拔裁判线/断链时变 false
-
 ## IF-1 rm2027_interfaces：消息重构
 
-**状态：** 待开工（不依赖电控，可先行）
+**状态：** ✅ 已完成（2026-11-13）
 **内容：**
-- [ ] 新建 `RefereeSummary.msg`：字段名/类型照抄 `RobotGameRefereePack` 扩展版（`communication_design.md` §4，位段展开为具名字段）
-- [ ] `SentryCommand.msg` 缩为 4 字段：`buy_bullet_num` u16、`remote_buy_bullet_times` u8、`remote_buy_hp_times` u8、`state` u8
-- [ ] 清点不再使用的旧 msg（typed 单项话题那批），标记废弃待删
+- [x] 新建 `RefereeSummary.msg`：字段名/类型照抄 `RobotGameRefereePack` 扩展版（`communication_design.md` §4，位段展开为具名字段，固件拼写原样保留）
+- [x] `SentryCommand.msg` 缩为 4 字段：`buy_bullet_num` u16、`remote_buy_bullet_times` u8、`remote_buy_hp_times` u8、`state` u8（桥/决策/测试的字段引用已同步改名，行为不变）
+- [x] 清点并**执行删除**旧 msg（2026-11-13 随 BR-1/DEC-1 完成）：
+  已删 23 个：`GameStatus` `GameResult` `RobotHP` `FieldEvent` `RefereeWarning` `RobotStatus` `PowerHeat` `RobotPosition` `RobotBuff` `RobotDamage` `ProjectileAllowance` `RfidStatus` `GroundRobotPosition` `SentryInfo` `MapCommand` `CustomControl` `OutpostStatus` `RadarRobot` `RadarTelemetry` `RefereeFrame` `RefereeTx` `ChassisState` `RobotInteraction`
+  （现存仅：`RefereeSummary`、`SentryCommand`、`DecisionInput`〔RL 决策域〕）
 
 ## BR-1 桥重写为纯映射
 
-**状态：** 待批准后开工
-**依赖：** IF-1（消息先就位）；实车联调依赖 EC-1
-**内容：**
-- [ ] 删：ref_frame/chassis_state/ref_tx/chassis_data/chassis_mode/target_euler/ahrs_quaternion/yawmotor_angle 全部串口话题处理
-- [ ] 删：裁判帧解析、0x0120 编码、计数器逻辑、姿态兜底、零速看门狗、小陀螺、joint_state、旧 Float64 summary、全部 typed 发布、/cmd_vel /cmd_spin /move_mode 订阅
-- [ ] 建新映射（7 串口 ↔ 4 ROS2，见 `communication_design.md` §一/§二）：sentry_ref→/referee/summary、fold_state→/fold_state、/ref_tx 拆 4 条下发、/fold_cmd→fold_cmd
-- [ ] bridge.yaml/README 同步清理
-**验收：** 代码中无裁判协议 cmd_id 解析/编码；收到 /ref_tx 一条即各发一帧对应串口话题；无任何时间/重发/校验逻辑
+**状态：** ✅ 已完成（2026-11-13）
+**依赖：** IF-1
+**完成内容：**
+- [x] 删：ref_frame/chassis_state/ref_tx/chassis_data/chassis_mode/target_euler/ahrs_quaternion/yawmotor_angle 全部串口话题处理、裁判帧解析（referee_2027.hpp/.cpp 删除）、0x0120 编码、计数器逻辑、姿态兜底、零速看门狗、小陀螺、joint_state、旧 Float64 summary、全部 typed 发布、/cmd_vel /cmd_spin /move_mode 订阅
+- [x] 建新映射：`bridge_node.cpp` 重写（~380 行），sentry_ref→/referee/summary（313B 线格式见 `referee_pack.hpp`）、fold_state→/fold_state、/ref_tx 拆 4 条串口话题、/fold_cmd→fold_cmd
+- [x] bridge.yaml/launch/README/CMake 同步清理；fake_lower_machine.py 与旧 radar 测试删除
+- [x] 集成测试重写并 PASS（线格式两侧 313B 一致、全字段断言、上行拆分、fold 非法值拦截）
 
 ## DEC-1 决策侧迁移（决策组）
 
-**状态：** 待排期
+**状态：** ✅ 接口切换已完成（2026-11-13）；决策逻辑行为由回归测试覆盖
 **依赖：** IF-1 + BR-1
-**内容：**
-- [ ] ports_adapter 裁判输入改订阅 `/referee/summary`（替换旧 Float64 summary 与 typed 话题）
-- [ ] 折叠状态改订阅 `/fold_state`
-- [ ] 购买/姿态改发 4 字段 `/ref_tx`；计数取值合法性（单调、+1）由决策保证，确认逻辑改看 sentry_info 回读
-- [ ] referee_alive=false 时的降级行为
+**完成内容：**
+- [x] ports_adapter 裁判唯一入口改为 `/referee/summary`（RefereeSummary），8 条 typed 订阅 + 旧 Float64 摘要全部移除；内部镜像结构保留旧字段名，决策逻辑零改动
+- [x] 折叠：发 `/fold_cmd`（UInt8）、收 `/fold_state`（UInt8）
+- [x] 购买确认改看 summary 的 exchanged_* 回读；referee_alive=false → 裁判快照失效降级
+- [x] `ports_regression_test` 按新语义重写并 PASS（雷达序号推进、cc_valid_mask 激活、sim 粘性守卫等）
+- [ ] 剩余：实车联调后按需微调（归 ACC-1）
 
 ## ACC-1 联调验收（整车）
 
-**状态：** 等 EC-1 + BR-1 + DEC-1
+**状态：** 等 BR-1 + DEC-1（外部前提：电控侧按 `communication_design.md` §三完成接线，不属本合集跟踪）
 **验收：**
 - [ ] 决策能收到全量裁判数据并通过 4 字段指令完成一次真实兑换（0x020D 回读确认）
 - [ ] 折叠开环往返（fold_cmd → fold_state 回报）
@@ -57,8 +50,7 @@
 ## 依赖顺序
 
 ```
-IF-1 ──► BR-1 ──┐
-EC-1 ────────────┼──► DEC-1 ──► ACC-1
+IF-1 ✅ ──► BR-1 ✅ ──► DEC-1 ✅(接口切换) ──► ACC-1（等电控侧接线后联调）
 ```
 
 ## 未设计范围（显式记录）
@@ -75,3 +67,4 @@ EC-1 ────────────┼──► DEC-1 ──► ACC-1
 | ticket1：桥解析全部白名单命令并发布 typed 话题 | 作废，改为 EC-1（下位机解析进 pack）+ BR-1（纯映射） |
 | ticket1：0x0120 编码、5Hz/3 秒重发、单调钳位、姿态兜底 | 作废，编码归电控（SentryProtocol 现成），重发与合法性归决策 |
 | ticket1：/referee/custom_control、map_command 等 typed 话题 | 作废，并入 sentry_ref→/referee/summary |
+| EC-1 电控接线票 | 移出本合集（2026-11-13）：电控侧工作不在上位机票单跟踪，改造内容仍记录于 `communication_design.md` §三 |

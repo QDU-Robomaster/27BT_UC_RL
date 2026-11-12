@@ -9,33 +9,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
-find_package(geometry_msgs REQUIRED)
-find_package(sensor_msgs REQUIRED)
-find_package(nav_msgs REQUIRED)
 find_package(rm2027_interfaces REQUIRED)
-find_package(rm2026_vision_interface REQUIRED)
 
-add_library(referee_codec STATIC
+add_library(shared_topic STATIC
   src/shared_topic.cpp
-  src/referee_2027.cpp
 )
-target_include_directories(referee_codec PUBLIC
+target_include_directories(shared_topic PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
 )
-target_compile_options(referee_codec PRIVATE -Wall -Wextra)
+target_compile_options(shared_topic PRIVATE -Wall -Wextra)
 
 add_executable(ros2_libxr_node src/bridge_node.cpp)
-target_link_libraries(ros2_libxr_node referee_codec)
+target_link_libraries(ros2_libxr_node shared_topic)
 
 ament_target_dependencies(ros2_libxr_node
   rclcpp
   std_msgs
-  geometry_msgs
-  sensor_msgs
-  nav_msgs
   rm2027_interfaces
-  rm2026_vision_interface
 )
 
 install(TARGETS ros2_libxr_node
@@ -45,22 +36,16 @@ install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
 )
-install(PROGRAMS scripts/fake_lower_machine.py
-  DESTINATION share/${PROJECT_NAME}/scripts
-)
 
 if(BUILD_TESTING)
   enable_testing()
   add_executable(shared_topic_test test/shared_topic_test.cpp)
-  target_link_libraries(shared_topic_test referee_codec)
+  target_link_libraries(shared_topic_test shared_topic)
   add_test(NAME shared_topic_test COMMAND shared_topic_test)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME bridge_integration_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test/bridge_integration_test.py $<TARGET_FILE:ros2_libxr_node>)
   set_tests_properties(bridge_integration_test PROPERTIES TIMEOUT 20)
-  add_test(NAME radar_integration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/radar_integration_test.py $<TARGET_FILE:ros2_libxr_node>)
-  set_tests_properties(radar_integration_test PROPERTIES TIMEOUT 15)
 endif()
 
 ament_package()

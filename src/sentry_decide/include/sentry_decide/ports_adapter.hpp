@@ -1,6 +1,6 @@
 // ROS 适配层：把抽象 Ports 接到具体话题。
 //
-// 大部分话题仍是临时占位；雷达改成用带类型定义的快照接口（rm2026_vision_interface）。
+// 雷达唯一来源是裁判总话题 /referee/summary 内嵌的 0x0301 快照（rm2026 视觉雷达接口已删除）。
 // 真实接口确认后，只改本文件与 RosPortsConfig，不动行为树/决策逻辑。
 // 每个 TODO(接口组) 标出了需要替换成何种真实消息。
 //
@@ -20,7 +20,6 @@
 //   /sentry/aim_view   Int32MultiArray(4)  [visible, known, type, id]
 //   /sentry/aim_targets Float64MultiArray  [count, 然后 5 组
 //                       (id, tracking, distance_m, bearing_body_rad, stamp_us)]
-//   /sentry/radar_snapshot rm2026_vision_interface/SentryRadarSnapshot
 //   /sentry/buy_ammo   Int32          买弹意图，单位「发」
 //   /sentry/buy_hp     Int32          买血意图，单位「点」
 //   /sentry/iface_status String(JSON) 1 Hz 接口数据流统计（每条接口的帧数/频率/年龄）
@@ -44,7 +43,6 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <rclcpp/rclcpp.hpp>
-#include <rm2026_vision_interface/msg/sentry_radar_snapshot.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
@@ -54,15 +52,7 @@
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 
-#include <rm2027_interfaces/msg/robot_hp.hpp>
-#include <rm2027_interfaces/msg/outpost_status.hpp>
-#include <rm2027_interfaces/msg/radar_telemetry.hpp>
-#include <rm2027_interfaces/msg/robot_status.hpp>
-#include <rm2027_interfaces/msg/field_event.hpp>
-#include <rm2027_interfaces/msg/ground_robot_position.hpp>
-#include <rm2027_interfaces/msg/projectile_allowance.hpp>
-#include <rm2027_interfaces/msg/rfid_status.hpp>
-#include <rm2027_interfaces/msg/sentry_info.hpp>
+#include <rm2027_interfaces/msg/referee_summary.hpp>
 #include <rm2027_interfaces/msg/sentry_command.hpp>
 
 #include <cstdint>
@@ -97,9 +87,9 @@ struct RosPortsConfig
   std::string region_topic = "/current_region";    // 当前区域：Int32，0–4；-1 = 定位侧没给（未知）
   std::string gimbal_angle_topic = "/yawmotor_angle";   // 云台 yaw 实际角：Float32，弧度，可能含零位偏差
   std::string gimbal_target_topic = "/target_euler";    // 云台欧拉目标：Float32MultiArray(9)，本层只建发布器不发
-  std::string fold_cmd_topic = "/gimbal_fold_cmd";      // 折叠指令：UInt8，0 保持/1 折叠/2 展开
-  std::string fold_state_topic = "/gimbal_fold_state";  // 折叠状态：Int32，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
-  std::string referee_topic = "/referee/summary";       // 裁判摘要：Float64MultiArray(10 或 12)，字段顺序见文件头
+  std::string fold_cmd_topic = "/fold_cmd";             // 折叠指令：UInt8，0 保持/1 折叠/2 展开（桥转串口 fold_cmd）
+  std::string fold_state_topic = "/fold_state";         // 折叠状态：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
+  std::string referee_topic = "/referee/summary";       // 裁判总话题：rm2027_interfaces/RefereeSummary，桥自串口 sentry_ref 纯搬运
   std::string aim_cmd_topic = "/sentry/attack_cmd";     // 自瞄指令：Int32MultiArray(4)，[type, id, fire, free_fire]
   std::string aim_view_topic = "/sentry/aim_view";      // 自瞄视图（当前实现未订阅，视图来自 aim_targets_topic）
   std::string aim_targets_topic = "/sentry/aim_targets"; // 自瞄跟踪列表：Float64MultiArray，变长，最多 5 组
@@ -121,6 +111,79 @@ struct RosPortsConfig
 
   double gimbal_zero_offset = 0.0;  // 如果 yawmotor_angle 未减零位，在这里补
   int mode_independent = 1;         // 底盘模式枚举中的 INDEPENDENT
+};
+
+// ---------------------------------------------------------------------------
+// 裁判数据的本地镜像结构：字段名沿用旧 typed 消息（下游读取零改动），
+// 唯一入口是 /referee/summary（RefereeSummary），由适配层回调填充。
+// 结构属于适配层私有的过渡形态；决策逻辑只经 Ports 抽象读。
+struct RobotHpState
+{
+  uint16_t ally_1_robot_hp = 0, ally_3_robot_hp = 0, ally_4_robot_hp = 0;
+  uint16_t ally_7_robot_hp = 0;
+  int16_t damage_difference = 0;
+  uint16_t outpost_r_hp = 0, ally_base_hp = 0, outpost_b_hp = 0, enemy_base_hp = 0;
+  uint16_t ally_control_degree = 0, enemy_control_degree = 0;
+};
+struct FieldEventState
+{
+  uint8_t supply_zone_active = 0, small_energy_state = 0, big_energy_state = 0;
+  uint8_t fortress_r_state = 0, fortress_b_state = 0;
+  uint8_t base_gain_r_state = 0, base_gain_b_state = 0;
+  bool own_highland_gain = false;
+  uint8_t central_highland_r_state = 0, central_highland_b_state = 0;
+  uint8_t outpost_gain_r_state = 0, outpost_gain_b_state = 0;
+  uint8_t outpost_r_control = 0, outpost_b_control = 0;
+  uint8_t base_r_control = 0, base_b_control = 0;
+};
+struct RfidState
+{
+  bool supply_zone_own = false;
+  bool base_gain_r = false, base_gain_b = false;
+  bool fortress_r = false, fortress_b = false;
+  bool outpost_r = false, outpost_b = false;
+};
+struct GroundPoint
+{
+  float x = 0.0F, y = 0.0F;
+};
+struct GroundPosState
+{
+  GroundPoint heavy_engineer, standard_3, standard_4;
+  bool valid = false;
+};
+struct AllowanceState
+{
+  uint16_t projectile_allowance_17mm = 0;
+  uint16_t remaining_gold_coin = 0;
+};
+struct SentryInfoState
+{
+  uint16_t exchanged_projectile_allowance = 0;
+  uint8_t remote_allowance_exchange_times = 0;
+  uint8_t remote_hp_exchange_times = 0;
+  bool can_free_respawn = false, can_buy_respawn = false;
+  uint16_t respawn_cost_coin = 0;
+  bool out_of_combat = false;
+  uint16_t team_allowance_exchangeable = 0;
+  uint8_t posture = 0;
+  bool posture_strengthened = false;
+  bool energy_mechanism_activatable = false;
+  uint8_t attack_pose_remain_s = 0, defence_pose_remain_s = 0, move_pose_remain_s = 0;
+  uint8_t strengthened_attack_remain_s = 0, strengthened_defence_remain_s = 0,
+           strengthened_move_remain_s = 0;
+};
+struct OutpostStatusState
+{
+  uint32_t sample_seq = 0;
+  uint32_t source_age_ms = 0;
+  uint16_t outpost_r_hp = 0, outpost_b_hp = 0;
+  uint8_t outpost_r_status = 0, outpost_b_status = 0;
+  bool outpost_r_hp_valid = false, outpost_r_status_valid = false;
+  bool outpost_b_hp_valid = false, outpost_b_status_valid = false;
+  bool outpost_r_activation_known = false, outpost_b_activation_known = false;
+  int32_t outpost_r_activation_time_s = 0, outpost_b_activation_time_s = 0;
+  uint32_t activation_source_age_ms = 0;
 };
 
 // 单条接口链路的运行统计，用来回答"这条接口现在有没有数据、多久没更新"。
@@ -394,15 +457,17 @@ private:
   double gimbal_rel_ = 0.0;
   int fold_state_ = kFoldUnknown;  // 0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   GoalState nav_state_ = kGoalIdle;  // 导航状态缓存，0 idle/1 running/2 success/3 failure
-  rm2027_interfaces::msg::RobotHP robot_hp_;
+  RobotHpState robot_hp_;
   bool have_robot_hp_ = false;
-  rm2027_interfaces::msg::FieldEvent field_event_;
-  rm2027_interfaces::msg::OutpostStatus outpost_status_;
+  FieldEventState field_event_;
+  OutpostStatusState outpost_status_;
   bool have_outpost_status_ = false;
-  rm2027_interfaces::msg::GroundRobotPosition ground_pos_;
-  rm2027_interfaces::msg::ProjectileAllowance allowance_;
-  rm2027_interfaces::msg::RfidStatus rfid_;
-  rm2027_interfaces::msg::SentryInfo sentry_info_;
+  GroundPosState ground_pos_;
+  AllowanceState allowance_;
+  RfidState rfid_;
+  SentryInfoState sentry_info_;
+  rm2027_interfaces::msg::RefereeSummary summary_;   // 最近一帧裁判总话题（权威入口）
+  bool have_summary_ = false;
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
   AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
   std::array<Observation::Enemy, 5> radar_enemies_{};

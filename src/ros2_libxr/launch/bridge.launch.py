@@ -13,8 +13,6 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('port', default_value='/dev/ttyACM0',
                               description='STM32 USB CDC 串口设备'),
-        DeclareLaunchArgument('own_team',
-                              description='开局人工指定己方 red 或 blue；不核对裁判 ID'),
         DeclareLaunchArgument('config', default_value=default_config),
         Node(
             package='ros2_libxr',
@@ -23,10 +21,7 @@ def generate_launch_description():
             output='screen',
             parameters=[
                 LaunchConfiguration('config'),
-                {
-                    'port': LaunchConfiguration('port'),
-                    'own_team': LaunchConfiguration('own_team'),
-                },
+                {'port': LaunchConfiguration('port')},
             ],
         ),
     ])
