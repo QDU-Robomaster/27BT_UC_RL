@@ -31,7 +31,7 @@
 - 本局开始累计值从0起；电控或上位机进程重启不能当作新局自行清零，累计值保持和恢复方式由电控实现。
 - uint16容量0..65535。上位机不截断目标，加法超出类型容量时请求失败，不发送回绕值。
 
-`current_state`回读基础姿态1进攻/2防御/3移动，`posture_strengthened`单独返回0/1；下发`sentry_state`为1进攻、2防御、3移动、4强化进攻、5强化防御、6强化移动。持续相同姿态目标按维持目标处理。复活由电控自动处理，上位机无复活指令。
+`current_state`回读基础姿态1进攻/2防御/3移动，电控保证其为1..3，开局默认3移动；0不是本接口的未知值或保持指令。`posture_strengthened`单独返回0/1；下发`sentry_state`为1进攻、2防御、3移动、4强化进攻、5强化防御、6强化移动。A按有效基础姿态加上强化偏移3编码；现有实现对回读0未另设处理，不能据人为输入0的测试认定正常电控会下发零姿态。持续相同姿态目标按维持目标处理。复活由电控自动处理，上位机无复活指令。
 
 ## `sentry_ref`完整载荷
 
@@ -230,6 +230,10 @@
 远程买弹和增益点买弹共用ammo槽，仍由`operation`区分；排到队首后分别修改`remote_buy_bullet_times`或`buy_bullet_num`。其他无活动请求的命令字段保持最新回读值。
 
 `RefereeResult`字段：`uint64 request_id`、`uint8 operation`、`uint8 status`、`uint16 target_value`、`uint16 observed_value`、`bool target_strengthened`、`bool observed_strengthened`。status只有1 SUCCEEDED、2 FAILED。两个强化字段仅姿态有效；target/observed按operation解释为非远程累计弹量、远程累计次数或基础姿态。FAILED不能证明窗口外不会再兑换成功，SUCCEEDED不能证明购买由本请求独立造成。
+
+FAILED的目标字段按失败阶段解释：参数非法或累计目标不可表达、尚未生成有效目标时，`target_value=0`是结果默认值，不表示向电控发送零目标；已生成并发送目标后超时，则保留原固定目标值。当前结果没有单独的失败原因或目标有效标志，接收方不能仅凭target_value判断拒绝原因。uint16容量极值测试用于检查类型溢出，不代表比赛实际会购买到该次数，不作为实战购买次数限制。
+
+超时后A停止维持该请求的固定目标；没有后继请求时命令字段恢复最新回读，有后继时按最新回读生成并发送后继目标。例：已买血5次，请求6次，超时且无后继后发送值恢复为5。这不确认电控已取消旧请求，迟到兑换仍可能发生；A保留原FAILED结果，不以迟到回读改成成功，也不自动重试。
 
 桥收到`SentryCommand`后，将`uint16 buy_bullet_num`、`uint16 remote_buy_bullet_times`、`uint16 remote_buy_hp_times`、`uint8 state`分别转发成上表四个LibXR话题；不额外组装裁判帧、不计算费用、不增加购买次数、不重建累计数，也不把串口写成功当作兑换成功。
 
