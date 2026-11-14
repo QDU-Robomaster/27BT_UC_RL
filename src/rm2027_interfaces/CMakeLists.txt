@@ -10,6 +10,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DecisionInput.msg"
   "msg/RefereeSummary.msg"
   "msg/SentryCommand.msg"
+  "msg/RefereeIntent.msg"
+  "msg/RefereeState.msg"
+  "msg/RefereeResult.msg"
   DEPENDENCIES std_msgs geometry_msgs
 )
 

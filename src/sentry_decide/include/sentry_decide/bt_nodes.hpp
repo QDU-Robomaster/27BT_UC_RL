@@ -29,6 +29,13 @@ struct Context
   Config cfg;                    // 配置：点表 / 隧道 / 阈值 / 运行模式，由 ROS 参数加载后填入
   std::shared_ptr<Ports> ports;  // 端口集合（ROS 适配层）：裁判 / 位姿 / 自瞄 / 导航的读写入口
 
+  // 采购节拍属于长期决策记忆，不随节点销毁归零。
+  double last_ammo_request_s = -1e9;
+  double last_hp_request_s = -1e9;
+  std::function<BT::NodeStatus()> tick_decision;
+  std::function<void()> halt_decision;
+  uint32_t rl_min_seq = 0;  // 重建前生成的推理结果不可进入新树
+
   PlanState plan;  // 保底与过洞流程的状态 / 锁存（如 tunnel_lock_id），跨 tick 保留
   bool match_seen = false;
   bool waiting_for_match = false;
@@ -61,7 +68,7 @@ struct Context
 };
 
 // 创建根黑板，初始化规则事实、RL旁路和决策槽位，待机日志也可安全读取。
-BT::Blackboard::Ptr create_blackboard();
+BT::Blackboard::Ptr create_blackboard(BT::Blackboard::Ptr parent = {});
 
 // 注册全部节点
 // 做什么：把决策层用到的所有 BT 节点注册进工厂；节点通过端口读写每帧数据，通过 ctx 共享长期状态。

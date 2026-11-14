@@ -14,6 +14,7 @@ from rclpy.parameter_client import AsyncParameterClient
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String, UInt8
+from std_srvs.srv import Trigger
 from rm2027_interfaces.msg import RefereeSummary, DecisionInput
 
 rclpy.init();node=rclpy.create_node('decision_node_test')
@@ -71,6 +72,16 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
                 assert all(abs(g.pose.position.x-home[0])<1e-6 and
                            abs(g.pose.position.y-home[1])<1e-6 for g in goals), (team,goals)
             check_side()  # Works before any referee id has arrived.
+            reload_client=node.create_client(Trigger,'/sentry/reload_decision_tree')
+            assert reload_client.wait_for_service(timeout_sec=2.)
+            previous_sequence=inputs[-1].sequence
+            reload_future=reload_client.call_async(Trigger.Request())
+            pump(.4)
+            assert reload_future.done() and reload_future.result().success
+            assert 'decision_epoch=1' in reload_future.result().message
+            assert inputs[-1].sequence>previous_sequence,'rebuild must retain application sequence'
+            check_side()
+            node.destroy_client(reload_client)
             for referee_id in (opposite_id,0):
                 ref.robot_id=referee_id
                 old_seq=inputs[-1].sequence;pump(.4)

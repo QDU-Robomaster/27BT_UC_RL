@@ -1,43 +1,7 @@
-// ROS 适配层：把抽象 Ports 接到具体话题。
-//
-// 雷达唯一来源是裁判总话题 /referee/summary 内嵌的 0x0301 快照（rm2026 视觉雷达接口已删除）。
-// 真实接口确认后，只改本文件与 RosPortsConfig，不动行为树/决策逻辑。
-// 每个 TODO(接口组) 标出了需要替换成何种真实消息。
-//
-// 临时契约（都由本文件定义，接口组可整体替换）：
-//   /nav_status        Int32          0 idle / 1 running / 2 success / 3 failure
-//   /nav_cancel        Empty
-//   /current_region    Int32          0 own_low / 1 own_high / 2 mid / 3 enemy_low / 4 enemy_high / -1 未知
-//   /gimbal_fold_cmd   UInt8          0 保持 / 1 折叠 / 2 展开
-//   /gimbal_fold_state Int32          0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开
-//   /target_euler      Float32MultiArray(9)  rol,pit,yaw,drol,dpit,dyaw,ddrol,ddpit,ddyaw
-//   /referee/summary   Float64MultiArray(10 或 12)
-//                      [game_progress, hp, hp_max, shots, coins,
-//                       own_outpost_hp, outpost_state, outpost_state_valid,
-//                       stage_remain_s, source_stamp_ms,
-//                       own_base_hp, own_control_deg]   ← 后两个可选，缺省 = 未知
-//   /sentry/attack_cmd Int32MultiArray(4)  [target_type, target_id, fire, free_fire]
-//   /sentry/aim_view   Int32MultiArray(4)  [visible, known, type, id]
-//   /sentry/aim_targets Float64MultiArray  [count, 然后 5 组
-//                       (id, tracking, distance_m, bearing_body_rad, stamp_us)]
-//   /sentry/buy_ammo   Int32          买弹意图，单位「发」
-//   /sentry/buy_hp     Int32          买血意图，单位「点」
-//   /sentry/iface_status String(JSON) 1 Hz 接口数据流统计（每条接口的帧数/频率/年龄）
-//
-// 两条贯穿全文件的约定（对应 docs/interface_requirements.md 的 GEN-03 / GEN-05）：
-//   1) 所有输入都从话题进来，本类是**唯一入口**；节点里不再有进程内注水的旁路。
-//      仿真输入也必须由工作区外的 arena_ros_bridge.py 通过这些正式话题进入。
-//   2) 未知就是未知：没收到过的量返回 -1 / valid=false，绝不用 0 顶替。
-//
-// 缩写先说明一次，后面不再展开：
-//   ROS — Robot Operating System（机器人操作系统），本文件就是它与决策层之间的桥；
-//   Ports — 决策层定义的抽象端口接口（见 ports.hpp），BT — BehaviorTree（行为树）只依赖它，
-//           所以行为树对话题名一无所知，换接口只动本文件；
-//   RL — Reinforcement Learning（强化学习），输出 13 个整数的高层决策，由本层翻译成底盘/云台动作，
-//           本文件不做任何决策，只做「抽象动作 → 话题消息」的搬运；
-//   msg — ROS 2 消息命名空间里的段（如 std_msgs::msg::Int32 = 标准消息包中的 Int32）。
-//   守望/折叠这类流程本身（五段流程：入口对正 → 折叠 → 出口对正 → 展开 → 交回常规导航）
-//   在行为树侧，本文件只提供 fold_set / fold_state 两个原语。
+// ROS适配层：业务状态从A的/referee/state读取，采购排入长期RefereeClient。
+// 不直接发布/ref_tx或旧/sentry/buy_*；A是四字段裁判命令的唯一发布者。
+// B/C迁移前仍保留导航/过洞/自瞄适配，以及从桥summary读取操作手导航点。
+// 所有外部输入经ROS话题进入；未知、数据权限及既有决策Guard保持现有语义。
 #pragma once
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -53,7 +17,7 @@
 #include <std_msgs/msg/u_int8.hpp>
 
 #include <rm2027_interfaces/msg/referee_summary.hpp>
-#include <rm2027_interfaces/msg/sentry_command.hpp>
+#include "sentry_decide/referee_client.hpp"
 
 #include <cstdint>
 #include <array>
@@ -70,7 +34,7 @@ namespace sentry_decide
 
 // ROS 适配层的可配置项：话题名 + 两个需要标定的数值。
 // 全部是值类型，构造 RosPorts 时值拷贝一份，运行期改外面的对象不再影响已建好的适配层。
-// 这张表就是 docs/sentry_bt_design_v1.md 附录 A 里「抽象 Port → 具体话题」的落点：
+// 当前抽象Port与ROS话题的映射；执行器边界见根目录README.md。
 // 换话题名只改这里，行为树与决策逻辑一行都不用动。
 struct RosPortsConfig
 {
@@ -89,12 +53,11 @@ struct RosPortsConfig
   std::string gimbal_target_topic = "/target_euler";    // 云台欧拉目标：Float32MultiArray(9)，本层只建发布器不发
   std::string fold_cmd_topic = "/fold_cmd";             // 折叠指令：UInt8，0 保持/1 折叠/2 展开（桥转串口 fold_cmd）
   std::string fold_state_topic = "/fold_state";         // 折叠状态：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
-  std::string referee_topic = "/referee/summary";       // 裁判总话题：rm2027_interfaces/RefereeSummary，桥自串口 sentry_ref 纯搬运
+  std::string referee_topic = "/referee/summary";       // B迁移前仅取操作手导航点
+  std::string referee_state_topic = "/referee/state";  // A的业务观测出口
   std::string aim_cmd_topic = "/sentry/attack_cmd";     // 自瞄指令：Int32MultiArray(4)，[type, id, fire, free_fire]
   std::string aim_view_topic = "/sentry/aim_view";      // 自瞄视图（当前实现未订阅，视图来自 aim_targets_topic）
   std::string aim_targets_topic = "/sentry/aim_targets"; // 自瞄跟踪列表：Float64MultiArray，变长，最多 5 组
-  std::string buy_ammo_topic = "/sentry/buy_ammo";      // 买弹意图：Int32，单位「发」
-  std::string buy_hp_topic = "/sentry/buy_hp";          // 买血意图：Int32，单位「点」
   std::string radar_topic = "/sentry/radar_snapshot";    // 同帧目标与健康数据
   std::string radar_frame_id = "referee_field";            // 拒收其他坐标系
   // 数据源声明：String，"sim" / "real"（或空/未知）。
@@ -115,7 +78,7 @@ struct RosPortsConfig
 
 // ---------------------------------------------------------------------------
 // 裁判数据的本地镜像结构：字段名沿用旧 typed 消息（下游读取零改动），
-// 唯一入口是 /referee/summary（RefereeSummary），由适配层回调填充。
+// 业务观测入口是A的 /referee/state，由适配层回调填充。
 // 结构属于适配层私有的过渡形态；决策逻辑只经 Ports 抽象读。
 struct RobotHpState
 {
@@ -160,8 +123,8 @@ struct AllowanceState
 struct SentryInfoState
 {
   uint16_t exchanged_projectile_allowance = 0;
-  uint8_t remote_allowance_exchange_times = 0;
-  uint8_t remote_hp_exchange_times = 0;
+  uint16_t remote_allowance_exchange_times = 0;
+  uint16_t remote_hp_exchange_times = 0;
   bool can_free_respawn = false, can_buy_respawn = false;
   uint16_t respawn_cost_coin = 0;
   bool out_of_combat = false;
@@ -278,19 +241,13 @@ public:
   // 折叠
   // 说明：下面两个买弹接口夹在「折叠」段标记和折叠接口之间，是文件原有的排列，这里未作调整。
 
-  // 请求买弹（占位实现：只发意图，不处理结果）。
-  // 参数：rounds — 本次想兑换的弹量，单位发，应 > 0（不做校验，<=0 也会原样发出）。
-  // 返回：恒 true，只表示消息已发出，不代表兑换成功。
-  // 副作用：publish /sentry/buy_ammo（Int32）。注意话题名在实现里写死，不在 RosPortsConfig 中；
-  //         远程兑换有约 6 s 延迟，别在同一 tick 里反复买。
-  bool buy_ammo(int rounds) override;  // rounds — 兑换发数
-
-  // 请求买血（占位实现：只发意图，等待裁判计数回执）。
-  // 参数：hp — 本次想兑换的血量值，不做校验；实际单价/上限由裁判侧规则决定。
-  // 返回：已提交返回true；前次未确认、时效/规则门控未通过返回false。
-  // 副作用：publish /sentry/buy_hp（Int32），话题名同样写死在实现里，不在配置中；
-  //         与买弹一样有远程兑换延迟。
-  bool buy_hp(int hp) override;  // hp — 兑换血量
+  // 应用长期持有的A话题客户端。
+  std::shared_ptr<RefereeClient> referee_client() const { return referee_client_; }
+  // 远程买弹一次（rounds须为100）；返回true仅表示新意图已入队。
+  // 同槽未完成时返回false；兑换终态由/referee/result确认。
+  bool buy_ammo(int rounds) override;
+  // 远程买血一次（hp须为1）；不等待约6秒后的实际回血。
+  bool buy_hp(int hp) override;
 
   // 下发折叠/展开指令。过洞流程里由行为树在某一步调用，本层不管流程，只管发一条指令。
   // 参数：fold — true 折叠（发 1）；false 展开（发 2）；0 表示「保持」，本接口不会发。
@@ -311,7 +268,7 @@ public:
   // 返回：RefereeSnapshot 值拷贝，字段含义见 ports.hpp（game_progress、hp、hp_max、shots、coins、
   //       own_outpost_hp、outpost_state、outpost_state_valid、stage_remain_s、stamp_ms、valid）。
   // 副作用：仅加锁读 ref_。注意适配层没填 battery_ratio 与 power_limit_w，这两个字段一直是 -1（未知）；
-  //         没收到过 /referee/summary 时 valid 为 false。
+  //         没收到过 /referee/state 时 valid 为 false。
   RefereeSnapshot referee() override;
   // 读操作手小地图指令（来自 /referee/summary 的 map_target_x/y；值变化才算新指令）。
   // 参数：无。返回值：OperatorCommand 值拷贝（含变化时刻 since_s）。
@@ -448,8 +405,6 @@ private:
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr spin_pub_;               // /cmd_spin
   rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr gimbal_pub_;   // /target_euler
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr fold_pub_;                 // /gimbal_fold_cmd
-  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr buy_ammo_pub_;             // /sentry/buy_ammo（写死）
-  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr buy_hp_pub_;               // /sentry/buy_hp（写死）
   rclcpp::Publisher<std_msgs::msg::Int32MultiArray>::SharedPtr aim_pub_;        // /sentry/attack_cmd
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
 
@@ -470,8 +425,6 @@ private:
   AllowanceState allowance_;
   RfidState rfid_;
   SentryInfoState sentry_info_;
-  rm2027_interfaces::msg::RefereeSummary summary_;   // 最近一帧裁判总话题（权威入口）
-  bool have_summary_ = false;
   OperatorCommand op_cmd_;  // 操作手指点缓存（0x0303 常驻，值变化时更新 since_s）
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
   AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
@@ -490,14 +443,7 @@ private:
   double radar_age_locked() const;
   double input_age_locked(const char* name) const;
   bool request_purchase(bool ammo, int amount);
-  void service_purchase();
-  rm2027_interfaces::msg::SentryCommand purchase_command_;
-  bool purchase_pending_ = false;
-  bool purchase_ammo_ = false;
-  double purchase_started_s_ = 0.0;
-  double purchase_ready_s_ = 0.0;
-  rclcpp::Publisher<rm2027_interfaces::msg::SentryCommand>::SharedPtr purchase_pub_;
-  rclcpp::TimerBase::SharedPtr purchase_timer_;
+  std::shared_ptr<RefereeClient> referee_client_;
 
   // 当前区域：-1 = 定位侧没给（未知），不要当成 own_low 用。
   int region_ = -1;

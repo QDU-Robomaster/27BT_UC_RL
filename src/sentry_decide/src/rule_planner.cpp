@@ -163,15 +163,14 @@ Decision select_rule_task(const RuleSense& s, const Config& c, PlanState& plan, 
   else
     d.target_point = patrol(s, c, plan, now);
   assign_rule_tunnel(d, s, c, plan);
-  // 自动购买只用裁判字段，执行器继续校验余额、次数、脱战和6秒到账窗口。
+  // 购买资格由决策判断；A只接收意图并按兑换成功回读判定结果。
   const auto& t = s.tactical;
   const bool can_buy = referee_fresh(s, c, now) && !t.purchase_busy && s.referee.hp > 0;
   d.buy_ammo = can_buy && s.referee.shots >= 0 && s.referee.shots < 30 && s.referee.coins >= 200 &&
-               t.out_of_combat == 1 && t.exchangeable >= 100 && t.remote_ammo_times >= 0 &&
-               t.remote_ammo_times < 15;
+               t.out_of_combat == 1 && t.exchangeable >= 100 && t.remote_ammo_times >= 0;
   const double hp = s.referee.hp / double(std::max(1, s.referee.hp_max));
   d.buy_hp = can_buy && hp < 0.4 && s.referee.coins >= 300 && t.out_of_combat == 1 &&
-             t.remote_hp_times >= 0 && t.remote_hp_times < 15;
+             t.remote_hp_times >= 0;
   d.fire_allowed = s.referee.hp > 0 && s.referee.shots > 0 && s.fold_ready && d.target_point >= 0;
   d.free_fire = d.fire_allowed;  // 两处前哨颜色及机器人目标识别全部由自瞄负责。
   return d;

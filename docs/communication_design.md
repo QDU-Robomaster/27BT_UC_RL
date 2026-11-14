@@ -1,255 +1,450 @@
-# ros2_libxr 通信桥接口方案（唯一通信文档）
+# 01 通信约定
 
-**版本：** v3.1（2026-11-13 定稿）
-**代码基线：** 下位机 new_daohangxiaoche（QDU-Robomaster + LibXR）／上位机 27BT-UC
-**本文档是通信接口的唯一事实源：** 电控要给的串口话题、桥与上位机的 ROS2 话题、里面所有数据和类型，全在这份里。
+更新日期：2026-11-14。本文是当前通信的唯一说明，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)。
 
-**范围（显式记录）：** 本文档只覆盖「电控（下位机）↔ 转接桥 ↔ 决策（上位机）」这一条链路。**与导航的通信、与自瞄的通信均未设计**——现状是决策在 ROS 内与导航/自瞄直连（话题见 sentry_decide 配置），不经桥、无正式契约，待后续另行立项定义，不在本文范围内。
+电控提供已解析的具名业务数值；桥只做LibXR与ROS 2格式转换。上位机不接收、不解析裁判系统原始帧，不从裁判帧位宽推导购买限制。LibXR自己的封包、校验和串口传输属于桥的传输职责。电控与裁判系统之间如何解析、发送，由电控实现。
 
----
+本文的字段、大小及偏移是本项目LibXR业务载荷约定。实车电控是否已按本版发送、实际扣费和机构反馈是否正确，仍需联合验收。修改桥或线接口前须先给用户看具体改法并确认。
 
-## 1. 职责划分
+## 话题名与方向
 
-| 角色 | 职责 |
-|---|---|
-| **电控（下位机）** | 解析裁判协议，聚合进 `RobotGameRefereePack` 经 `sentry_ref` 发上来；收到上行哨兵指令话题后编码 0x0120、组帧发裁判系统；折叠机构状态/命令 |
-| **ros2_libxr 桥** | libxr 串口话题 ↔ ROS2 话题的纯字段搬运。不解析裁判协议、不编码裁判帧、无策略、不管时间 |
-| **决策（上位机）** | 只面对 ROS2 话题。所有策略（何时发、发什么值、重发确认）归决策 |
+下列是 **LibXR话题名**，名称区分大小写，前面不带`/`。使用当前`libxr_def_domain`域、USB CDC串口；上位机默认`/dev/ttyACM0`，波特率参数115200。电控发送侧使用SharedTopicClient，接收侧使用SharedTopic，按自身模块实例化方式接入。
 
-**命名权：** 话题名由上位机定；数据的字段名和类型以 libxr / 固件现有定义为准，新增字段沿用固件 snake_case 风格。
+| LibXR话题名 | 方向 | 载荷类型 | payload字节数 | ROS2接口及含义 |
+|---|---|---|---:|---|
+| `sentry_ref` | 电控→上位机 | `RefereePackWire` | 335 | `/referee/summary`，完整业务状态快照 |
+| `fold_state` | 电控→上位机 | `uint8_t` | 1 | `/fold_state`，0未知/1折叠中/2已折叠/3展开中/4已展开 |
+| `sentry_buy_bullet_num` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.buy_bullet_num`，非远程累计兑换弹量目标 |
+| `sentry_remote_buy_bullet_times` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.remote_buy_bullet_times`，远程买弹累计次数目标 |
+| `sentry_remote_buy_hp_times` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.remote_buy_hp_times`，远程买血累计次数目标 |
+| `sentry_state` | 上位机→电控 | `uint8_t` | 1 | `/ref_tx.state`，目标姿态1..6 |
+| `fold_cmd` | 上位机→电控 | `uint8_t` | 1 | `/fold_cmd`，0保持/1折叠/2展开 |
 
-## 2. 数据流
+## 购买和成功反馈
 
-```
-下行：裁判服务器 → 下位机解析 → 「sentry_ref」→ USB CDC → 桥 → ROS2「/referee/summary」→ 决策
-      下位机折叠机构 → 「fold_state」→ USB CDC → 桥 → ROS2「/fold_state」→ 决策
+- 三项购买目标都是本局累计绝对值；相同目标会持续重复发送，相同目标不得再次兑换扣费，不能按收件条数购买。
+- `exchanged_bullet_num`只计非远程成功兑换弹量；两项远程成功次数分别由`exchanged_bullet_times`、`exchanged_blood_times`返回，全部包括操作手直接购买。
+- 成功反馈表示确认兑换成功、扣费完成；请求已收到或已转发均不算成功。约6秒后实际血量或可用弹量到账是另一个事件，不等待实际到账才推进次数。
+- 上位机目标：远程买弹=`exchanged_bullet_times+1`；远程买血=`exchanged_blood_times+1`；增益点买N发=`exchanged_bullet_num+N`。远程次数是uint16累计值，不按15次回绕。
+- 确认兑换成功后及时通过`sentry_ref`上报。A从首次ROS发布命令起使用1.1秒结果窗口；这不规定电控与裁判系统之间的发包节奏，也不要求提前宣告成功。
+- 例：买弹成功次数300、买血成功次数513，下一次目标分别为301、514。购买字段与姿态不能互相覆盖。
+- 本局开始累计值从0起；电控或上位机进程重启不能当作新局自行清零，累计值保持和恢复方式由电控实现。
+- uint16容量0..65535。上位机不截断目标，加法超出类型容量时请求失败，不发送回绕值。
 
-上行：决策 → ROS2「/ref_tx」(4 字段) → 桥拆字段 → 「sentry_buy_bullet_num」
-      「sentry_remote_buy_bullet_times」「sentry_remote_buy_hp_times」「sentry_state」
-      → 下位机 SentryProtocol → 0x0120 组帧 → 裁判服务器
-      （服务器 0x020D 回读从 sentry_ref.sentry_info 回来，决策据此确认）
-      决策 → ROS2「/fold_cmd」→ 桥 → 「fold_cmd」→ 下位机折叠机构
-```
+`current_state`回读基础姿态1进攻/2防御/3移动，`posture_strengthened`单独返回0/1；下发`sentry_state`为1进攻、2防御、3移动、4强化进攻、5强化防御、6强化移动。持续相同姿态目标按维持目标处理。复活由电控自动处理，上位机无复活指令。
 
-下位机自动行为（不经接口）：阵亡（max_hp≠0 且 remain_hp==0）自动确认复活。
+## `sentry_ref`完整载荷
 
-## 3. 传输与组帧
+多字节整数小端，float为4字节IEEE754，紧凑排列无填充，布尔标志用1字节uint8的0/1。下表偏移从 **LibXR payload起点** 计，与裁判协议无关。全部字段保留现有业务含义，不按本次去掉组合字而新增策略。
 
-- 物理：USB CDC
-- 帧 = LibXR `Topic::PackRaw()` 原生格式（`packet.hpp`），桥已按同格式实现：
-  `prefix(1B 0x5A) + data_len(3B) + topic_name_crc32(4B) + timestamp_us(6B) + version(1B) + 头CRC8 + 载荷 + 尾CRC8`
-- 话题寻址用**话题名的 CRC32**；时间戳随帧透传；坏帧自动重同步丢弃
-- 电控用法即现有模块：发送 `SharedTopicClient`，接收 `SharedTopic`
-- ⚠️ sentry_ref 扩展后约 290B，电控需确认 UART write port 容量足够
+完整可复制C结构体见本文末尾，与桥的[referee_pack.hpp](../src/ros2_libxr/include/ros2_libxr/referee_pack.hpp)字段顺序和类型一致，没有ROS依赖。ROS header由桥接收时生成，不在335字节payload内。
 
----
+| payload偏移 | 字段 | C类型 | 字节数 | 含义 |
+|---:|---|---|---:|---|
+| 0 | `robot_id` | `uint8_t` | 1 | 本机器人 ID（7=红方哨兵，107=蓝方哨兵） |
+| 1 | `robot_level` | `uint8_t` | 1 | 机器人等级 |
+| 2 | `remain_hp` | `uint16_t` | 2 | 当前血量 |
+| 4 | `max_hp` | `uint16_t` | 2 | 血量上限 |
+| 6 | `shooter_cooling_value` | `uint16_t` | 2 | 射击热量每秒冷却值（决策暂不使用） |
+| 8 | `shooter_heat_limit` | `uint16_t` | 2 | 射击热量上限（决策暂不使用） |
+| 10 | `chassis_power_limit` | `uint16_t` | 2 | 底盘功率上限 W（决策暂不使用） |
+| 12 | `power_gimbal_output` | `uint8_t` | 1 | 云台输出使能（决策暂不使用）；0/1标志 |
+| 13 | `power_chassis_output` | `uint8_t` | 1 | 底盘输出使能（决策暂不使用）；0/1标志 |
+| 14 | `power_launcher_output` | `uint8_t` | 1 | 发射机构输出使能（决策暂不使用）；0/1标志 |
+| 15 | `game_type` | `uint8_t` | 1 | 比赛类型 |
+| 16 | `game_progress` | `uint8_t` | 1 | 比赛阶段，4=对局中 |
+| 17 | `stage_remain_time` | `uint16_t` | 2 | 当前阶段剩余时间 s |
+| 19 | `sync_time_stamp` | `uint64_t` | 8 | 服务器 UNIX 时间戳 us |
+| 27 | `exchanged_bullet_num` | `uint16_t` | 2 | 本局非远程累计成功兑换弹量，含操作手 |
+| 29 | `exchanged_bullet_times` | `uint16_t` | 2 | 本局累计远程买弹成功次数，含操作手，确认扣费后更新 |
+| 31 | `exchanged_blood_times` | `uint16_t` | 2 | 本局累计远程买血成功次数，含操作手，确认扣费后更新 |
+| 33 | `could_risen_free` | `uint8_t` | 1 | 当前可确认免费复活 （下位机自己判断死了然后直接发给裁判系统让哨兵复活，决策不用管）；0/1标志 |
+| 34 | `could_risen_exchanged` | `uint8_t` | 1 | 当前可兑换立即复活  （下位机自己判断死了然后直接发给裁判系统让哨兵复活，决策不用管）；0/1标志 |
+| 35 | `risen_cost` | `uint16_t` | 2 | 兑换立即复活所需金币   （下位机自己判断死了然后直接发给裁判系统让哨兵复活，决策不用管） |
+| 37 | `current_state` | `uint8_t` | 1 | 当前姿态：1 进攻/2 防御/3 移动 |
+| 38 | `own_mech_state` | `uint8_t` | 1 | 己方能量机关可进入正在激活；0/1标志 |
+| 39 | `own_base` | `uint8_t` | 1 | 0/1标志 |
+| 40 | `own_highland_center` | `uint8_t` | 1 | 0/1标志 |
+| 41 | `enemy_highland_center` | `uint8_t` | 1 | 0/1标志 |
+| 42 | `own_trapezium` | `uint8_t` | 1 | 0/1标志 |
+| 43 | `enemy_trapezium` | `uint8_t` | 1 | 0/1标志 |
+| 44 | `own_slope_before_r1b1` | `uint8_t` | 1 | 0/1标志 |
+| 45 | `own_slope_after_r1b1` | `uint8_t` | 1 | 0/1标志 |
+| 46 | `enemy_slope_before_r4b4` | `uint8_t` | 1 | 0/1标志 |
+| 47 | `enemy_slope_after_r4b4` | `uint8_t` | 1 | 0/1标志 |
+| 48 | `own_terrain_crossing_up_r2b2` | `uint8_t` | 1 | 0/1标志 |
+| 49 | `own_terrain_crossing_down_r2b2` | `uint8_t` | 1 | 0/1标志 |
+| 50 | `enemy_terrain_corrssing_up_r2b2` | `uint8_t` | 1 | 0/1标志 |
+| 51 | `enemy_terrain_corrssing_down_r2b2` | `uint8_t` | 1 | 0/1标志 |
+| 52 | `own_terrain_crossing_up_r3b3` | `uint8_t` | 1 | 0/1标志 |
+| 53 | `own_terrain_crossing_down_r3b3` | `uint8_t` | 1 | 0/1标志 |
+| 54 | `enemy_terrain_corrssing_up_r3b5` | `uint8_t` | 1 | 0/1标志 |
+| 55 | `enemy_terrain_corrssing_down_r3b3` | `uint8_t` | 1 | 0/1标志 |
+| 56 | `own_fortress` | `uint8_t` | 1 | 0/1标志 |
+| 57 | `own_outpost` | `uint8_t` | 1 | 0/1标志 |
+| 58 | `own_blood_supply_unoverlapping` | `uint8_t` | 1 | 0/1标志 |
+| 59 | `own_blood_supply_overlapping` | `uint8_t` | 1 | 0/1标志 |
+| 60 | `own_assemble` | `uint8_t` | 1 | 0/1标志 |
+| 61 | `enemy_assemble` | `uint8_t` | 1 | 0/1标志 |
+| 62 | `center_resource_rmul` | `uint8_t` | 1 | 0/1标志 |
+| 63 | `enemy_fortress` | `uint8_t` | 1 | 0/1标志 |
+| 64 | `enemy_outpost` | `uint8_t` | 1 | 0/1标志 |
+| 65 | `own_tunnel_cross_down` | `uint8_t` | 1 | 0/1标志 |
+| 66 | `own_tunnel_cross_up` | `uint8_t` | 1 | 0/1标志 |
+| 67 | `own_tunnel_zrapezium_down` | `uint8_t` | 1 | 0/1标志 |
+| 68 | `own_tunnel_zrapezium_up` | `uint8_t` | 1 | 0/1标志 |
+| 69 | `enemy_tunnel_cross_down` | `uint8_t` | 1 | 0/1标志 |
+| 70 | `enemy_tunnel_cross_up` | `uint8_t` | 1 | 0/1标志 |
+| 71 | `enemy_tunnel_zrapezium_down` | `uint8_t` | 1 | 0/1标志 |
+| 72 | `enemy_tunnel_zrapezium_up` | `uint8_t` | 1 | 0/1标志 |
+| 73 | `bullet_17_remain` | `uint16_t` | 2 | 17mm 剩余允许发弹量 |
+| 75 | `our_outpose` | `uint16_t` | 2 | 固件基础段遗留，上位机以 outpost_r_hp/outpost_b_hp（红蓝）为准 |
+| 77 | `red_base` | `uint16_t` | 2 | 己方基地血量 |
+| 79 | `heavy_x` | `float` | 4 | 己方重装位置 |
+| 83 | `heavy_y` | `float` | 4 |  |
+| 87 | `standard_3_x` | `float` | 4 |  |
+| 91 | `standard_3_y` | `float` | 4 |  |
+| 95 | `standard_4_x` | `float` | 4 |  |
+| 99 | `standard_4_y` | `float` | 4 |  |
+| 103 | `sentry_pos_res_1` | `float` | 4 | 保留float，填0 |
+| 107 | `sentry_pos_res_2` | `float` | 4 | 保留float，填0 |
+| 111 | `sentry_pos_res_3` | `float` | 4 | 保留float，填0 |
+| 115 | `sentry_pos_res_4` | `float` | 4 | 保留float，填0 |
+| 119 | `x` | `float` | 4 | 本机器人位置 x，m |
+| 123 | `y` | `float` | 4 | 本机器人位置 y，m |
+| 127 | `angle` | `float` | 4 | 测速模块朝向，度，正北 0 |
+| 131 | `referee_alive` | `uint8_t` | 1 | 电控提供的裁判链路状态，0/1，桥不重新推断；0/1标志 |
+| 132 | `ally_1_hp` | `uint16_t` | 2 | 己方 1 号重装 |
+| 134 | `ally_3_hp` | `uint16_t` | 2 | 己方 3 号步兵 |
+| 136 | `ally_4_hp` | `uint16_t` | 2 | 己方 4 号步兵 |
+| 138 | `enemy_base` | `uint16_t` | 2 | 对方基地 |
+| 140 | `outpost_r_hp` | `uint16_t` | 2 | R 前哨血量（R/B 视角） |
+| 142 | `outpost_b_hp` | `uint16_t` | 2 | B 前哨血量 |
+| 144 | `damage_difference` | `int16_t` | 2 | 己方总伤害 − 对方总伤害 |
+| 146 | `ally_control_degree` | `uint16_t` | 2 | 己方累计控制度 |
+| 148 | `enemy_control_degree` | `uint16_t` | 2 | 对方累计控制度 |
+| 150 | `remaining_gold_coin` | `uint16_t` | 2 | 剩余金币 |
+| 152 | `supply_zone_active` | `uint8_t` | 1 | 补给区激活 |
+| 153 | `small_energy_state` | `uint8_t` | 1 | 小能量机关 0 未激活/1 已激活/2 正在激活 |
+| 154 | `big_energy_state` | `uint8_t` | 1 | 大能量机关 |
+| 155 | `fortress_r_state` | `uint8_t` | 1 | 0 未激活/1 己方/2 对方/3 双方/4 己方未控制 |
+| 156 | `fortress_b_state` | `uint8_t` | 1 |  |
+| 157 | `base_gain_r_state` | `uint8_t` | 1 |  |
+| 158 | `base_gain_b_state` | `uint8_t` | 1 |  |
+| 159 | `own_highland_gain` | `uint8_t` | 1 | 己方制高点；0/1标志 |
+| 160 | `central_highland_r_state` | `uint8_t` | 1 | 0 未激活/1 己方/2 对方/3 未控制 |
+| 161 | `central_highland_b_state` | `uint8_t` | 1 |  |
+| 162 | `outpost_gain_r_state` | `uint8_t` | 1 |  |
+| 163 | `outpost_gain_b_state` | `uint8_t` | 1 |  |
+| 164 | `outpost_r_control` | `uint8_t` | 1 | 前哨阵地控制 0 己方完全/1 己方临时/2 未控制 |
+| 165 | `outpost_b_control` | `uint8_t` | 1 |  |
+| 166 | `base_r_control` | `uint8_t` | 1 | 基地阵地控制三档 |
+| 167 | `base_b_control` | `uint8_t` | 1 |  |
+| 168 | `enemy_dart_hit_time_s` | `uint16_t` | 2 | 敌飞镖最后击中时间 s |
+| 170 | `enemy_dart_hit_target` | `uint8_t` | 1 | 敌飞镖最后击中目标 |
+| 171 | `rmul_r_highland_activate` | `uint8_t` | 1 | RMUL 高地/中央控制区 |
+| 172 | `rmul_r_highland_control` | `uint8_t` | 1 |  |
+| 173 | `rmul_b_highland_activate` | `uint8_t` | 1 |  |
+| 174 | `rmul_b_highland_control` | `uint8_t` | 1 |  |
+| 175 | `rmul_center_activate` | `uint8_t` | 1 |  |
+| 176 | `rmul_center_control` | `uint8_t` | 1 |  |
+| 177 | `out_of_combat` | `uint8_t` | 1 | 脱战（唯一权威）；0/1标志 |
+| 178 | `team_allowance_left` | `uint16_t` | 2 | 队伍 17mm 可兑换数 |
+| 180 | `posture_strengthened` | `uint8_t` | 1 | 当前是否强化姿态；0/1标志 |
+| 181 | `attack_pose_remain_s` | `uint8_t` | 1 | 进攻姿态弱化前剩余 s |
+| 182 | `defence_pose_remain_s` | `uint8_t` | 1 | 防御姿态弱化前剩余 s |
+| 183 | `move_pose_remain_s` | `uint8_t` | 1 | 移动姿态弱化前剩余 s |
+| 184 | `strengthened_attack_remain_s` | `uint8_t` | 1 | 强化进攻剩余 s |
+| 185 | `strengthened_defence_remain_s` | `uint8_t` | 1 | 强化防御剩余 s |
+| 186 | `strengthened_move_remain_s` | `uint8_t` | 1 | 强化移动剩余 s |
+| 187 | `radar_sequence` | `uint32_t` | 4 | 快照序号 |
+| 191 | `radar` | `RadarRobotWire[4]` | 100 | 四台敌车：重装、3号步兵、4号步兵、哨兵；每项布局见下表 |
+| 291 | `enemy_coins_remaining` | `uint16_t` | 2 | 敌方剩余金币 |
+| 293 | `enemy_coins_cumulative` | `uint16_t` | 2 | 敌方累计金币 |
+| 295 | `enemy_sentry_posture_known` | `uint8_t` | 1 | 0/1标志 |
+| 296 | `enemy_sentry_posture` | `uint8_t` | 1 | 敌哨兵姿态 1..6 |
+| 297 | `armor_known` | `uint8_t` | 1 | 0/1标志 |
+| 298 | `armor_x_mm` | `uint16_t` | 2 | 装甲模块局部坐标 mm |
+| 300 | `armor_y_mm` | `uint16_t` | 2 |  |
+| 302 | `armor_radius_mm` | `uint16_t` | 2 | 0=无强化信息 |
+| 304 | `map_target_x` | `float` | 4 | 操作手指点坐标 m（发点）；0 = 无指令 |
+| 308 | `map_target_y` | `float` | 4 |  |
+| 312 | `cc_version` | `uint8_t` | 1 | 应为 1 |
+| 313 | `cc_message_type` | `uint8_t` | 1 |  |
+| 314 | `cc_sequence` | `uint16_t` | 2 | 去重序号 |
+| 316 | `r_outpost_status` | `uint8_t` | 1 | R 前哨四态，官方 1..4 |
+| 317 | `b_outpost_status` | `uint8_t` | 1 | B 前哨四态 |
+| 318 | `r_mechanism_time` | `int32_t` | 4 | R基地激活计时，秒；本次保留当前字段语义 |
+| 322 | `b_mechanism_time` | `int32_t` | 4 | B基地激活计时，秒；本次保留当前字段语义 |
+| 326 | `cc_valid_mask` | `uint8_t` | 1 | 字段有效位 |
+| 327 | `cc_age_ms` | `uint16_t` | 2 | 自定义终端数据年龄，毫秒 |
+| 329 | `cc_event_id` | `int16_t` | 2 | 自定义终端事件ID，0表示无事件 |
+| 331 | `cc_event_param` | `int32_t` | 4 | 对应事件参数 |
 
-# 一、串口话题（电控 ↔ 桥，共 7 条）
+### `RadarRobotWire`（每台25字节，共4台）
 
-## 话题总表
+顺序为敌重装、敌3步兵、敌4步兵、敌哨兵。桥把结构体数组转为ROS各字段数组，未知值和known标志原样保留。
 
-| # | 话题名 | 方向 | 载荷 | 电控动作 |
-|---|---|---|---|---|
-| 1 | `sentry_ref` | 电控→桥 | RobotGameRefereePack 扩展版（§4） | 已有模块；进发送清单 + 扩展 pack |
-| 2 | `fold_state` | 电控→桥 | uint8（§5） | **新增** |
-| 3 | `sentry_buy_bullet_num` | 桥→电控 | uint16 | 已有（SentryProtocol）；实例化+进接收清单 |
-| 4 | `sentry_remote_buy_bullet_times` | 桥→电控 | uint8 | 同上 |
-| 5 | `sentry_remote_buy_hp_times` | 桥→电控 | uint8 | 同上 |
-| 6 | `sentry_state` | 桥→电控 | uint8 | 同上 |
-| 7 | `fold_cmd` | 桥→电控 | uint8（§7） | **新增** |
+| 项内偏移 | 字段 | C类型 | 字节数 | 含义 |
+|---:|---|---|---:|---|
+| 0 | `robot_id` | `uint16_t` | 2 | 机器人编号 |
+| 2 | `position_known` | `uint8_t` | 1 | 位置是否已知，0/1 |
+| 3 | `visible` | `uint8_t` | 1 | 是否可见，0/1 |
+| 4 | `x` | `float` | 4 | 场地坐标x，米 |
+| 8 | `y` | `float` | 4 | 场地坐标y，米 |
+| 12 | `hp_known` | `uint8_t` | 1 | 血量是否已知，0/1 |
+| 13 | `hp` | `uint16_t` | 2 | 血量，未知65535 |
+| 15 | `buff_known` | `uint8_t` | 1 | 增益是否已知，0/1 |
+| 16 | `healing_buff` | `uint8_t` | 1 | 每秒回血百分比 |
+| 17 | `cooling_buff` | `uint16_t` | 2 | 额外冷却值 |
+| 19 | `defence_buff` | `uint8_t` | 1 | 防御百分比 |
+| 20 | `neg_defence` | `uint8_t` | 1 | 负防御百分比 |
+| 21 | `attack_buff` | `uint16_t` | 2 | 攻击百分比 |
+| 23 | `major_known` | `uint8_t` | 1 | 主要状态是否已知，0/1 |
+| 24 | `major_status` | `uint8_t` | 1 | 0存活/1阵亡/2无敌/3无敌且弱化 |
 
-## 4. `sentry_ref`：RobotGameRefereePack 扩展版（全部数据与类型）
+## ROS 2与A的接口
 
-### 4.1 已有部分（libxr 原样，RefereeTypes.hpp，92B）
+以下消息均属于`rm2027_interfaces/msg`，折叠接口除外。A内部队列只通过话题接收请求，不与决策树共享内存请求表。
 
-```c
-RobotStatus robot_status;      /* robot_id u8, robot_level u8, remain_hp u16, max_hp u16,
-                                  shooter_cooling_value u16, shooter_heat_limit u16,
-                                  chassis_power_limit u16,
-                                  power_gimbal/chassis/launcher_output 各 1bit */
-GameStatus  game_status;       /* game_type:4 + game_progress:4（同一字节位段）,
-                                  stage_remain_time u16, sync_time_stamp u64 */
-SentryInfo  sentry_info;       /* 位段: exchanged_bullet_num:11, exchanged_bullet_times:4,
-                                  exchanged_blood_times:4, could_risen_free:1,
-                                  could_risen_exchanged:1, risen_cost:10, res1:1,
-                                  current_state:2, own_mech_state:1, res2:1
-                                  （2027 补齐字段见 4.2） */
-RFID        rfid;              /* 72 个位段，现名不动（own_base … enemy_tunnel_zrapezium_up） */
-uint16_t    bullet_17_remain;  /* 17mm 剩余发弹量 */
-uint16_t    our_outpose;       /* 固件基础段遗留；上位机以 outpost_r/b_hp（红蓝）为准 */
-uint16_t    red_base;          /* 己方基地血量 */
-float heavy_x, heavy_y;      /* 2027 阵容：己方重装（第 0 槽；2026 英雄/工程已不存在） */
-float standard_3_x/y, standard_4_x/y;
-float 保留位 ×4                /* 0x020B 共 10 个 float */
-RobotPOS    robot_pos;         /* x float, y float, angle float（度，正北 0） */
-```
-
-### 4.2 新增部分（电控实现，命名沿用固件风格）
-
-> **线格式定稿说明（v3.2）：** 载荷全部为**整字段**（小端、紧凑、无对齐填充，不使用 C 位段），历史位段信息以"原始字 + 位移"表示（game_type_progress 1B、sentry_w1/w2 各 u32、rfid_bits 5B 连续 34 位、power_outputs 1B）。**权威机器可读布局 = `src/ros2_libxr/include/ros2_libxr/referee_pack.hpp`**，总长 **299 字节**；Python 侧等价格式见 `test/bridge_integration_test.py`。field_event 等新增段各占整字节（u8/u16），不做位压缩。
-
-```c
-/* 裁判死活 */
-bool referee_alive;            /* true=链路活/数据可信；判据电控自定；
-                                  false 时 pack 照发（字段保持最后值），决策自行降级 */
-
-/* 0x0003 全量血量补充 */
-uint16_t ally_1_hp;            /* 己方 1 号重装 */
-uint16_t ally_3_hp;            /* 己方 3 号步兵 */
-uint16_t ally_4_hp;            /* 己方 4 号步兵 */
-uint16_t enemy_base;           /* 对方基地 */
-uint16_t outpost_r_hp;         // R 前哨血量（红蓝定死，own/enemy 由上位机按阵营换算）
-uint16_t outpost_b_hp;         // B 前哨血量
-int16_t  damage_difference;    /* 己方总伤害 − 对方总伤害 */
-uint16_t ally_control_degree;  /* 己方累计控制度 */
-uint16_t enemy_control_degree; /* 对方累计控制度 */
-uint16_t remaining_gold_coin;  /* 0x0208 剩余金币（哨兵只用 17mm，无 42mm/堡垒弹量） */
-
-/* 0x0101 场地事件（位段风格同 RFID，字段序同 2027 协议表 1-12） */
-FieldEvent field_event;        /* supply_zone_active:1, small/big_energy_state:2+2,
-                                  fortress_r/b_state:3+3, base_gain_r/b_state:3+3,
-                                  own_highland_gain:1, central_highland_r/b_state:2+2,
-                                  outpost_gain_r/b_state:3+3, outpost_r/b_control:2+2,
-                                  base_r/b_control:2+2, enemy_dart_hit_time_s:9,
-                                  enemy_dart_hit_target:3,
-                                  rmul_r/b_highland_activate:2+2,
-                                  rmul_r/b_highland_control:2+2,
-                                  rmul_center_activate:2, rmul_center_control:2 */
-
-/* 0x020D 补齐（并入 sentry_info 位段或并列，电控定结构） */
-bool     out_of_combat;             /* 脱战（唯一权威） */
-uint16_t team_allowance_left;       /* 队伍 17mm 可兑换数 */
-bool     posture_strengthened;      /* 是否强化姿态 */
-uint8_t  attack_pose_remain_s;      /* 姿态弱化前剩余秒 ×3 */
-uint8_t  defence_pose_remain_s;
-uint8_t  move_pose_remain_s;
-uint8_t  strengthened_attack_remain_s;   /* 强化姿态剩余秒 ×3 */
-uint8_t  strengthened_defence_remain_s;
-uint8_t  strengthened_move_remain_s;
-
-/* 0x0301 队内雷达快照（敌方四台，顺序：重装、3 步兵、4 步兵、敌哨兵） */
-uint32_t radar_sequence;
-struct { /* ×4 */
-  uint16_t robot_id;  bool position_known;  bool visible;
-  float x;  float y;                        /* 米，official 场地系 */
-  bool hp_known;      uint16_t hp;          /* 未知=65535，不是 0 */
-  bool buff_known;    uint8_t healing_buff; uint16_t cooling_buff;
-  uint8_t defence_buff;  uint8_t neg_defence;  uint16_t attack_buff;
-  bool major_known;   uint8_t major_status; /* 0 存活/1 阵亡/2 无敌/3 无敌且弱化 */
-} radar[4];
-uint16_t enemy_coins_remaining;
-uint16_t enemy_coins_cumulative;
-bool     enemy_sentry_posture_known;  uint8_t enemy_sentry_posture;
-bool     armor_known;  uint16_t armor_x_mm;  uint16_t armor_y_mm;  uint16_t armor_radius_mm;
-
-/* 0x0303 操作手地图指令 */
-float    map_target_x;        /* 米；发 ID 时为 0 */
-float    map_target_y;
-uint8_t  map_target_robot_id; /* 点的敌方 ID；发坐标时为 0 */
-uint8_t  map_cmd_keyboard;
-uint16_t map_cmd_source;
-
-/* 0x0311 自定义终端数据（60B v1 原样解析） */
-uint8_t  cc_version;  uint8_t cc_message_type;  uint16_t cc_sequence;
-uint8_t  r_outpost_status;  uint8_t b_outpost_status;   /* 官方 1..4 */
-int32_t  r_mechanism_time;  int32_t b_mechanism_time;   /* 秒 */
-uint8_t  cc_valid_mask;  uint16_t cc_age_ms;
-int16_t  cc_event_id;   int32_t cc_event_param;
-```
-
-**扩展后合计约 290B。**
-
-## 5. `fold_state`（电控→桥，1B）
-
-```c
-uint8_t fold_state;   /* 0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开 */
-```
-
-## 6. 上行哨兵指令（SentryProtocol 现成，保留 4 条）
-
-| 话题 | 类型 | 固件行为 |
-|---|---|---|
-| `sentry_buy_bullet_num` | uint16 | SetNeedBullet → 0x0120 发弹量累计值 |
-| `sentry_remote_buy_bullet_times` | uint8 | SetBulletRemote → 远程兑换弹量次数 |
-| `sentry_remote_buy_hp_times` | uint8 | SetHPRemote（非 0 才发）→ 远程兑换血量次数 |
-| `sentry_state` | uint8 | SetSwitchMode：1 进攻(ATTACH)/2 防御(DEFEND)/3 移动(GUERRILLA) |
-
-每条到达即 `SendSentryPack()`。计数单调/+1 规则由裁判服务器校验，**取值合法性由决策层保证**。
-
-## 7. `fold_cmd`（桥→电控，1B）
-
-```c
-uint8_t fold_cmd;   /* 0 保持 / 1 折叠 / 2 展开 */
-```
-
----
-
-# 二、ROS2 话题（桥 ↔ 上位机，共 4 条）
-
-| 话题 | 消息类型 | 方向 | 内容 |
+| ROS话题 | 类型 | 发布方→订阅方 | 内容 |
 |---|---|---|---|
-| `/referee/summary` | `rm2027_interfaces/RefereeSummary`（待建） | 桥发布 | 字段名/类型与串口 sentry_ref 载荷**一一对应**（§4 全部字段原样照抄，固件拼写：remain_hp、bullet_17_remain、our_outpose 等；固件位段在 ROS 消息里展开为具名 bool/uint 字段） |
-| `/fold_state` | `std_msgs/UInt8` | 桥发布 | 折叠状态，值同 §5 |
-| `/ref_tx` | `rm2027_interfaces/SentryCommand`（缩为 4 字段） | 桥订阅 | 见下 |
-| `/fold_cmd` | `std_msgs/UInt8` | 桥订阅 | 0/1/2，原样下发 |
+| `/referee/summary` | `RefereeSummary` | 桥→A；B待迁移 | 完整业务状态，含操作手坐标 |
+| `/referee/state` | `RefereeState` | A→决策/客户端 | summary除去`map_target_x/y`的其余业务字段 |
+| `/referee/intent` | `RefereeIntent` | 应用客户端→A | 每条一个业务动作 |
+| `/referee/result` | `RefereeResult` | A→应用客户端 | 按request_id关联终态 |
+| `/ref_tx` | `SentryCommand` | A→桥 | 完整四字段累计目标及姿态 |
+| `/fold_cmd` | `std_msgs/UInt8` | 当前过洞动作；未来B→桥 | 0保持/1折叠/2展开 |
+| `/fold_state` | `std_msgs/UInt8` | 桥→当前过洞动作；未来B | 0未知/1折叠中/2已折叠/3展开中/4已展开 |
 
-**SentryCommand.msg（缩定后）：**
+`RefereeIntent`字段：
 
-```
-uint16 buy_bullet_num           # 兑换发弹量 → sentry_buy_bullet_num
-uint8  remote_buy_bullet_times  # 远程兑换弹量次数 → sentry_remote_buy_bullet_times
-uint8  remote_buy_hp_times      # 远程兑换血量次数 → sentry_remote_buy_hp_times
-uint8  state                    # 姿态 1/2/3 → sentry_state
-```
-
-桥收到一条 `/ref_tx` 即把 4 个字段各打包成一帧串口话题发出（无缓存、无重发、无校验）。
-
----
-
-# 二·五、传输但决策未消费的字段（保留传输，按需取用）
-
-> 原则：不需要的字段不删，决策收到不取即可。下表是按决策代码实际读取核实出的**真·未消费清单**（2026-11-13，对照 ports_adapter 全部 `m->` 读取）。新增消费需求时直接从 summary 取。
-
-| 类别 | 字段 | 说明 |
+| 字段 | ROS类型 | 含义 |
 |---|---|---|
-| 比赛元数据 | `game_type`、`sync_time_stamp` | 只用 game_progress / stage_remain_time |
-| 本机遥测 | `robot_id`、`robot_level` | 阵营=开局人工配置，robot_id 仅遥测 |
-| 保留不用（已定） | `shooter_cooling_value`、`shooter_heat_limit`、`chassis_power_limit`、`power_gimbal/chassis/launcher_output` | 决策不取 |
-| 前哨遗留 | `our_outpose` | 上位机以 outpost_r/b_hp（红蓝）为准 |
-| 原始 RFID | 除 `own_blood_supply_unoverlapping/overlapping` 外全部 32 位 | 适配层的增益点判定从 field_event 推导，不读原始 RFID 位 |
-| 队友位置 | `sentry_pos_res_1..4`（保留位） | 重装/3/4 已消费（mate 位置）；2026 英雄/工程槽位随阵容移除 |
-| 本机裁判定位 | `x`、`y`、`angle`（0x0203） | 决策定位走 odom；此独立定位源可作交叉校验，未接 |
-| ~~地图指令~~ | — | **已消费并裁剪（v3.7）**：只保留指点坐标 `map_target_x/y`（决策侧操作手覆盖导航目标，超时回落）；点机器人头像/键值/来源三字段已从接口删除 |
-| 终端元数据 | `cc_version`、`cc_message_type`、`cc_sequence`、`cc_event_id`、`cc_event_param` | 前哨四态/激活计时/valid_mask/age_ms 已消费；版本与事件未接。**注意：纯映射桥与下位机目前都不做 cc_sequence 去重** |
+| `request_id` | `uint64` | 调用方分配的唯一请求号，重建子树不复用，不下传桥 |
+| `operation` | `uint8` | 1 REMOTE_AMMO / 2 LOCAL_AMMO / 3 REMOTE_HP / 4 POSTURE |
+| `ammo_amount` | `uint16` | 仅LOCAL_AMMO：本次购买增量，正数且为10的整数倍 |
+| `posture` | `uint8` | 仅POSTURE：1进攻/2防御/3移动 |
+| `strengthened` | `bool` | 仅POSTURE：是否强化 |
 
----
+远程买弹和增益点买弹共用ammo槽，仍由`operation`区分；排到队首后分别修改`remote_buy_bullet_times`或`buy_bullet_num`。其他无活动请求的命令字段保持最新回读值。
 
-# 三、电控侧改造清单
+`RefereeResult`字段：`uint64 request_id`、`uint8 operation`、`uint8 status`、`uint16 target_value`、`uint16 observed_value`、`bool target_strengthened`、`bool observed_strengthened`。status只有1 SUCCEEDED、2 FAILED。两个强化字段仅姿态有效；target/observed按operation解释为非远程累计弹量、远程累计次数或基础姿态。FAILED不能证明窗口外不会再兑换成功，SUCCEEDED不能证明购买由本请求独立造成。
 
-1. `xrobot.yaml`：SharedTopicClient 发送清单改 `{sentry_ref, fold_state}`；SharedTopic 接收清单改 `{sentry_buy_bullet_num, sentry_remote_buy_bullet_times, sentry_remote_buy_hp_times, sentry_state, fold_cmd}`；移除 `chassis_data/chassis_mode/target_euler/ahrs_quaternion/yawmotor_angle`
-2. 扩展 `RobotGameRefereePack`（§4.2），确认 write port 容量
-3. 实例化 `SentryProtocol`（4 话题；`sentry_buy_resurrection` 不接）
-4. 新增折叠话题 `fold_state`（发布）、`fold_cmd`（订阅执行）
-5. 0x020D/0x0003/0x0101/0x0301/0x0303/0x0311 按 §4.2 入 pack
+桥收到`SentryCommand`后，将`uint16 buy_bullet_num`、`uint16 remote_buy_bullet_times`、`uint16 remote_buy_hp_times`、`uint8 state`分别转发成上表四个LibXR话题；不额外组装裁判帧、不计算费用、不增加购买次数、不重建累计数，也不把串口写成功当作兑换成功。
 
-# 四、已删除接口记录（本方案替代）
+取得首份summary后，A每33.3ms发布完整`/ref_tx`，队列空也发布。活动字段使用冻结目标，空闲字段取最新回读。四个LibXR命令话题没有跨话题事务编号。A的计时、去重与请求生命周期见[执行器说明](../README.md#a裁判业务执行器)。
 
-- 串口：`ref_frame`、`chassis_state`、`ref_tx`(cmd_id+内容段)、`chassis_data`、`chassis_mode`、`target_euler`、`ahrs_quaternion`、`yawmotor_angle`
-- ROS2：`/cmd_vel`、`/cmd_spin`、`/move_mode` 订阅；全部裁判 typed 单项话题；`/yawmotor_angle`、`serial/gimbal_joint_state`、`referee/raw`、旧 14 元素 Float64 summary
-- 桥内逻辑：裁判帧解析、0x0120 位编码、计数器同步/+1 校验/单调钳位、姿态兜底、2 秒新鲜度门禁、5Hz/3 秒重发、零速看门狗、小陀螺
-- SentryProtocol 的 `sentry_buy_resurrection`（阵亡自动确认复活由固件完成）
+当前业务观测已经从A出口供决策使用；操作手坐标仍由RosPorts从summary读取，待B迁移后由B独占。B的导航意图尚未落地成ROS消息；C的本地LibXR接口尚未定义，不能把当前旧自瞄ROS话题当作最终接口。
 
-# 五、变更记录
+## 坐标与身份
 
-| 日期 | 版本 | 说明 |
+人工指定己方红/蓝是唯一身份配置，`robot_id`不覆盖人工设置。电控、雷达及决策坐标为固定红方原点`referee_field`，场地28×15m，位置单位米。操作手坐标同属该坐标系，当前接口两项为0表示无指令。
+
+导航`map`原点和坐标轴随本队出生点部署。红方一次标定`T(p)=R(θ)p+(dx,dy)`，`S(x,y)=(28-x,15-y)`：
+
+| 变换 | 己方红 | 己方蓝 |
 |---|---|---|
-| 2026-11-12 | v1.0 | 初版：桥做裁判解析与编码（已废弃删除） |
-| 2026-11-12 | v2.0–2.1 | 桥退纯映射；裁判数据合为单话题 |
-| 2026-11-13 | v3.0 | 按 new_daohangxiaoche 固件核实：对齐 LibXR 命名与类型 |
-| 2026-11-13 | v3.1 | 定稿：并入电控话题文档，本文成为唯一通信事实源 |
-| 2026-11-13 | v3.2 | 线格式冻结：整字段布局（referee_pack.hpp 为权威）；补 outpost_r/b_hp、金币；field_event 定为整字段 |
-| 2026-11-13 | v3.3 | 删 allowance_42mm/allowance_fortress（哨兵只用 17mm，无 42mm/堡垒弹量），总长 309B |
-| 2026-11-13 | v3.4 | 前哨血量定为红蓝定死（outpost_r/b_hp 为准，own/enemy 上位机按阵营换算）；删 enemy_outpose，our_outpose 标记为固件基础段遗留，总长 307B |
-| 2026-11-13 | v3.5 | 删除有硬伤的 comm_interface_conflict_analysis.md；our_outpose 注释同步到 .msg；并入"真·未消费字段清单"（发现：地图指令决策侧从未接消费） |
-| 2026-11-13 | v3.6 | sentry_pos 按重排为 2027 阵容（重装+3+4+保留×4，修正 mate[0] 槽位映射 bug）；删雷达弹量字段；删除 rm2026_vision_interface 视觉雷达包（雷达唯一来源=sentry_ref 内嵌快照），总长 303B |
-| 2026-11-13 | v3.7 | 操作手指点接入决策（0x0303 常驻指令：值变化才算新点击，超时回落常规选点，最高人工权限直发坐标）；接口只留 map_target_x/y，删 map_target_robot_id/map_cmd_keyboard/map_cmd_source，总长 299B |
+| NAV→固定场地 | T(p) | S(T(p)) |
+| 固定场地→NAV | T⁻¹(p) | T⁻¹(S(p)) |
+
+`decision.yaml`按红方模板保存点/洞，蓝方运行时绕(14,7.5)旋转180°，稳定点ID及己方区域语义保持。雷达输入已是固定场地坐标，不额外旋转。实际`nav_to_field`须实车标定；示例或仿真结果不代表实车标定完成。
+
+## LibXR传输格式
+
+当前桥使用LibXR v1：16字节头+payload+1字节尾CRC8。头依次为前缀1字节、长度LE24、话题CRC32 LE32、时间戳微秒LE48、版本1字节、头CRC8；版本1，前缀0x5A。头CRC8覆盖前15字节，尾CRC8覆盖头和payload。CRC8反射多项式0x8C、初值0xFF；话题CRC32反射多项式0xEDB88320、初值0xFFFFFFFF、无最终取反。
+
+电控使用同版本LibXR原生封包。完整`sentry_ref`包352字节，其中payload335字节；这些是LibXR传输信息，不能用于判断兑换成功。
+
+## 电控联合验收清单
+
+- [ ] 填充完整335字节快照，4台敌车、34项RFID独立标志；4个保留float填0；生产方提供known标志及referee_alive。
+- [ ] 电控发送`sentry_ref`、`fold_state`，接收表中5条命令话题，字节序、类型、顺序两端一致。
+- [ ] 远程次数300/513正确上报，目标301/514按两字节接收；重复目标不重复扣费，操作手购买也计入累计。
+- [ ] 确认扣费后及时更新累计反馈；实际血量/弹量稍后到账不阻塞成功计数。
+- [ ] 同帧购买与姿态不互相覆盖，基础姿态及强化标志真实回读；折叠反馈表示真实机构状态。
+- [ ] 进程重启不擅自清零本局累计，跨局由电控正确切换；不发送溢出回绕目标。
+
+桥的伪终端测试已覆盖具名载荷、远程大次数、RFID、姿态和折叠映射；以上实机清单尚未据此勾选。电控工程不在本仓库内。
+
+## 可复制的电控C结构体
+
+以下代码对应上表，编译时须使用IEEE754 32位float和小端平台。它只定义LibXR业务载荷。
+
+```c
+// 电控LibXR业务载荷；字段说明见本文。
+// 多字节小端；float为IEEE754 binary32；布尔标志uint8_t=0/1。
+#pragma once
+#include <stdint.h>
+
+#pragma pack(push, 1)
+typedef struct {
+  uint16_t robot_id;
+  uint8_t position_known;
+  uint8_t visible;
+  float x;
+  float y;
+  uint8_t hp_known;
+  uint16_t hp;
+  uint8_t buff_known;
+  uint8_t healing_buff;
+  uint16_t cooling_buff;
+  uint8_t defence_buff;
+  uint8_t neg_defence;
+  uint16_t attack_buff;
+  uint8_t major_known;
+  uint8_t major_status;
+} RadarRobotWire;
+
+typedef struct {
+  uint8_t robot_id;
+  uint8_t robot_level;
+  uint16_t remain_hp;
+  uint16_t max_hp;
+  uint16_t shooter_cooling_value;
+  uint16_t shooter_heat_limit;
+  uint16_t chassis_power_limit;
+  uint8_t power_gimbal_output;
+  uint8_t power_chassis_output;
+  uint8_t power_launcher_output;
+  uint8_t game_type;
+  uint8_t game_progress;
+  uint16_t stage_remain_time;
+  uint64_t sync_time_stamp;
+  uint16_t exchanged_bullet_num;
+  uint16_t exchanged_bullet_times;
+  uint16_t exchanged_blood_times;
+  uint8_t could_risen_free;
+  uint8_t could_risen_exchanged;
+  uint16_t risen_cost;
+  uint8_t current_state;
+  uint8_t own_mech_state;
+  uint8_t own_base;
+  uint8_t own_highland_center;
+  uint8_t enemy_highland_center;
+  uint8_t own_trapezium;
+  uint8_t enemy_trapezium;
+  uint8_t own_slope_before_r1b1;
+  uint8_t own_slope_after_r1b1;
+  uint8_t enemy_slope_before_r4b4;
+  uint8_t enemy_slope_after_r4b4;
+  uint8_t own_terrain_crossing_up_r2b2;
+  uint8_t own_terrain_crossing_down_r2b2;
+  uint8_t enemy_terrain_corrssing_up_r2b2;
+  uint8_t enemy_terrain_corrssing_down_r2b2;
+  uint8_t own_terrain_crossing_up_r3b3;
+  uint8_t own_terrain_crossing_down_r3b3;
+  uint8_t enemy_terrain_corrssing_up_r3b5;
+  uint8_t enemy_terrain_corrssing_down_r3b3;
+  uint8_t own_fortress;
+  uint8_t own_outpost;
+  uint8_t own_blood_supply_unoverlapping;
+  uint8_t own_blood_supply_overlapping;
+  uint8_t own_assemble;
+  uint8_t enemy_assemble;
+  uint8_t center_resource_rmul;
+  uint8_t enemy_fortress;
+  uint8_t enemy_outpost;
+  uint8_t own_tunnel_cross_down;
+  uint8_t own_tunnel_cross_up;
+  uint8_t own_tunnel_zrapezium_down;
+  uint8_t own_tunnel_zrapezium_up;
+  uint8_t enemy_tunnel_cross_down;
+  uint8_t enemy_tunnel_cross_up;
+  uint8_t enemy_tunnel_zrapezium_down;
+  uint8_t enemy_tunnel_zrapezium_up;
+  uint16_t bullet_17_remain;
+  uint16_t our_outpose;
+  uint16_t red_base;
+  float heavy_x;
+  float heavy_y;
+  float standard_3_x;
+  float standard_3_y;
+  float standard_4_x;
+  float standard_4_y;
+  float sentry_pos_res_1;
+  float sentry_pos_res_2;
+  float sentry_pos_res_3;
+  float sentry_pos_res_4;
+  float x;
+  float y;
+  float angle;
+  uint8_t referee_alive;
+  uint16_t ally_1_hp;
+  uint16_t ally_3_hp;
+  uint16_t ally_4_hp;
+  uint16_t enemy_base;
+  uint16_t outpost_r_hp;
+  uint16_t outpost_b_hp;
+  int16_t damage_difference;
+  uint16_t ally_control_degree;
+  uint16_t enemy_control_degree;
+  uint16_t remaining_gold_coin;
+  uint8_t supply_zone_active;
+  uint8_t small_energy_state;
+  uint8_t big_energy_state;
+  uint8_t fortress_r_state;
+  uint8_t fortress_b_state;
+  uint8_t base_gain_r_state;
+  uint8_t base_gain_b_state;
+  uint8_t own_highland_gain;
+  uint8_t central_highland_r_state;
+  uint8_t central_highland_b_state;
+  uint8_t outpost_gain_r_state;
+  uint8_t outpost_gain_b_state;
+  uint8_t outpost_r_control;
+  uint8_t outpost_b_control;
+  uint8_t base_r_control;
+  uint8_t base_b_control;
+  uint16_t enemy_dart_hit_time_s;
+  uint8_t enemy_dart_hit_target;
+  uint8_t rmul_r_highland_activate;
+  uint8_t rmul_r_highland_control;
+  uint8_t rmul_b_highland_activate;
+  uint8_t rmul_b_highland_control;
+  uint8_t rmul_center_activate;
+  uint8_t rmul_center_control;
+  uint8_t out_of_combat;
+  uint16_t team_allowance_left;
+  uint8_t posture_strengthened;
+  uint8_t attack_pose_remain_s;
+  uint8_t defence_pose_remain_s;
+  uint8_t move_pose_remain_s;
+  uint8_t strengthened_attack_remain_s;
+  uint8_t strengthened_defence_remain_s;
+  uint8_t strengthened_move_remain_s;
+  uint32_t radar_sequence;
+  RadarRobotWire radar[4];
+  uint16_t enemy_coins_remaining;
+  uint16_t enemy_coins_cumulative;
+  uint8_t enemy_sentry_posture_known;
+  uint8_t enemy_sentry_posture;
+  uint8_t armor_known;
+  uint16_t armor_x_mm;
+  uint16_t armor_y_mm;
+  uint16_t armor_radius_mm;
+  float map_target_x;
+  float map_target_y;
+  uint8_t cc_version;
+  uint8_t cc_message_type;
+  uint16_t cc_sequence;
+  uint8_t r_outpost_status;
+  uint8_t b_outpost_status;
+  int32_t r_mechanism_time;
+  int32_t b_mechanism_time;
+  uint8_t cc_valid_mask;
+  uint16_t cc_age_ms;
+  int16_t cc_event_id;
+  int32_t cc_event_param;
+} RefereePackWire;
+
+#pragma pack(pop)
+
+#if defined(__cplusplus)
+static_assert(sizeof(RadarRobotWire) == 25, "radar payload must be 25 bytes");
+static_assert(sizeof(RefereePackWire) == 335, "sentry_ref payload must be 335 bytes");
+#else
+_Static_assert(sizeof(RadarRobotWire) == 25, "radar payload must be 25 bytes");
+_Static_assert(sizeof(RefereePackWire) == 335, "sentry_ref payload must be 335 bytes");
+#endif
+```

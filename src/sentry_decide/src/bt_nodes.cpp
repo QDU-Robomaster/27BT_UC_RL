@@ -592,7 +592,7 @@ private:
 
 // ------------------------------------------------------------ 买弹 / 买血
 // 决策层给标志就下单；两类各带冷却，避免每 tick 重复买
-// BuySupply：按决策标志请求买弹/买血，各自带冷却，买成功才刷新冷却。
+// PrepareRefereeIntent：按决策标志排入A客户端，节拍保留在长期Context。
 // 同步动作：一个 tick 内完成，恒返回 SUCCESS。
 class BuySupply : public BT::SyncActionNode
 {
@@ -613,28 +613,26 @@ public:
   }
 
 private:
-  // 每个 tick 检查买弹/买血请求，冷却到了就下单。
+  // 每个 tick 检查买弹/买血请求，沿用现有决策10秒采购节拍。
   // 参数：无（读 safe.buy_ammo / buy_hp 与 ctx_->cfg 的购买参数）。
   // 返回：恒为 SUCCESS（买不成也不阻塞行为树）。
-  // 副作用：可能调用 buy_ammo()/buy_hp()，并刷新 last_ammo_s_/last_hp_s_。
+  // 副作用：意图成功入队后更新Context节拍；兑换成功由A结果确认。
   BT::NodeStatus tick() override
   {
     const auto safe = input<Decision>(*this, "safe");
     const double now = ctx_->ports->now_s();  // 单调秒
-    if (safe.buy_ammo && now - last_ammo_s_ >= kCooldownS)  // 冷却 3 s
+    if (safe.buy_ammo && now - ctx_->last_ammo_request_s >= kCooldownS)
     {
-      if (ctx_->ports->buy_ammo(ctx_->cfg.ammo_buy_rounds)) last_ammo_s_ = now;
+      if (ctx_->ports->buy_ammo(ctx_->cfg.ammo_buy_rounds)) ctx_->last_ammo_request_s = now;
     }
-    if (safe.buy_hp && now - last_hp_s_ >= kCooldownS)  // 冷却 3 s
+    if (safe.buy_hp && now - ctx_->last_hp_request_s >= kCooldownS)
     {
-      if (ctx_->ports->buy_hp(ctx_->cfg.hp_buy_amount)) last_hp_s_ = now;
+      if (ctx_->ports->buy_hp(ctx_->cfg.hp_buy_amount)) ctx_->last_hp_request_s = now;
     }
     return BT::NodeStatus::SUCCESS;
   }
 
   std::shared_ptr<Context> ctx_;   // 共享上下文
-  double last_ammo_s_ = -1e9;      // 上次成功买弹时刻，单位 s；-1e9 = 从未买过
-  double last_hp_s_ = -1e9;        // 上次成功买血时刻，单位 s；-1e9 = 从未买过
   static constexpr double kCooldownS = 10.0;  // 两类购买的共同冷却，单位 s
 };
 
@@ -704,9 +702,9 @@ private:
 
 }  // namespace
 
-BT::Blackboard::Ptr create_blackboard()
+BT::Blackboard::Ptr create_blackboard(BT::Blackboard::Ptr parent)
 {
-  auto blackboard = BT::Blackboard::create();
+  auto blackboard = BT::Blackboard::create(std::move(parent));
   blackboard->set("rule_sense", RuleSense{});
   blackboard->set("obs", Observation{});
   blackboard->set("mask", Mask{});
@@ -1010,7 +1008,8 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
   // 把上面几个自定义节点类型注册进工厂（XML 里按名字引用）。
   factory.registerNodeType<NavAction>("NavAction", ctx);
   factory.registerNodeType<AimAction>("AimAction", ctx);
-  factory.registerNodeType<BuySupply>("BuySupply", ctx);
+  factory.registerNodeType<BuySupply>("BuySupply", ctx);  // 兼容已有测试XML
+  factory.registerNodeType<BuySupply>("PrepareRefereeIntent", ctx);
   factory.registerNodeType<TunnelAction>("TunnelAction", ctx);
   factory.registerNodeType<Standby>("Standby", ctx);
 }

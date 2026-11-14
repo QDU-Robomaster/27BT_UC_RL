@@ -460,6 +460,10 @@ int main()
       obs.since_hp_drop_s = 10.0;                     // 脱战 10 s
       check(buy_ammo_allowed(obs, c), "buy: ammo ok when out of combat");
       check(buy_hp_allowed(obs, c), "buy: hp ok when out of combat");
+      obs.tactical.remote_ammo_times = 300;
+      obs.tactical.remote_hp_times = 513;
+      check(buy_ammo_allowed(obs, c) && buy_hp_allowed(obs, c),
+            "uint16 accumulated exchange counts do not impose a 15-call policy cap");
 
       obs.dist_nearest_enemy = 3.0;                   // 敌人贴脸
       check(!buy_ammo_allowed(obs, c), "buy: enemy too close");

@@ -1,40 +1,11 @@
-// sentry_ref 串口载荷线格式 —— 通信文档 communication_design.md §4 的机器可读版
-//
-// 布局原则：全部字段为整字节（小端、紧凑、无对齐填充），不使用 C 位段，
-// 避免跨编译器位段 ABI 差异。历史位段信息以下列"原始字 + 位移"表示：
-//   game_type_progress  低 4 位 game_type，高 4 位 game_progress
-//   sentry_w1           exchanged_bullet_num:11 | exchanged_bullet_times:4 |
-//                       exchanged_blood_times:4 | could_risen_free:1 |
-//                       could_risen_exchanged:1 | risen_cost:10 | 保留:1
-//   sentry_w2           current_state:2 | own_mech_state:1（其余保留）
-//   rfid_bits[5]        34 个连续位（LSB 起），点位顺序同固件 RFID 声明序：
-//                       own_base, own_highland_center, enemy_highland_center,
-//                       own_trapezium, enemy_trapezium,
-//                       own_slope_before_r1b1, own_slope_after_r1b1,
-//                       enemy_slope_before_r4b4, enemy_slope_after_r4b4,
-//                       own_terrain_crossing_up_r2b2, own_terrain_crossing_down_r2b2,
-//                       enemy_terrain_corrssing_up_r2b2, enemy_terrain_corrssing_down_r2b2,
-//                       own_terrain_crossing_up_r3b3, own_terrain_crossing_down_r3b3,
-//                       enemy_terrain_corrssing_up_r3b5, enemy_terrain_corrssing_down_r3b3,
-//                       own_fortress, own_outpost,
-//                       own_blood_supply_unoverlapping, own_blood_supply_overlapping,
-//                       own_assemble, enemy_assemble, center_resource_rmul,
-//                       enemy_fortress, enemy_outpost,
-//                       own_tunnel_cross_down, own_tunnel_cross_up,
-//                       own_tunnel_zrapezium_down, own_tunnel_zrapezium_up,
-//                       enemy_tunnel_cross_down, enemy_tunnel_cross_up,
-//                       enemy_tunnel_zrapezium_down, enemy_tunnel_zrapezium_up
-//   power_outputs       bit0 云台输出、bit1 底盘输出、bit2 发射机构输出
-//
-// 桥不做任何解析判断，只按此表搬运到 /referee/summary（RefereeSummary.msg）。
+// 电控与上位机约定的 LibXR 业务载荷；全部具名字段，小端、紧凑排列。
+// 布尔字段以 uint8_t 的 0/1 表示。字段顺序见 docs/communication_design.md。
 #pragma once
 
 #include <cstdint>
 
 namespace ros2_libxr
 {
-
-constexpr std::size_t kRfidBits = 34;
 
 struct [[gnu::packed]] RadarRobotWire
 {
@@ -57,7 +28,7 @@ struct [[gnu::packed]] RadarRobotWire
 
 struct [[gnu::packed]] RefereePackWire
 {
-  // ---- 基础段（对应固件 RobotGameRefereePack 基础字段） ----
+  // ---- 机器人、比赛、购买与 RFID 业务状态 ----
   std::uint8_t robot_id;
   std::uint8_t robot_level;
   std::uint16_t remain_hp;
@@ -65,24 +36,66 @@ struct [[gnu::packed]] RefereePackWire
   std::uint16_t shooter_cooling_value;
   std::uint16_t shooter_heat_limit;
   std::uint16_t chassis_power_limit;
-  std::uint8_t power_outputs;
-  std::uint8_t game_type_progress;
+  std::uint8_t power_gimbal_output;
+  std::uint8_t power_chassis_output;
+  std::uint8_t power_launcher_output;
+  std::uint8_t game_type;
+  std::uint8_t game_progress;
   std::uint16_t stage_remain_time;
   std::uint64_t sync_time_stamp;
-  std::uint32_t sentry_w1;
-  std::uint32_t sentry_w2;
-  std::uint8_t rfid_bits[(kRfidBits + 7) / 8];
+  std::uint16_t exchanged_bullet_num;
+  std::uint16_t exchanged_bullet_times;  // 本局累计确认兑换成功次数，含操作手；扣费确认即计入
+  std::uint16_t exchanged_blood_times;   // 不等待实际回血；不是收到请求次数
+  std::uint8_t could_risen_free;
+  std::uint8_t could_risen_exchanged;
+  std::uint16_t risen_cost;
+  std::uint8_t current_state;  // 基础姿态 1/2/3
+  std::uint8_t own_mech_state;
+  std::uint8_t own_base;
+  std::uint8_t own_highland_center;
+  std::uint8_t enemy_highland_center;
+  std::uint8_t own_trapezium;
+  std::uint8_t enemy_trapezium;
+  std::uint8_t own_slope_before_r1b1;
+  std::uint8_t own_slope_after_r1b1;
+  std::uint8_t enemy_slope_before_r4b4;
+  std::uint8_t enemy_slope_after_r4b4;
+  std::uint8_t own_terrain_crossing_up_r2b2;
+  std::uint8_t own_terrain_crossing_down_r2b2;
+  std::uint8_t enemy_terrain_corrssing_up_r2b2;
+  std::uint8_t enemy_terrain_corrssing_down_r2b2;
+  std::uint8_t own_terrain_crossing_up_r3b3;
+  std::uint8_t own_terrain_crossing_down_r3b3;
+  std::uint8_t enemy_terrain_corrssing_up_r3b5;
+  std::uint8_t enemy_terrain_corrssing_down_r3b3;
+  std::uint8_t own_fortress;
+  std::uint8_t own_outpost;
+  std::uint8_t own_blood_supply_unoverlapping;
+  std::uint8_t own_blood_supply_overlapping;
+  std::uint8_t own_assemble;
+  std::uint8_t enemy_assemble;
+  std::uint8_t center_resource_rmul;
+  std::uint8_t enemy_fortress;
+  std::uint8_t enemy_outpost;
+  std::uint8_t own_tunnel_cross_down;
+  std::uint8_t own_tunnel_cross_up;
+  std::uint8_t own_tunnel_zrapezium_down;
+  std::uint8_t own_tunnel_zrapezium_up;
+  std::uint8_t enemy_tunnel_cross_down;
+  std::uint8_t enemy_tunnel_cross_up;
+  std::uint8_t enemy_tunnel_zrapezium_down;
+  std::uint8_t enemy_tunnel_zrapezium_up;
   std::uint16_t bullet_17_remain;
   std::uint16_t our_outpose;      // 基础段遗留；上位机以扩展段 outpost_r/b_hp（红蓝）为准
   std::uint16_t red_base;
-  // 0x020B（2027 阵容：重装 + 3 步兵 + 4 步兵 + 4 保留位；2026 的英雄/工程已不存在）
+  // 己方重装、3/4 步兵位置及保留字段
   float heavy_x, heavy_y;         // 第 0 槽：己方重装
   float standard_3_x, standard_3_y;
   float standard_4_x, standard_4_y;
   float sentry_pos_res_1, sentry_pos_res_2, sentry_pos_res_3, sentry_pos_res_4;
-  float x, y, angle;  // 本机位置与朝向（0x0203）
+  float x, y, angle;  // 本机位置与朝向
 
-  // ---- 扩展段（通信文档 §4.2） ----
+  // ---- 其他业务状态 ----
   std::uint8_t referee_alive;  // 0/1，下位机自判裁判链路死活
   std::uint16_t ally_1_hp;
   std::uint16_t ally_3_hp;
@@ -93,7 +106,7 @@ struct [[gnu::packed]] RefereePackWire
   std::int16_t damage_difference;
   std::uint16_t ally_control_degree;
   std::uint16_t enemy_control_degree;
-  std::uint16_t remaining_gold_coin;      // 0x0208 剩余金币
+  std::uint16_t remaining_gold_coin;      // 剩余金币
   std::uint8_t supply_zone_active;
   std::uint8_t small_energy_state;
   std::uint8_t big_energy_state;
@@ -137,7 +150,7 @@ struct [[gnu::packed]] RefereePackWire
   std::uint16_t armor_x_mm;
   std::uint16_t armor_y_mm;
   std::uint16_t armor_radius_mm;
-  float map_target_x;            // 0x0303 操作手指点坐标（只取坐标；机器人 ID/键值/来源不进接口）
+  float map_target_x;            // 操作手指点坐标（只取坐标；机器人 ID/键值/来源不进接口）
   float map_target_y;
   std::uint8_t cc_version;
   std::uint8_t cc_message_type;
@@ -152,10 +165,13 @@ struct [[gnu::packed]] RefereePackWire
   std::int32_t cc_event_param;
 };
 
+static_assert(sizeof(RadarRobotWire) == 25, "radar payload layout changed");
+static_assert(sizeof(RefereePackWire) == 335, "sentry_ref payload layout changed");
+
 // 上行哨兵指令：一话题一字段，字段原样打包
 using SentryBulletNumWire = std::uint16_t;        // sentry_buy_bullet_num
-using SentryBulletTimesWire = std::uint8_t;       // sentry_remote_buy_bullet_times
-using SentryHpTimesWire = std::uint8_t;           // sentry_remote_buy_hp_times
+using SentryBulletTimesWire = std::uint16_t;       // sentry_remote_buy_bullet_times
+using SentryHpTimesWire = std::uint16_t;           // sentry_remote_buy_hp_times
 using SentryStateWire = std::uint8_t;             // sentry_state
 using FoldCmdWire = std::uint8_t;                 // fold_cmd 0/1/2
 using FoldStateWire = std::uint8_t;               // fold_state 0..4

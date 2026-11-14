@@ -221,11 +221,6 @@ private:
   }
 
   // ------------------------------------------------------------------ 字段搬运
-  static bool rfid_bit(const RefereePackWire & w, std::size_t i)
-  {
-    return ((w.rfid_bits[i / 8] >> (i % 8)) & 0x1U) != 0U;
-  }
-
   void publish_summary(const RefereePackWire & w)
   {
     RefereeSummary m;
@@ -233,8 +228,8 @@ private:
 
     m.referee_alive = w.referee_alive != 0;
 
-    m.game_type = w.game_type_progress & 0x0FU;
-    m.game_progress = (w.game_type_progress >> 4) & 0x0FU;
+    m.game_type = w.game_type;
+    m.game_progress = w.game_progress;
     m.stage_remain_time = w.stage_remain_time;
     m.sync_time_stamp = w.sync_time_stamp;
 
@@ -245,18 +240,18 @@ private:
     m.shooter_cooling_value = w.shooter_cooling_value;
     m.shooter_heat_limit = w.shooter_heat_limit;
     m.chassis_power_limit = w.chassis_power_limit;
-    m.power_gimbal_output = (w.power_outputs & 0x1U) != 0U;
-    m.power_chassis_output = (w.power_outputs & 0x2U) != 0U;
-    m.power_launcher_output = (w.power_outputs & 0x4U) != 0U;
+    m.power_gimbal_output = w.power_gimbal_output != 0;
+    m.power_chassis_output = w.power_chassis_output != 0;
+    m.power_launcher_output = w.power_launcher_output != 0;
 
-    m.exchanged_bullet_num = w.sentry_w1 & 0x7FFU;
-    m.exchanged_bullet_times = (w.sentry_w1 >> 11) & 0x0FU;
-    m.exchanged_blood_times = (w.sentry_w1 >> 15) & 0x0FU;
-    m.could_risen_free = ((w.sentry_w1 >> 19) & 0x1U) != 0U;
-    m.could_risen_exchanged = ((w.sentry_w1 >> 20) & 0x1U) != 0U;
-    m.risen_cost = (w.sentry_w1 >> 21) & 0x3FFU;
-    m.current_state = w.sentry_w2 & 0x3U;
-    m.own_mech_state = ((w.sentry_w2 >> 2) & 0x1U) != 0U;
+    m.exchanged_bullet_num = w.exchanged_bullet_num;
+    m.exchanged_bullet_times = w.exchanged_bullet_times;
+    m.exchanged_blood_times = w.exchanged_blood_times;
+    m.could_risen_free = w.could_risen_free != 0;
+    m.could_risen_exchanged = w.could_risen_exchanged != 0;
+    m.risen_cost = w.risen_cost;
+    m.current_state = w.current_state;
+    m.own_mech_state = w.own_mech_state != 0;
     m.out_of_combat = w.out_of_combat != 0;
     m.team_allowance_left = w.team_allowance_left;
     m.posture_strengthened = w.posture_strengthened != 0;
@@ -267,43 +262,40 @@ private:
     m.strengthened_defence_remain_s = w.strengthened_defence_remain_s;
     m.strengthened_move_remain_s = w.strengthened_move_remain_s;
 
-    static constexpr bool RefereeSummary::* kRfid[kRfidBits] = {
-        &RefereeSummary::own_base,
-        &RefereeSummary::own_highland_center,
-        &RefereeSummary::enemy_highland_center,
-        &RefereeSummary::own_trapezium,
-        &RefereeSummary::enemy_trapezium,
-        &RefereeSummary::own_slope_before_r1b1,
-        &RefereeSummary::own_slope_after_r1b1,
-        &RefereeSummary::enemy_slope_before_r4b4,
-        &RefereeSummary::enemy_slope_after_r4b4,
-        &RefereeSummary::own_terrain_crossing_up_r2b2,
-        &RefereeSummary::own_terrain_crossing_down_r2b2,
-        &RefereeSummary::enemy_terrain_corrssing_up_r2b2,
-        &RefereeSummary::enemy_terrain_corrssing_down_r2b2,
-        &RefereeSummary::own_terrain_crossing_up_r3b3,
-        &RefereeSummary::own_terrain_crossing_down_r3b3,
-        &RefereeSummary::enemy_terrain_corrssing_up_r3b5,
-        &RefereeSummary::enemy_terrain_corrssing_down_r3b3,
-        &RefereeSummary::own_fortress,
-        &RefereeSummary::own_outpost,
-        &RefereeSummary::own_blood_supply_unoverlapping,
-        &RefereeSummary::own_blood_supply_overlapping,
-        &RefereeSummary::own_assemble,
-        &RefereeSummary::enemy_assemble,
-        &RefereeSummary::center_resource_rmul,
-        &RefereeSummary::enemy_fortress,
-        &RefereeSummary::enemy_outpost,
-        &RefereeSummary::own_tunnel_cross_down,
-        &RefereeSummary::own_tunnel_cross_up,
-        &RefereeSummary::own_tunnel_zrapezium_down,
-        &RefereeSummary::own_tunnel_zrapezium_up,
-        &RefereeSummary::enemy_tunnel_cross_down,
-        &RefereeSummary::enemy_tunnel_cross_up,
-        &RefereeSummary::enemy_tunnel_zrapezium_down,
-        &RefereeSummary::enemy_tunnel_zrapezium_up,
-    };
-    for (std::size_t i = 0; i < kRfidBits; ++i) m.*kRfid[i] = rfid_bit(w, i);
+    m.own_base = w.own_base != 0;
+    m.own_highland_center = w.own_highland_center != 0;
+    m.enemy_highland_center = w.enemy_highland_center != 0;
+    m.own_trapezium = w.own_trapezium != 0;
+    m.enemy_trapezium = w.enemy_trapezium != 0;
+    m.own_slope_before_r1b1 = w.own_slope_before_r1b1 != 0;
+    m.own_slope_after_r1b1 = w.own_slope_after_r1b1 != 0;
+    m.enemy_slope_before_r4b4 = w.enemy_slope_before_r4b4 != 0;
+    m.enemy_slope_after_r4b4 = w.enemy_slope_after_r4b4 != 0;
+    m.own_terrain_crossing_up_r2b2 = w.own_terrain_crossing_up_r2b2 != 0;
+    m.own_terrain_crossing_down_r2b2 = w.own_terrain_crossing_down_r2b2 != 0;
+    m.enemy_terrain_corrssing_up_r2b2 = w.enemy_terrain_corrssing_up_r2b2 != 0;
+    m.enemy_terrain_corrssing_down_r2b2 = w.enemy_terrain_corrssing_down_r2b2 != 0;
+    m.own_terrain_crossing_up_r3b3 = w.own_terrain_crossing_up_r3b3 != 0;
+    m.own_terrain_crossing_down_r3b3 = w.own_terrain_crossing_down_r3b3 != 0;
+    m.enemy_terrain_corrssing_up_r3b5 = w.enemy_terrain_corrssing_up_r3b5 != 0;
+    m.enemy_terrain_corrssing_down_r3b3 = w.enemy_terrain_corrssing_down_r3b3 != 0;
+    m.own_fortress = w.own_fortress != 0;
+    m.own_outpost = w.own_outpost != 0;
+    m.own_blood_supply_unoverlapping = w.own_blood_supply_unoverlapping != 0;
+    m.own_blood_supply_overlapping = w.own_blood_supply_overlapping != 0;
+    m.own_assemble = w.own_assemble != 0;
+    m.enemy_assemble = w.enemy_assemble != 0;
+    m.center_resource_rmul = w.center_resource_rmul != 0;
+    m.enemy_fortress = w.enemy_fortress != 0;
+    m.enemy_outpost = w.enemy_outpost != 0;
+    m.own_tunnel_cross_down = w.own_tunnel_cross_down != 0;
+    m.own_tunnel_cross_up = w.own_tunnel_cross_up != 0;
+    m.own_tunnel_zrapezium_down = w.own_tunnel_zrapezium_down != 0;
+    m.own_tunnel_zrapezium_up = w.own_tunnel_zrapezium_up != 0;
+    m.enemy_tunnel_cross_down = w.enemy_tunnel_cross_down != 0;
+    m.enemy_tunnel_cross_up = w.enemy_tunnel_cross_up != 0;
+    m.enemy_tunnel_zrapezium_down = w.enemy_tunnel_zrapezium_down != 0;
+    m.enemy_tunnel_zrapezium_up = w.enemy_tunnel_zrapezium_up != 0;
 
     m.bullet_17_remain = w.bullet_17_remain;
     m.our_outpose = w.our_outpose;

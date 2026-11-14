@@ -1,3 +1,4 @@
+#include "sentry_decide/application.hpp"
 // Verify that XML ports, rather than hidden Context frame fields or fixed key names,
 // carry current-frame data through the production behavior-tree nodes.
 #include <behaviortree_cpp/xml_parsing.h>
@@ -355,6 +356,7 @@ void invalid_wiring_is_rejected()
 void production_names_and_model()
 {
   Harness h;
+  register_application_nodes(h.factory, h.ctx, nullptr);
   h.factory.registerBehaviorTreeFromFile(SENTRY_MAIN_TREE_FILE);
   auto tree = h.factory.createTree("Main", h.bb);
   std::set<std::string> names;

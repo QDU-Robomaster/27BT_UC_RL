@@ -1,3 +1,4 @@
+#include "sentry_decide/application.hpp"
 // 导出工厂实际注册的节点端口，供 Groot 等行为树编辑器加载。
 #include <behaviortree_cpp/xml_parsing.h>
 
@@ -18,7 +19,9 @@ int main(int argc, char** argv)
 
     BT::BehaviorTreeFactory factory;
     // 仅注册并导出类型，不创建或推进树，因此不需要 ROS 或执行接口。
-    sentry_decide::register_nodes(factory, std::make_shared<sentry_decide::Context>());
+    auto context = std::make_shared<sentry_decide::Context>();
+    sentry_decide::register_nodes(factory, context);
+    sentry_decide::register_application_nodes(factory, context, nullptr);
     const auto model = BT::writeTreeNodesModelXML(factory, false);
     if (argc == 1)
     {

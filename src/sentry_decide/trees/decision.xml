@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<!--
+  决策子树 Decision（B/C暂留旧执行路径）：比赛门控 → 直接规则事实 → 手写任务树 → RL仲裁 → 按来源过滤 → 执行。
+  obs(Observation)和mask(Mask)是RL旁路；保底与执行器均不读取它们。
+  黑板另含rule_sense(RuleSense)、fallback/raw/safe(Decision)。
+  每帧数据通过下方端口绑定传递；配置、计划记忆、外设与有锁RL缓存保留在Context。
+  自定义节点的端口类型/方向由C++注册，构建时自动导出trees/nodes_model.xml供编辑器加载。
+-->
+<root BTCPP_format="4" main_tree_to_execute="Decision">
+  <BehaviorTree ID="Decision">
+    <ReactiveFallback name="哨兵决策主树">
+      <ReactiveSequence name="比赛决策与执行">
+        <IsMatchRunning name="检查比赛进行中"/>
+        <ReadRuleSense name="读取裁判定位与机构反馈" sense="{rule_sense}"/>
+        <BuildObservation name="构建观测" obs="{obs}"/>
+        <SelectPhase name="发布本帧战术阶段" obs="{obs}" sense="{rule_sense}"/>
+        <SelectSide name="选择进攻侧"/>
+        <BuildMask name="生成动作掩码" obs="{obs}" mask="{mask}"/>
+        <UpdateRuleHome name="更新低血低弹回家锁存" sense="{rule_sense}"/>
+        <Fallback name="手写规则任务优先级">
+          <Sequence name="保底回家">
+            <RuleHomeNeeded name="是否需要回家"/>
+            <SelectRuleTask name="选择家点" task="0" sense="{rule_sense}" fallback="{fallback}"/>
+          </Sequence>
+          <Sequence name="处理己方前哨">
+            <RuleOwnOutpostNeeded name="己方前哨是否需要处理" sense="{rule_sense}"/>
+            <SelectRuleTask name="到己方前哨守备或夺回" task="1" sense="{rule_sense}" fallback="{fallback}"/>
+          </Sequence>
+          <Sequence name="处理对方前哨">
+            <RuleEnemyOutpostNeeded name="开局登高或对方前哨仍需争夺" sense="{rule_sense}"/>
+            <SelectRuleTask name="到对方前哨争夺" task="2" sense="{rule_sense}" fallback="{fallback}"/>
+          </Sequence>
+          <ForceSuccess name="巡逻或保持停车">
+            <SelectRuleTask name="按BBT巡逻环选点" task="3" sense="{rule_sense}" fallback="{fallback}"/>
+          </ForceSuccess>
+        </Fallback>
+        <ChooseDecision name="仲裁RL与保底" obs="{obs}" mask="{mask}"
+                        fallback="{fallback}" raw="{raw}"/>
+        <GuardDecision name="按来源过滤最终决策" sense="{rule_sense}" obs="{obs}" mask="{mask}"
+                       raw="{raw}" safe="{safe}"/>
+        <PrepareRefereeIntent name="生成交给A的采购意图" safe="{safe}"/>
+        <WhileDoElse name="按过洞请求切换执行分支">
+          <HasTunnelRequest name="是否有过洞请求" safe="{safe}"/>
+          <!-- 入口 → 折叠确认 → 配置中心 → 出口 → 展开确认；中止/完成回写safe。 -->
+          <TunnelAction name="执行过洞流程" safe="{safe}"/>
+          <Parallel name="并行导航与自瞄" success_count="-1" failure_count="1">
+            <NavAction name="执行常规导航" safe="{safe}"/>
+            <AimAction name="下发攻击许可" safe="{safe}"/>
+          </Parallel>
+        </WhileDoElse>
+      </ReactiveSequence>
+      <Standby name="停车禁火待机" raw="{raw}" safe="{safe}"/>
+    </ReactiveFallback>
+  </BehaviorTree>
+</root>

@@ -2,7 +2,7 @@
 """新架构桥集成测试：伪终端上模拟下位机。
 
 验证：
-  sentry_ref → /referee/summary 全字段搬运（含位段原始字解码）
+  sentry_ref → /referee/summary 全字段搬运（全部为具名业务字段）
   fold_state → /fold_state
   /ref_tx  → 4 条串口哨兵指令话题（一字段一帧）
   /fold_cmd → fold_cmd；非法值（>2）不下发
@@ -99,10 +99,10 @@ PACK_FMT = (
     '<'
     'B' 'B'                    # robot_id, robot_level
     'H' 'H' 'H' 'H' 'H'        # remain_hp, max_hp, cooling, heat, power_limit
-    'B'                        # power_outputs
-    'B' 'H' 'Q'                # game_type_progress, stage_remain, sync
-    'I' 'I'                    # sentry_w1, sentry_w2
-    '5s'                       # rfid_bits
+    '3B'                       # 三项电源输出，逐项0/1
+    'BB' 'H' 'Q'               # game_type, game_progress, stage_remain, sync
+    '3H2BH2B'                  # 弹量/远程次数/复活资格/费用/基础姿态/机关标志
+    '34B'                      # RFID 独立字段，逐项0/1
     'H' 'H' 'H'                # bullet_17_remain, our_outpose, red_base
     '13f'                      # 己方地面位置(10: 重装+3+4+保留4) + robot_pos(3)
     'B'                        # referee_alive
@@ -116,8 +116,6 @@ PACK_FMT = (
     + 'BBHBBiiBHhi'            # custom control
 )
 
-W1 = 100 | (3 << 11) | (2 << 15) | (1 << 19) | (777 << 21)
-W2 = 2 | (1 << 2)  # current_state=2, own_mech_state=1
 ROBOT0 = (101, 1, 1, 2.5, 3.5, 1, 400, 1, 10, 20, 30, 5, 200, 1, 0)
 ROBOT1 = (102, 1, 0, 0.0, 0.0, 1, 65535, 0, 0, 0, 0, 0, 0, 1, 1)
 ROBOT2 = (103,) + ROBOT1[1:]
@@ -129,10 +127,10 @@ def build_pack():
         PACK_FMT,
         7, 3,                      # robot_id, level
         250, 400, 45, 240, 60,     # hp/max/cooling/heat/power
-        0b101,                     # 云台+发射输出，底盘关
-        (1 | (4 << 4)), 300, 0x1122334455667788,  # 类型1 阶段4
-        W1, W2,
-        bytes([0b00000101, 0, 0, 0, 0]),          # rfid bit0、bit2
+        1, 0, 1,                  # 云台/底盘/发射输出
+        1, 4, 300, 0x1122334455667788,  # 比赛类型、阶段、剩时、时间戳
+        3000, 300, 513, 1, 0, 777, 2, 1,  # 具名购买/复活/姿态状态
+        1, 0, 1, *([0] * 30), 1,   # RFID 首/第3/末字段为true
         80, 1100, 500,            # 弹量 / 己方前哨 / 基地
         1.0, 2.0, 5.0, 6.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0,  # 重装/3/4 + 保留
         9.0, 8.0, 90.0,           # robot_pos
@@ -201,9 +199,9 @@ def main():
         assert m.power_gimbal_output and not m.power_chassis_output and m.power_launcher_output
         assert m.game_type == 1 and m.game_progress == 4
         assert m.stage_remain_time == 300
-        assert m.exchanged_bullet_num == 100
-        assert m.exchanged_bullet_times == 3
-        assert m.exchanged_blood_times == 2
+        assert m.exchanged_bullet_num == 3000
+        assert m.exchanged_bullet_times == 300
+        assert m.exchanged_blood_times == 513
         assert m.could_risen_free is True
         assert m.risen_cost == 777
         assert m.current_state == 2 and m.own_mech_state is True
@@ -211,6 +209,8 @@ def main():
         assert m.posture_strengthened is True and m.attack_pose_remain_s == 10
         assert m.own_base is True and m.own_highland_center is False
         assert m.enemy_highland_center is True
+        assert m.enemy_tunnel_zrapezium_up is True
+        assert m.enemy_tunnel_zrapezium_down is False
         assert m.bullet_17_remain == 80 and m.our_outpose == 1100 and m.red_base == 500
         assert m.ally_1_hp == 300 and m.enemy_base == 800 and m.damage_difference == -15
         assert m.remaining_gold_coin == 500
@@ -232,14 +232,14 @@ def main():
         # 上行：一条 /ref_tx → 4 帧串口话题
         parser.frames.clear()
         ref_tx_pub.publish(SentryCommand(buy_bullet_num=100,
-                                         remote_buy_bullet_times=3,
-                                         remote_buy_hp_times=2,
+                                         remote_buy_bullet_times=301,
+                                         remote_buy_hp_times=514,
                                          state=2))
         spin(0.5)
         got = {crc: payload for crc, payload in parser.frames}
         assert got.get(topic_crc('sentry_buy_bullet_num')) == struct.pack('<H', 100)
-        assert got.get(topic_crc('sentry_remote_buy_bullet_times')) == bytes([3])
-        assert got.get(topic_crc('sentry_remote_buy_hp_times')) == bytes([2])
+        assert got.get(topic_crc('sentry_remote_buy_bullet_times')) == struct.pack('<H', 301)
+        assert got.get(topic_crc('sentry_remote_buy_hp_times')) == struct.pack('<H', 514)
         assert got.get(topic_crc('sentry_state')) == bytes([2])
 
         # fold_cmd 合法值下发、非法值拦截

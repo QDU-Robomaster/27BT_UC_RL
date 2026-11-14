@@ -231,12 +231,10 @@ struct TopicMap
   std::string gimbal_target;  // 云台欧拉目标（发布，当前不发）：Float32MultiArray(9)
   std::string fold_cmd;       // 折叠指令（发布）：UInt8 1 折叠 / 2 展开
   std::string fold_state;     // 折叠状态（订阅）：Int32 0–4
-  std::string referee;        // 裁判摘要（订阅）：Float64MultiArray(10 或 12)
+  std::string referee;        // B迁移前人工导航点兼容入口：RefereeSummary；业务状态使用A的/referee/state
   std::string aim_cmd;        // 自瞄指令（发布）：Int32MultiArray(4)
   std::string aim_view;       // 自瞄视图（当前未订阅）：Int32MultiArray(4)
   std::string aim_targets;    // 自瞄跟踪列表（订阅）：Float64MultiArray 变长
-  std::string buy_ammo;       // 买弹意图（发布）：Int32
-  std::string buy_hp;         // 买血意图（发布）：Int32
   std::string radar;          // 雷达快照（订阅）：SentryRadarSnapshot
   std::string radar_frame_id; // 雷达快照要求的 header.frame_id，不匹配整帧丢弃
   std::string data_source;    // 数据源声明（订阅）：String，"sim" / "real"
@@ -255,7 +253,7 @@ struct TopicMap
         {"odom", &odom}, {"region", &region}, {"gimbal_angle", &gimbal_angle},
         {"fold_cmd", &fold_cmd}, {"fold_state", &fold_state}, {"referee", &referee},
         {"aim_cmd", &aim_cmd}, {"aim_targets", &aim_targets},
-        {"buy_ammo", &buy_ammo}, {"buy_hp", &buy_hp}, {"radar", &radar},
+        {"radar", &radar},
         {"radar_frame_id", &radar_frame_id}, {"data_source", &data_source},
         {"iface_status", &iface_status}};
     for (const auto& it : items)
@@ -292,8 +290,6 @@ inline TopicMap default_topic_map()
   t.aim_cmd = "/sentry/attack_cmd";
   t.aim_view = "/sentry/aim_view";
   t.aim_targets = "/sentry/aim_targets";
-  t.buy_ammo = "/sentry/buy_ammo";
-  t.buy_hp = "/sentry/buy_hp";
   t.radar = "/sentry/radar_snapshot";
   t.radar_frame_id = "referee_field";
   t.data_source = "/sentry/data_source";
@@ -313,7 +309,7 @@ struct Config
   // 【已验证 · 你判断正确】下面 4 个**全是死配置**：只在 config_loader 解析 + 校验、
   // 在 tunnel_test 里被赋值，没有任何一行逻辑读它们。实测 grep 结果就是"2 处引用"，
   // 且两处都不是消费者。车速闭环、横向容差、对正容差、车宽膨胀都属于导航侧
-  // （interface_requirements.md："决策层不直接发速度、不做路径规划"）。
+  // （执行器职责见根目录README.md：决策层不直接发速度、不做路径规划）。
   // 留着只为兼容旧配置不报错；不要指望改它们能改变过洞行为。
   // 注：真正的过洞几何约束在 decision.yaml 的隧道表里（洞宽/洞高由对正点与区域绑定体现）。
   double cross_speed_mps = 0.25;   // 过洞爬行速度（已废弃，导航侧决定）

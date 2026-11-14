@@ -1,18 +1,18 @@
-# 裁判总话题 /referee/summary 的载荷：与下位机 RobotGameRefereePack 扩展版一一对应
-# 字段名与类型照抄固件（RefereeTypes.hpp），固件位段展开为具名字段
+# 裁判业务总话题 /referee/summary：与电控约定的 RefereePackWire 具名字段对应
+# 字段由上位机业务契约定义，电控提供具体数值，桥逐字段转发
 # 固件保留位（res_*）不进本消息；RFID 拼写（corrssing/zrapezium）与固件保持一致，勿"修正"
 std_msgs/Header header
 
 # ---- 可用性（下位机自判） ----
 bool referee_alive            # true=裁判链路活/数据可信；false 时其余字段为最后已知值，决策自行降级
 
-# ---- game_status（0x0001） ----
+# ---- game_status ----
 uint8 game_type               # 比赛类型
 uint8 game_progress           # 比赛阶段，4=对局中
 uint16 stage_remain_time      # 当前阶段剩余时间 s
 uint64 sync_time_stamp        # 服务器 UNIX 时间戳 us
 
-# ---- robot_status（0x0201） ----
+# ---- robot_status ----
 uint8 robot_id                # 本机器人 ID（7=红方哨兵，107=蓝方哨兵）
 uint8 robot_level             # 机器人等级
 uint16 remain_hp              # 当前血量
@@ -24,10 +24,10 @@ bool power_gimbal_output      # 云台输出使能（决策暂不使用）
 bool power_chassis_output     # 底盘输出使能（决策暂不使用）
 bool power_launcher_output    # 发射机构输出使能（决策暂不使用）
 
-# ---- sentry_info（0x020D，含姿态及强化） ----
-uint16 exchanged_bullet_num         # 已兑换允许发弹量累计 (操作手可直接或者哨兵主动)
-uint8 exchanged_bullet_times        # 已成功远程兑换弹量次数 (操作手可直接或者哨兵主动兑换，然后次数加一)
-uint8 exchanged_blood_times         # 已成功远程兑换血量次数 (操作手可直接或者哨兵主动兑换，然后次数加一)
+# ---- sentry_info ----
+uint16 exchanged_bullet_num         # 已兑换允许发弹量累计 (操作手可直接或者哨兵主动)；只计非远程兑换
+uint16 exchanged_bullet_times  # 本局累计兑换成功次数，含操作手；确认扣费后更新，不等实际到账
+uint16 exchanged_blood_times  # 本局累计兑换成功次数，含操作手；确认扣费后更新，不等实际到账
 bool could_risen_free               # 当前可确认免费复活 （下位机自己判断死了然后直接发给裁判系统让哨兵复活，决策不用管）
 bool could_risen_exchanged          # 当前可兑换立即复活  （下位机自己判断死了然后直接发给裁判系统让哨兵复活，决策不用管）
 uint16 risen_cost                   # 兑换立即复活所需金币   （下位机自己判断死了然后直接发给裁判系统让哨兵复活，决策不用管）
@@ -43,7 +43,7 @@ uint8 strengthened_attack_remain_s  # 强化进攻剩余 s
 uint8 strengthened_defence_remain_s # 强化防御剩余 s
 uint8 strengthened_move_remain_s    # 强化移动剩余 s
 
-# ---- rfid（0x0209，名字照抄固件；ROS 字段名禁大写，R1B1/RMUL 等序号统一转小写） ----   确认一下哪里来的
+# ---- rfid：独立0/1标志 ----
 bool own_base
 bool own_highland_center
 bool enemy_highland_center
@@ -79,7 +79,7 @@ bool enemy_tunnel_cross_up
 bool enemy_tunnel_zrapezium_down
 bool enemy_tunnel_zrapezium_up
 
-# ---- 弹量与全量血量（0x0208 / 0x0003） ----
+# ---- 弹量与全量血量 ----
 uint16 bullet_17_remain        # 17mm 剩余允许发弹量
 uint16 our_outpose             # 固件基础段遗留，上位机以 outpost_r_hp/outpost_b_hp（红蓝）为准
 uint16 red_base                # 己方基地血量
@@ -94,7 +94,7 @@ uint16 remaining_gold_coin     # 剩余金币
 uint16 ally_control_degree     # 己方累计控制度
 uint16 enemy_control_degree    # 对方累计控制度
 
-# ---- field_event（0x0101） ----
+# ---- field_event ----
 uint8 supply_zone_active       # 补给区激活
 uint8 small_energy_state       # 小能量机关 0 未激活/1 已激活/2 正在激活
 uint8 big_energy_state         # 大能量机关
@@ -120,7 +120,7 @@ uint8 rmul_b_highland_control
 uint8 rmul_center_activate
 uint8 rmul_center_control
 
-# ---- 己方地面机器人位置（0x020B，2027 阵容：重装+3+4，无英雄/工程） ----
+# ---- 己方地面机器人位置 ----
 float32 heavy_x                # 己方重装位置
 float32 heavy_y
 float32 standard_3_x
@@ -128,12 +128,12 @@ float32 standard_3_y
 float32 standard_4_x
 float32 standard_4_y
 
-# ---- robot_pos（0x0203） ----  （决策用不到）
+# ---- robot_pos ----  （决策用不到）
 float32 x                      # 本机器人位置 x，m
 float32 y                      # 本机器人位置 y，m
 float32 angle                  # 测速模块朝向，度，正北 0
 
-# ---- radar（0x0301 队内快照，数组下标：0 敌重装 / 1 敌 3 步兵 / 2 敌 4 步兵 / 3 敌哨兵） ----    （里面很多数据用不到）
+# ---- radar：数组顺序为敌重装、3号步兵、4号步兵、哨兵 ----
 uint32 radar_sequence          # 快照序号
 uint16[4] radar_robot_id
 bool[4] radar_position_known
@@ -159,11 +159,11 @@ uint16 armor_x_mm              # 装甲模块局部坐标 mm
 uint16 armor_y_mm
 uint16 armor_radius_mm         # 0=无强化信息
 
-# ---- map（0x0303 操作手指令） ----
+# ---- map ----
 float32 map_target_x           # 操作手指点坐标 m（发点）；0 = 无指令
 float32 map_target_y
 
-# ---- custom control（0x0311 自定义终端） ----
+# ---- custom control ----
 uint8 cc_version               # 应为 1
 uint8 cc_message_type
 uint16 cc_sequence             # 去重序号

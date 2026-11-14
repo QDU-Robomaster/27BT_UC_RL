@@ -217,8 +217,6 @@ topics:
     aim_cmd: /sentry/attack_cmd
     aim_view: /sentry/aim_view
     aim_targets: /sentry/aim_targets
-    buy_ammo: /sentry/buy_ammo
-    buy_hp: /sentry/buy_hp
     radar: /sentry/radar_snapshot
     radar_frame_id: referee_field
     data_source: /sentry/data_source
@@ -239,12 +237,10 @@ topics:
     gimbal_target: /target_euler         # TO_FILL 待接口组确认
     fold_cmd: /fold_cmd           # 正式电控桥输入：UInt8 1折叠/2展开
     fold_state: /fold_state       # 正式电控桥输出：Int32真实0..4状态
-    referee: /referee/summary            # 裁判总话题（RefereeSummary），唯一裁判入口
+    referee: /referee/summary            # B迁移前的操作手导航点入口；业务状态经A的/referee/state
     aim_cmd: /sentry/attack_cmd          # TO_FILL 待接口组确认
     aim_view: /sentry/aim_view           # TO_FILL 待接口组确认
     aim_targets: /sentry/aim_targets     # TO_FILL 待接口组确认
-    buy_ammo: /sentry/buy_ammo           # TO_FILL 待接口组确认
-    buy_hp: /sentry/buy_hp               # TO_FILL 待接口组确认
     radar: /sentry/radar_snapshot        # 仅旧兼容源；正式源为/referee/radar_telemetry
     radar_frame_id: referee_field        # 正式固定裁判坐标系
     data_source: /sentry/data_source     # 数据源声明话题（实车模式下用它挡住仿真数据）

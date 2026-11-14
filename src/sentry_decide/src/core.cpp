@@ -521,7 +521,7 @@ double point_depth(const Observation& obs, const Config& cfg, const PointDef& p)
 bool buy_ammo_allowed(const Observation& obs, const Config& cfg)  // obs — 观测；cfg — 配置
 {
   if (obs.tactical.purchase_busy || obs.tactical.out_of_combat != 1 || obs.tactical.exchangeable < 100 ||
-      obs.tactical.remote_ammo_times < 0 || obs.tactical.remote_ammo_times >= 15) return false;
+      obs.tactical.remote_ammo_times < 0) return false;
   if (obs.shots > cfg.ammo_buy_min_shots) return false;
   if (obs.coins < std::max(150, cfg.ammo_buy_min_coins)) return false;
   if (obs.since_hp_drop_s < cfg.buy_need_peace_s) return false;              // 刚掉血
@@ -536,8 +536,8 @@ bool buy_ammo_allowed(const Observation& obs, const Config& cfg)  // obs — 观
 // 副作用：无。
 bool buy_hp_allowed(const Observation& obs, const Config& cfg)  // obs — 观测；cfg — 配置
 {
-  if (obs.tactical.purchase_busy || obs.tactical.out_of_combat != 1 || obs.tactical.remote_hp_times < 0 ||
-      obs.tactical.remote_hp_times >= 15) return false;
+  if (obs.tactical.purchase_busy || obs.tactical.out_of_combat != 1 ||
+      obs.tactical.remote_hp_times < 0) return false;
   const double ratio = obs.hp / std::max(1.0, obs.hp_max);
   if (ratio >= cfg.hp_buy_ratio) return false;
   const double cost = 50.0 + std::ceil(std::clamp(obs.t_match_s, 0.0, 420.0) / 60.0 * 20.0);

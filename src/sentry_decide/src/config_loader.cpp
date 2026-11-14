@@ -228,8 +228,6 @@ void parse_topic_map(const YAML::Node& n, const std::string& what, TopicMap& t)
   gets("aim_cmd", t.aim_cmd);
   gets("aim_view", t.aim_view);
   gets("aim_targets", t.aim_targets);
-  gets("buy_ammo", t.buy_ammo);
-  gets("buy_hp", t.buy_hp);
   gets("radar", t.radar);
   gets("radar_frame_id", t.radar_frame_id);  // 不是话题名，是 frame_id，同样允许覆盖
   gets("data_source", t.data_source);

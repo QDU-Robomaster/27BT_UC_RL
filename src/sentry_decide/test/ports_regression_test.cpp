@@ -1,3 +1,4 @@
+#include "sentry_decide/referee_executor.hpp"
 // ports 回归测试（新架构）：裁判唯一入口 /referee/summary（RefereeSummary）。
 // 验证：阵营校验、NAV 标定、总话题灌入后的裁判快照/前哨/哨兵信息/队友位置、
 //       雷达序号推进、视觉雷达被 typed 源压制、购买计数与守卫、折叠 UInt8、
@@ -36,7 +37,8 @@ int main(int argc, char** argv) {
     nav_transform.dx = 10; nav_transform.dy = 2; nav_transform.dyaw_deg = 90;
     ports.configure_navigation_frame(nav_transform);
     blue_ports.configure_navigation_frame(nav_transform);
-    rclcpp::executors::SingleThreadedExecutor ex; ex.add_node(node);
+    auto executor_a = std::make_shared<RefereeExecutor>();
+    rclcpp::executors::SingleThreadedExecutor ex; ex.add_node(node); ex.add_node(executor_a);
     auto spin = [&](int ms) {
       auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
       do { ex.spin_some(); std::this_thread::sleep_for(2ms); } while (std::chrono::steady_clock::now() < end);
@@ -52,10 +54,11 @@ int main(int argc, char** argv) {
     auto goal_sub = node->create_subscription<geometry_msgs::msg::PoseStamped>(
         cfg.nav_goal_topic, 10,
         [&](geometry_msgs::msg::PoseStamped::SharedPtr m) { goal = *m; got_goal = true; });
-    int purchases = 0; rm2027_interfaces::msg::SentryCommand purchase;
-    auto sub = node->create_subscription<rm2027_interfaces::msg::SentryCommand>(
-        "/ref_tx", 10,
-        [&](rm2027_interfaces::msg::SentryCommand::SharedPtr m) { ++purchases; purchase = *m; });
+    int purchases = 0; rm2027_interfaces::msg::RefereeIntent purchase;
+    auto sub = node->create_subscription<rm2027_interfaces::msg::RefereeIntent>(
+        "/referee/intent", 10,
+        [&](rm2027_interfaces::msg::RefereeIntent::SharedPtr m) { ++purchases; purchase = *m; });
+    auto resultpub = node->create_publisher<rm2027_interfaces::msg::RefereeResult>("/referee/result", 10);
     spin(150);
 
     // ---------------------------------------------------------------- 总话题基线
@@ -240,14 +243,19 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------------- 购买
     check(!ports.buy_ammo(37), "remote ammo only in 100-round units");
-    check(ports.buy_ammo(100), "submit remote purchase"); spin(30);
-    check(purchases > 0 && purchase.buy_bullet_num == 100 &&
-              purchase.remote_buy_bullet_times == 1 && purchase.remote_buy_hp_times == 0,
-          "count plus one, absolute bullet total");
-    check(!ports.buy_ammo(100) && !ports.buy_hp(1), "pending purchase blocks duplicates");
-    s.exchanged_bullet_times = 1;  // 服务器回读计数追平 → 确认
-    refpub->publish(s); spin(250);
-    check(!ports.buy_hp(1), "effect delay after count acknowledgment");
+    check(ports.buy_ammo(100), "queue A remote ammo intent");
+    check(!ports.buy_ammo(100), "same-slot pending request blocks duplicate");
+    ports.referee_client()->submit_pending(); spin(30);
+    check(purchases == 1 && purchase.operation == rm2027_interfaces::msg::RefereeIntent::REMOTE_AMMO &&
+              purchase.request_id != 0, "business intent has ID, not bridge cumulative command");
+    ports.referee_client()->submit_pending(); spin(30);
+    check(purchases == 1, "submitted intent is not published again by each tree tick");
+    rm2027_interfaces::msg::RefereeResult result;
+    result.request_id = purchase.request_id;
+    result.operation = purchase.operation;
+    result.status = rm2027_interfaces::msg::RefereeResult::SUCCEEDED;
+    resultpub->publish(result); spin(30);
+    check(ports.buy_hp(1), "A result releases slot immediately without six-second wait");
 
     // ---------------------------------------------------------------- referee_alive
     s.referee_alive = false;

@@ -80,8 +80,6 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
   //   spin_pub_      Float32      小陀螺目标角速度，rad/s
   //   gimbal_pub_    Float32MultiArray(9) 云台目标角 rol,pit,yaw + 一二阶导（当前决策层不主动发）
   //   fold_pub_      UInt8        折叠指令（0 保持 / 1 折叠 / 2 展开）
-  //   buy_ammo_pub_  Int32        买弹意图，单位「发」
-  //   buy_hp_pub_    Int32        买血意图，单位「点」
   //   aim_pub_       Int32MultiArray(4) 自瞄指令 [type, id, fire, free_fire]
   //
   // 先按顺序登记所有链路（出 → 入），这样 /sentry/iface_status 里的表格顺序是固定的，
@@ -94,8 +92,6 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
   register_link("gimbal_target", cfg_.gimbal_target_topic,
                 "std_msgs/msg/Float32MultiArray", true);
   register_link("fold_cmd", cfg_.fold_cmd_topic, "std_msgs/msg/UInt8", true);
-  register_link("buy_ammo", cfg_.buy_ammo_topic, "std_msgs/msg/Int32", true);
-  register_link("buy_hp", cfg_.buy_hp_topic, "std_msgs/msg/Int32", true);
   register_link("aim_cmd", cfg_.aim_cmd_topic, "std_msgs/msg/Int32MultiArray", true);
   register_link("nav_status", cfg_.nav_status_topic, "std_msgs/msg/Int32", false);
   register_link("odom", cfg_.odom_topic, "nav_msgs/msg/Odometry", false);
@@ -142,11 +138,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
   gimbal_pub_ =
       node_->create_publisher<std_msgs::msg::Float32MultiArray>(cfg_.gimbal_target_topic, 10);
   fold_pub_ = node_->create_publisher<std_msgs::msg::UInt8>(cfg_.fold_cmd_topic, 10);
-  buy_ammo_pub_ = node_->create_publisher<std_msgs::msg::Int32>(cfg_.buy_ammo_topic, 10);
-  buy_hp_pub_ = node_->create_publisher<std_msgs::msg::Int32>(cfg_.buy_hp_topic, 10);
+  referee_client_ = std::make_shared<RefereeClient>(*node_);
   aim_pub_ = node_->create_publisher<std_msgs::msg::Int32MultiArray>(cfg_.aim_cmd_topic, 10);
-  purchase_pub_ = node_->create_publisher<rm2027_interfaces::msg::SentryCommand>("/ref_tx", 10);
-  purchase_timer_ = node_->create_wall_timer(std::chrono::milliseconds(200), [this]() { service_purchase(); });
 
   // 订阅导航状态。m — 导航侧回报的状态码（Int32）。
   // 副作用：加锁更新 nav_state_（kGoalIdle/kGoalRunning/kGoalSuccess/kGoalFailure）。
@@ -221,18 +214,16 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         fold_state_ = m->data;
       }));
 
-  // 裁判总话题：桥自串口 sentry_ref 纯搬运的唯一 ROS 镜像（rm2027_interfaces/RefereeSummary）。
-  // 本回调是裁判/雷达/前哨数据的唯一入口，把总话题字段灌进 ref_ 快照与各本地镜像
+  // 业务观测经A的/referee/state；人工点兼容入口另订阅桥总话题。
+  // 本回调从A的/referee/state读取裁判/雷达/前哨业务数据，把总话题字段灌进 ref_ 快照与各本地镜像
   // （镜像字段名沿用旧 typed 消息，下游读取零改动）。桥不做任何新鲜度/合法性判断，
   // referee_alive=false 时本层把 ref_.valid 压 false，由决策侧 Guard 降级。
-  register_link("referee", cfg_.referee_topic, "rm2027_interfaces/msg/RefereeSummary", false);
-  subscriptions_.push_back(node_->create_subscription<rm2027_interfaces::msg::RefereeSummary>(
-      cfg_.referee_topic, rclcpp::QoS(1),
-      [this](rm2027_interfaces::msg::RefereeSummary::SharedPtr m) {
+  register_link("referee", cfg_.referee_state_topic, "rm2027_interfaces/msg/RefereeState", false);
+  subscriptions_.push_back(node_->create_subscription<rm2027_interfaces::msg::RefereeState>(
+      cfg_.referee_state_topic, rclcpp::QoS(1),
+      [this](rm2027_interfaces::msg::RefereeState::SharedPtr m) {
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("referee");
-        summary_ = *m;
-        have_summary_ = true;
         const bool alive = m->referee_alive;
         const bool red = cfg_.own_faction == 1;
 
@@ -254,7 +245,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         ref_.enemy_outpost_hp = red ? m->outpost_b_hp : m->outpost_r_hp;
         ref_.valid = alive && !(guard_enabled_ && sim_source_seen_);
 
-        // ---- 血量镜像（0x0003） ----
+        // ---- 血量镜像 ----
         robot_hp_.ally_1_robot_hp = m->ally_1_hp;
         robot_hp_.ally_3_robot_hp = m->ally_3_hp;
         robot_hp_.ally_4_robot_hp = m->ally_4_hp;
@@ -268,7 +259,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         robot_hp_.enemy_control_degree = m->enemy_control_degree;
         have_robot_hp_ = alive;
 
-        // ---- 场地事件镜像（0x0101） ----
+        // ---- 场地事件镜像 ----
         field_event_.supply_zone_active = m->supply_zone_active;
         field_event_.small_energy_state = m->small_energy_state;
         field_event_.big_energy_state = m->big_energy_state;
@@ -286,7 +277,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         field_event_.base_r_control = m->base_r_control;
         field_event_.base_b_control = m->base_b_control;
 
-        // ---- RFID 镜像（0x0209，固件点位名） ----
+        // ---- RFID 镜像 ----
         rfid_.supply_zone_own = m->own_blood_supply_unoverlapping || m->own_blood_supply_overlapping;
         rfid_.base_gain_r = m->base_gain_r_state == 1;
         rfid_.base_gain_b = m->base_gain_b_state == 1;
@@ -295,7 +286,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         rfid_.outpost_r = m->outpost_gain_r_state == 1;
         rfid_.outpost_b = m->outpost_gain_b_state == 1;
 
-        // ---- 己方地面机器人位置镜像（0x020B） ----
+        // ---- 己方地面机器人位置镜像 ----
         ground_pos_.heavy_engineer.x = m->heavy_x;  // 2027 第 0 槽=重装
         ground_pos_.heavy_engineer.y = m->heavy_y;
         ground_pos_.standard_3.x = m->standard_3_x;
@@ -304,11 +295,11 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         ground_pos_.standard_4.y = m->standard_4_y;
         ground_pos_.valid = alive;
 
-        // ---- 弹量与金币镜像（0x0208） ----
+        // ---- 弹量与金币镜像 ----
         allowance_.projectile_allowance_17mm = m->bullet_17_remain;
         allowance_.remaining_gold_coin = m->remaining_gold_coin;
 
-        // ---- 哨兵信息镜像（0x020D） ----
+        // ---- 哨兵信息镜像 ----
         sentry_info_.exchanged_projectile_allowance = m->exchanged_bullet_num;
         sentry_info_.remote_allowance_exchange_times = m->exchanged_bullet_times;
         sentry_info_.remote_hp_exchange_times = m->exchanged_blood_times;
@@ -327,21 +318,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.strengthened_defence_remain_s = m->strengthened_defence_remain_s;
         sentry_info_.strengthened_move_remain_s = m->strengthened_move_remain_s;
 
-        // ---- 操作手指点（0x0303 常驻：只有值变化才算新指令，since_s 记变化时刻） ----
-        {
-          const bool op_valid = alive && (m->map_target_x != 0.0f || m->map_target_y != 0.0f);
-          const double op_x = m->map_target_x;
-          const double op_y = m->map_target_y;
-          if (op_valid != op_cmd_.valid || op_x != op_cmd_.x || op_y != op_cmd_.y)
-          {
-            op_cmd_.valid = op_valid;
-            op_cmd_.x = op_x;
-            op_cmd_.y = op_y;
-            op_cmd_.since_s = now_s();
-          }
-        }
-
-        // ---- 前哨状态镜像（HP 来自 0x0003 真值，四态/激活计时来自 0x0311） ----
+        // ---- 前哨状态镜像（HP、四态及激活计时均来自A具名业务字段） ----
         have_outpost_status_ = alive;
         outpost_status_.source_age_ms = 0;
         outpost_status_.activation_source_age_ms = m->cc_age_ms;
@@ -358,7 +335,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         outpost_status_.outpost_r_activation_time_s = m->r_mechanism_time;
         outpost_status_.outpost_b_activation_time_s = m->b_mechanism_time;
 
-        // ---- 雷达（0x0301 快照；序号前进才算一帧新雷达样本） ----
+        // ---- 雷达 ----
         constexpr int roles[4] = {1, 3, 4, 7};
         constexpr int slots[4] = {0, 1, 2, 4};
         const int base = red ? 100 : 0;
@@ -414,6 +391,28 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
           radar_received_valid_ = true;
         }
         radar_typed_active_ = true;
+      }));
+
+  // B尚未迁移：只从桥总话题保留人工导航点兼容入口，业务观测全部经过A。
+  subscriptions_.push_back(node_->create_subscription<rm2027_interfaces::msg::RefereeSummary>(
+      cfg_.referee_topic, rclcpp::QoS(1),
+      [this](rm2027_interfaces::msg::RefereeSummary::SharedPtr m) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        const bool alive = m->referee_alive;
+        // ---- 操作手指点 ----
+        {
+          const bool op_valid = alive && (m->map_target_x != 0.0f || m->map_target_y != 0.0f);
+          const double op_x = m->map_target_x;
+          const double op_y = m->map_target_y;
+          if (op_valid != op_cmd_.valid || op_x != op_cmd_.x || op_y != op_cmd_.y)
+          {
+            op_cmd_.valid = op_valid;
+            op_cmd_.x = op_x;
+            op_cmd_.y = op_y;
+            op_cmd_.since_s = now_s();
+          }
+        }
+
       }));
 
   // 自瞄跟踪列表（方案 A：由自瞄进程把 target_frame 序列化到 ROS）
@@ -579,103 +578,28 @@ double RosPorts::gimbal_relative()
 
 // ------------------------------------------------------------------ 云台
 // 云台由自瞄进程控制，决策层不下发云台指令；这里只建了 gimbal_pub_，没有对外接口。
-// ------------------------------------------------------------------ 买弹
-// 契约：/sentry/buy_ammo (std_msgs/Int32, 发数)。真正下单由裁判/客户端实现，
-// 远程兑换有延迟（~6 s），这里只发一次意图。
-
-// 请求买弹（只发意图，不等结果）。
-// 参数：
-//   rounds — 买弹发数，正整数，单位「发」；一次调用发一次完整意图
-// 返回：true 表示意图已发出；到账与否要之后再读 referee() 里的 coins / shots
-// 副作用：发布 Int32 到 /sentry/buy_ammo（话题名写死，不走 cfg）
-bool RosPorts::buy_ammo(int rounds)  // rounds — 买弹发数
+// 购买只排入应用持有的A客户端，实际发布由常驻A接口子树驱动。
+bool RosPorts::buy_ammo(int rounds)
 {
-  if (!request_purchase(true, rounds)) return false;
-  std_msgs::msg::Int32 msg;
-  msg.data = rounds;
-  buy_ammo_pub_->publish(msg);
-  note_tx("buy_ammo");
-  return true;
+  const bool accepted = request_purchase(true, rounds);
+  return accepted;
 }
 
-// 请求买血（只发意图，不等结果）。
-// 参数：
-//   hp — 买血点数，正整数，单位「点」血量
-// 返回：true 表示意图已发出；实际到账有 ~6 s 延迟，靠 referee() 的 hp 观察
-// 副作用：发布 Int32 到 /sentry/buy_hp（话题名写死，不走 cfg）
-bool RosPorts::buy_hp(int hp)  // hp — 买血点数
+bool RosPorts::buy_hp(int hp)
 {
-  if (!request_purchase(false, hp)) return false;
-  std_msgs::msg::Int32 msg;
-  msg.data = hp;
-  buy_hp_pub_->publish(msg);
-  note_tx("buy_hp");
-  return true;
+  const bool accepted = request_purchase(false, hp);
+  return accepted;
 }
 
-// ------------------------------------------------------------------ 折叠
-
-// 下发云台折叠/展开指令（过洞五段流程里由行为树调用）。
-// 参数：
-//   fold — true 折叠（云台压低躲过横梁）/ false 展开（恢复常规高度）
-// 返回：true 表示指令已发出；只是「发出去」，真实状态要轮询 fold_state()
-// 副作用：发布 UInt8 到 cfg_.fold_cmd_topic（1 = 折叠，2 = 展开）；不改本地的 fold_state_
 bool RosPorts::request_purchase(bool ammo, int amount)
 {
-  std::lock_guard<std::mutex> lock(mtx_);
   if ((ammo && amount != 100) || (!ammo && amount != 1)) return false;
-  if (purchase_pending_ || now_s() < purchase_ready_s_ ||
-      input_age_locked("referee") > cfg_.ref_stale_ms ||
-      input_age_locked("referee") + ref_.source_age_ms > cfg_.ref_stale_ms ||
-      !ref_.valid || ref_.game_progress != 4 || ref_.hp <= 0 ||
-      (guard_enabled_ && sim_source_seen_) || !sentry_info_.out_of_combat) return false;
-  const int count = ammo ? sentry_info_.remote_allowance_exchange_times : sentry_info_.remote_hp_exchange_times;
-  const int cost = ammo ? 150 : 50 + static_cast<int>(std::ceil(std::clamp(420.0 - ref_.stage_remain_s, 0.0, 420.0) / 3.0));
-  if (count >= 15 || ref_.coins < cost ||
-      (ammo && sentry_info_.team_allowance_exchangeable < 100)) return false;
-  purchase_command_ = rm2027_interfaces::msg::SentryCommand{};
-  purchase_command_.buy_bullet_num = sentry_info_.exchanged_projectile_allowance;
-  purchase_command_.remote_buy_bullet_times = sentry_info_.remote_allowance_exchange_times + (ammo ? 1 : 0);
-  purchase_command_.remote_buy_hp_times = sentry_info_.remote_hp_exchange_times + (ammo ? 0 : 1);
-  // posture=0 asks the bridge to preserve the authoritative current posture.
-  purchase_pending_ = true;
-  purchase_ammo_ = ammo;
-  purchase_started_s_ = now_s();
-  purchase_ready_s_ = purchase_started_s_ + 6.0;
-  purchase_pub_->publish(purchase_command_);
-  return true;
+  RefereeClient::Intent intent;
+  intent.operation = ammo ? RefereeClient::Intent::REMOTE_AMMO : RefereeClient::Intent::REMOTE_HP;
+  return referee_client_->enqueue(intent).has_value();
 }
 
-void RosPorts::service_purchase()
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  if (!purchase_pending_) return;
-  const bool fresh = ref_.valid && input_age_locked("referee") + ref_.source_age_ms <= cfg_.ref_stale_ms;
-  if (fresh && ref_.game_progress != 4)
-  {
-    purchase_pending_ = false;
-    purchase_ready_s_ = 0.0;
-    return;
-  }
-  if (input_age_locked("referee") <= cfg_.ref_stale_ms)
-  {
-    const bool confirmed = purchase_ammo_
-        ? sentry_info_.remote_allowance_exchange_times >= purchase_command_.remote_buy_bullet_times
-        : sentry_info_.remote_hp_exchange_times >= purchase_command_.remote_buy_hp_times;
-    if (confirmed)
-    {
-      purchase_pending_ = false;
-      // Count acknowledgment can precede the six-second effect delay.
-      purchase_ready_s_ = now_s() + 6.0;
-      return;
-    }
-  }
-  if (fresh && ref_.game_progress == 4 && ref_.hp > 0 &&
-      !(guard_enabled_ && sim_source_seen_) && now_s() - purchase_started_s_ <= 12.0)
-    purchase_pub_->publish(purchase_command_);
-  // On timeout keep the pending latch: never skip an unacknowledged counter.
-}
-
+// 折叠仍沿用现有接口，后续交由B迁移。
 bool RosPorts::fold_set(bool fold)  // fold — true 折叠 / false 展开
 {
   std_msgs::msg::UInt8 msg;
@@ -918,7 +842,7 @@ TacticalState RosPorts::tactical_state()
   std::lock_guard<std::mutex> lock(mtx_);
   TacticalState t;
   t.faction = cfg_.own_faction;
-  t.purchase_busy = purchase_pending_ || now_s() < purchase_ready_s_;
+  t.purchase_busy = referee_client_->busy();
   if (guard_enabled_ && sim_source_seen_) return t;
   const auto fresh = [&](const char* name) { return input_age_locked(name) <= cfg_.ref_stale_ms; };
   const bool red = cfg_.own_faction == 1;
@@ -1049,7 +973,7 @@ double RosPorts::own_base_hp()
 // 读己方前哨的阵地控制度。
 // 做什么：取 /referee/summary 第 11 个元素（可选字段）。
 // 参数：无
-// 返回：控制度（量纲以裁判协议 0x0101 的定义为准）；-1 = 未知
+// 返回：控制度（量纲以业务接口定义为准）；-1 = 未知
 // 副作用：无，只加锁读
 double RosPorts::own_control_deg()
 {

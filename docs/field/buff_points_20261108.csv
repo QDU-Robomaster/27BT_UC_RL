@@ -1,7 +1,0 @@
-id,area,name,official_area_number,x,y,region,zone,inside_recorded_polygon
-201,red_outpost,己侧前哨,9,11.15,4.43,mid,retake,True
-203,blue_outpost,对侧前哨,9,16.85,10.57,mid,outpost,True
-205,red_fortress,己方堡垒,7,6.571,7.5,own_low,defend,True
-207,blue_fortress,对方堡垒,7,21.429,7.5,enemy_low,harass,True
-210,red_base,己方基地,6,3.95,8.0,own_low,defend,True
-212,blue_base,对方基地,6,24.05,7.0,enemy_low,harass,True

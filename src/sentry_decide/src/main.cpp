@@ -12,6 +12,9 @@
 //   掩码       — 变长整数数组，告诉 RL 这一帧哪些动作是合法的
 #include <sstream>
 #include <ament_index_cpp/get_package_share_directory.hpp>
+#include "sentry_decide/application.hpp"
+#include "sentry_decide/referee_executor.hpp"
+#include <std_srvs/srv/trigger.hpp>
 #include <behaviortree_cpp/bt_factory.h>
 #include <rclcpp/rclcpp.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
@@ -153,8 +156,6 @@ public:
     rcfg.aim_cmd_topic = tm.aim_cmd;
     rcfg.aim_view_topic = tm.aim_view;
     rcfg.aim_targets_topic = tm.aim_targets;
-    rcfg.buy_ammo_topic = tm.buy_ammo;
-    rcfg.buy_hp_topic = tm.buy_hp;
     rcfg.radar_topic = tm.radar;
     rcfg.radar_frame_id = tm.radar_frame_id;
     rcfg.data_source_topic = tm.data_source;
@@ -233,9 +234,33 @@ public:
     };
 
     register_nodes(factory_, ctx_);                    // 注册本包所有 BT 节点，共享同一 ctx_
+    register_application_nodes(factory_, ctx_, ros_ports_->referee_client());
     factory_.registerBehaviorTreeFromFile(tree_file);  // 从 xml 载入树定义
     // 每帧数据只存于 BT 原生黑板；节点端口与日志读取同一份 obs/mask/decision。
-    tree_ = factory_.createTree("Main", create_blackboard());  // 树 ID 与 XML 保持一致
+    decision_host_ = std::make_shared<DecisionTreeHost>(factory_, ctx_, ros_ports_->referee_client());
+    decision_host_->load("Decision");
+    std::weak_ptr<DecisionTreeHost> weak_host = decision_host_;
+    ctx_->tick_decision = [weak_host]() {
+      auto host = weak_host.lock();
+      if (!host) throw std::logic_error("decision host expired");
+      return host->tick();
+    };
+    ctx_->halt_decision = [weak_host]() {
+      if (auto host = weak_host.lock()) host->halt();
+    };
+    tree_ = factory_.createTree("Main", decision_host_->root_blackboard());
+    reload_service_ = create_service<std_srvs::srv::Trigger>("/sentry/reload_decision_tree",
+        [this](const std_srvs::srv::Trigger::Request::SharedPtr,
+               std_srvs::srv::Trigger::Response::SharedPtr response) {
+          try {
+            decision_host_->load("Decision");
+            response->success = true;
+            response->message = "decision_epoch=" + std::to_string(decision_host_->epoch());
+          } catch (const std::exception& e) {
+            response->success = false;
+            response->message = e.what();
+          }
+        });  // 树 ID 与 XML 保持一致
 
     // schema 哈希话题：transient_local + QoS 1，让晚加入的 RL 侧也能拿到最后一条
     hash_pub_ = create_publisher<std_msgs::msg::String>(
@@ -261,7 +286,8 @@ public:
           if (msg->data.size() != 13 || msg->data[0] < -1 || msg->data[1] < -1 ||
               msg->data[2] < 0 || msg->data[2] > 2 || msg->data[3] < 0 || msg->data[3] > 65535 ||
               msg->data[6] != 0 || msg->data[7] != 0 || msg->data[8] != 0 || msg->data[9] != 0 ||
-              msg->data[10] < 0) return;
+              msg->data[10] < 0 ||
+              static_cast<uint32_t>(msg->data[10]) <= ctx_->rl_min_seq) return;
           for (int i : {4, 5, 11, 12}) if (msg->data[i] < 0 || msg->data[i] > 1) return;  // 长度不够，整帧丢弃
           std::lock_guard<std::mutex> lock(ctx_->rl_mtx);  // 与 tick 线程互斥
           ctx_->rl.target_point = msg->data[0];           // 目标点 id，-1 = 原地保持
@@ -345,6 +371,7 @@ private:
     {
       timer_->cancel();
       tree_.haltTree();
+      decision_host_->halt();
       ctx_->ports->nav_cancel();
       ctx_->ports->aim_set(0, 0, false, false);
       ctx_->ports->base_spin(0.0);
@@ -431,7 +458,7 @@ private:
   void log_decision(double now_s)  // now_s — 当前时刻，单位 s
   {
     if (!ctx_) return;
-    const auto blackboard = tree_.rootBlackboard();
+    const auto blackboard = decision_host_->decision_blackboard();
     const Observation observation = blackboard->get<Observation>("obs");
     const Mask mask = blackboard->get<Mask>("mask");
     const Decision fallback = blackboard->get<Decision>("fallback");
@@ -540,6 +567,8 @@ private:
   std::shared_ptr<Context> ctx_;         // 长期上下文：配置、接口、计划状态、RL 缓存
   std::shared_ptr<RosPorts> ros_ports_;  // 端口适配层：唯一的数据进出口（恒非空）
   BT::BehaviorTreeFactory factory_;      // BT 节点工厂：注册节点 + 从 xml 建树
+  std::shared_ptr<DecisionTreeHost> decision_host_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reload_service_;
   BT::Tree tree_;                        // 主行为树，每 tick 调一次 tickOnce()
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr obs_pub_;   // 观测发布
   rclcpp::Publisher<std_msgs::msg::Int32MultiArray>::SharedPtr mask_pub_;    // 掩码发布
@@ -571,7 +600,14 @@ int main(int argc, char** argv)  // argv — 命令行参数
   try
   {
     // spin 会一直阻塞到 Ctrl-C 或 rclcpp::shutdown；节点构造失败会抛到这里
-    rclcpp::spin(std::make_shared<DecideNode>());
+    auto decision = std::make_shared<DecideNode>();
+    // 主程序的 __node 重命名不能把内部A也改成同名节点。
+    auto referee = std::make_shared<sentry_decide::RefereeExecutor>(
+        rclcpp::NodeOptions().use_global_arguments(false));
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(decision);
+    executor.add_node(referee);
+    executor.spin();
   }
   catch (const std::exception& e)
   {
