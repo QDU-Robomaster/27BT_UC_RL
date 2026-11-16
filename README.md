@@ -1,12 +1,16 @@
 # 02 A / B / C执行器与完成状态
 
-更新日期：2026-11-14。仓库只保留三份项目文档：[通信约定](docs/communication_design.md)、本文、[实施规划](docs/roadmap.md)。本文区分已实现代码与待实现目标；规划顺序以第三份为准。
+更新日期：2026-11-16。三份项目总览文档为：[通信约定](docs/communication_design.md)、本文、[实施规划](docs/roadmap.md)。本文区分已实现代码与待实现目标；规划顺序以第三份为准。
+
+## 后续修改边界
+
+用户已于2026-11-16明确要求：非用户明确要求，不得更改转接桥与A、B执行器。长期协作指令及范围见根目录 [AGENTS.md](AGENTS.md)。本次提交仅收录此前授权完成的B实现。
 
 ## 系统职责与当前结构
 
 电控处理裁判系统通信，向上位机提供具名业务数值。`ros2_libxr`只做LibXR↔ROS 2转发。决策选择任务并生成意图，A负责购买和姿态执行，B负责导航及完整过洞，C负责自瞄适配。复活由电控自动处理。
 
-目标结构是常驻应用并行推进决策与A/B/C接口子树，切换模式只替换决策子树，公共状态和执行器实例持续存在。当前已落地如下：
+决策与A由统一程序长期持有；B为独立常驻节点，自带行为树与tick。切换或重建决策子树保留执行器实例。C仍待迁移。当前结构如下：
 
 ```text
 Main（常驻，trees/main.xml）
@@ -14,7 +18,8 @@ Main（常驻，trees/main.xml）
     ├── TickDecisionSubTree → DecisionTreeHost持有的Decision
     │   ├── 比赛门控、规则任务、旧RL仲裁与Guard
     │   ├── PrepareRefereeIntent → A客户端
-    │   └── 旧NavAction / TunnelAction / AimAction（待迁移）
+    │   ├── NavigateToTarget → B 的 NavigationTarget action
+    │   └── 旧AimAction（C待迁移）
     └── KeepRunningUntilFailure
         └── ForceSuccess
             └── RefereeExecutorSubTree
@@ -28,7 +33,7 @@ Main（常驻，trees/main.xml）
 |---|---|---|
 | 桥 | 具名字段转发、335字节快照、两项远程uint16次数、折叠转发 | 电控配套与实机联合验收 |
 | A | 消息、三槽FIFO、去重、常驻发送、结果判定、树接线、旧采购迁移 | 结果驱动的策略消费、主动姿态/增益点购买的业务接线及实机收尾 |
-| B | 保留既有导航/过洞实现作为迁移基础 | 独立B子树、意图与结果、操作手接管、常驻物理状态 |
+| B | 独立节点和执行树、Nav2 action、判区与过洞、操作手接管、成功/取消终态 | 实车定位标定、导航与机构联合验收 |
 | 半RL | 保留旧观测、模型及规则基础 | 独立权限、互斥模式与生命周期基本框架 |
 | 完整RL | 保留旧模型通路作为迁移基础 | 独立完整信息权限、任务/路线及交接基本框架 |
 | C | 保留旧AimAction和ROS适配 | 最终本地LibXR契约与轻量适配；排最后 |
@@ -102,17 +107,25 @@ safe购买标志 → PrepareRefereeIntent → RosPorts::buy_ammo/buy_hp
 ros2 service call /sentry/reload_decision_tree std_srvs/srv/Trigger '{}'
 ```
 
-这是当前Decision重建验证入口，返回decision_epoch，不是完整/半RL模式选择服务。过洞锁有效时暂时拒绝替换，待B常驻迁移后再实现统一交接。
+这是当前Decision重建验证入口，返回decision_epoch，不是完整/半RL模式选择服务。B独立持有过洞进度；重建决策不会取消B目标，也不再因过洞拒绝重建。
 
 ## B：导航与完整过洞
 
-B的已确认输入方向为`NavigationIntent{source, request_id, goal_point_id, route_point_ids[]}`：决策给目标点ID及有序途经点ID，不给洞ID；操作手坐标由B从桥直接接收。最终ROS消息、路由策略和细节需在B阶段冻结。
+B已实现为独立常驻节点 `navigation_executor_node`，执行树为 [navigation_executor.xml](src/sentry_decide/trees/navigation_executor.xml)。已确认的完整设计放在包内 [NAVIGATION_EXECUTOR_PLAN.md](src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)，几何数据的唯一真源位于 [config/geometry](src/sentry_decide/config/geometry/)，不放docs。
 
-B承担点ID查表、场地坐标转NAV、过洞路线推导、入口对正、折叠确认、中心穿越、出口对正、停车展开确认及任务结果。跨区必须走合法洞，不能直连穿越。路径规划与速度闭环属于导航，决策层不直接发速度。
+决策只通过 `/navigation_executor/navigate` 提交最终点ID与有序途经点ID。途经点ID逐个作为普通导航目标；洞中心只用于Nav2的 `NavigateThroughPoses` 中间位。B订阅map系位姿，红蓝转换后自行判区；所有跨区路线都走洞，同侧低区到高区必须经mid。
 
-对外状态方向为IDLE/RUNNING/SUCCEEDED/FAILED/SUPERSEDED，按request_id对应，不暴露内部阶段。操作手优先级最高；洞中不换任务，操作手和决策分别保留最新待处理请求，覆盖过期目标。出口对正、停车、展开确认后才能交接。操作手完成后是否恢复旧决策目标等边界在B阶段确认，不擅自补策略。
+过洞顺序由行为树表达：本侧对正点到达成功→折叠并等确认→一次提交[中心,对侧对正点]→到达成功→展开并等确认。导航成功就代表到点且停住，B不另等停稳、不发速度。折叠/展开未确认时保持等待，phase=2，不回退、不重试、不自行放弃。
 
-当前`NavAction`、`TunnelAction`、操作手点读取和旧ROS适配仍在Decision内，独立NavigationExecutor子树尚不存在。不能将旧过洞测试当作新B验收通过。
+操作手优先；人工任务期间决策只保留最新请求，持续RUNNING。洞中新点只暂存，当前洞到对侧对正点并展开确认后才换。人工点到达后连续脱战满10秒交还，交战则重计；无60秒超时。交还后重新提交最新决策点给导航，不能拿人工到点替决策报告成功。
+
+B只有成功和取消两个action终态，Result为空；非法最终点或途经点ID在接受阶段拒绝。决策等待节点只返回RUNNING或SUCCESS，没有失败分支。决策换点或比赛结束是取消。B发布phase（0空闲/1普通/2过洞/3人工），供决策在洞中禁火。
+
+独立启动（与决策指定同一阵营和配置；实车标定前保留nav_to_field.enabled=false）：
+
+```bash
+ros2 run sentry_decide navigation_executor_node --ros-args -p own_team:=red -p config:=/home/chengdong/27BT-UC/src/sentry_decide/config/decision.yaml
+```
 
 ## C：自瞄轻量适配
 
@@ -133,7 +146,8 @@ C的目标是将完整RL的允许开火、指定对象/自由选择、目标类�
 | 意图/结果客户端 | [referee_client.cpp](src/sentry_decide/src/referee_client.cpp) |
 | A发送、队列、判定 | [referee_executor.cpp](src/sentry_decide/src/referee_executor.cpp) |
 | 桥字段与转发 | [referee_pack.hpp](src/ros2_libxr/include/ros2_libxr/referee_pack.hpp)、[bridge_node.cpp](src/ros2_libxr/src/bridge_node.cpp) |
-| 点位/洞及部署配置 | [decision.yaml](src/sentry_decide/config/decision.yaml) |
+| B执行树与ROS接线 | [navigation_executor.xml](src/sentry_decide/trees/navigation_executor.xml)、[navigation_ros.cpp](src/sentry_decide/src/navigation_ros.cpp) |
+| 点位/洞与区域真源 | [geometry](src/sentry_decide/config/geometry/)，[decision.yaml](src/sentry_decide/config/decision.yaml)引用此目录 |
 
 ROS 2 Jazzy：
 
@@ -147,8 +161,4 @@ colcon test-result --verbose
 
 统一程序用`ros2 run sentry_decide sentry_decide_node`，部署前需核对人工阵营和导航标定配置。独立`referee_executor_node`只用于单独调试，不能与统一程序同时启动A。桥按[bridge.launch.py](src/ros2_libxr/launch/bridge.launch.py)及[bridge.yaml](src/ros2_libxr/config/bridge.yaml)启动。
 
-本轮代码验证：三个包已编译；最新sentry_decide构建通过，11项测试全通过，工作区累计13项结果零失败，`git diff --check`通过。覆盖A大次数/溢出/FIFO/去重/迟到反馈、实际Main XML、A独立发送、树重建、旧结果隔离、公共状态与采购节拍保留、未提交请求丢弃及洞中拒绝重建。尚未完成实机扣费、折叠、导航、自瞄和三模式联合验收，正式训练继续暂停。
-
-三份文档的本地链接及内嵌电控结构体C11/C++17检查通过。首次DeepSeek文档复核使用`timeout --signal=TERM --kill-after=5s 120s pnpm dsh --profile headless`，因120秒外层限时退出124，未形成结论。随后使用`timeout --signal=TERM --kill-after=5s 1800s pnpm dsh --profile headless`完成只读复核，核对README与通信约定中A执行器、队列/结果、树重建及通信字段并对照实现，未修改文件；待实现的规划项未纳入本次复核。
-
-复核提出的三处已逐项澄清：电控保证基础姿态1..3且开局默认移动，零姿态仅属违约输入测试；超时后A停止维持旧目标，空闲字段恢复回读，但此前请求仍可能迟到成功；参数拒绝时失败报告的target_value为0，表示未生成有效目标，容量极值测试不代表实际比赛次数。这三处按上述接口前提与现有行为说明，不再统称为三个待修代码缺陷；本次澄清未修改代码。
+B软件验收包含18个离线流程场景、真实ROS action测试、决策位姿/阵营/重建集成测试及45点几何核验。本次依赖构建成功，工作区记录15项测试零失败，45点/6洞核验一致，git diff --check通过；软件桩不代表实车导航、机构或电控已验收。实机联合验收和三模式迁移仍待完成，正式训练保持暂停。

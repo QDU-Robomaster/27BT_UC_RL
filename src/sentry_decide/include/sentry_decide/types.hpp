@@ -144,18 +144,9 @@ struct Operation
 
 // Decision — 高层决策的一帧，也就是 RL 的输出格式：13 个整数（含等价于 0/1 的开关）。
 // 数据流：RL（或保底）产出 Decision → 仲裁 → Guard 安全过滤 → 才下发给执行层。
-// 操作手小地图指令（0x0303：服务器 5 连发后 1Hz 持续重发最后一次 = 常驻指令，
-// 只有操作手的新点击才替换旧值，协议无"撤销"）。只消费指点坐标（发点），
-// 点机器人头像/键值/来源不在接口内。适配层只报告数值与其变化时刻，
-// 超时/生效策略由决策层（Config::operator_cmd_timeout_s）决定。
-struct OperatorCommand
-{
-  bool valid = false;        // 存在有效指令（裁判活着且坐标非零）
-  double x = 0.0;            // 场地系坐标 m
-  double y = 0.0;
-  double since_s = -1.0;     // 指令数值最后一次变化的单调秒；-1 = 还没收到过
-};
-
+// Decision — 高层决策的一帧，也就是 RL 的输出格式：13 个整数（含等价于 0/1 的开关）。
+// 数据流：RL（或保底）产出 Decision → 仲裁 → Guard 安全过滤 → 才下发给执行层。
+// 操作手小地图指令由 B 直接从 /referee/summary 读取并优先执行，不进入决策。
 struct Decision
 {
   int target_point = -1;    // 点表 id；-1 = 原地保持
@@ -166,9 +157,6 @@ struct Decision
   bool free_fire = false;   // 目标由自瞄自选（退化模式）
   bool buy_ammo = false;    // 请求购买弹药（裁判/客户端执行，远程兑换有延迟）
   bool buy_hp = false;      // 请求购买血量
-  bool op_goal = false;     // 操作手指点坐标生效：NavAction 直接以此坐标为目标（不查点表/隧道）
-  double op_goal_x = 0.0;   // 指点坐标 x，m（op_goal 时有效）
-  double op_goal_y = 0.0;   // 指点坐标 y，m
   Operation op;             // 场外操作明细（买弹/买血/复活/切姿态），与上面两个 buy_* 互补
   // 元数据
   uint32_t obs_seq = 0;     // 对应观测的序号，用来把 obs 与 action 对齐
@@ -222,11 +210,9 @@ struct TopicMap
   std::string nav_goal;       // 导航目标点（发布）：PoseStamped，map 系
   std::string nav_status;     // 导航状态（订阅）：Int32 0 idle/1 running/2 success/3 failure
   std::string nav_cancel;     // 取消导航（发布）：Empty
-  std::string cmd_vel;        // 底盘速度（发布）：Twist
   std::string chassis_mode;   // 底盘模式（发布）：Int32
   std::string spin;           // 小陀螺自转（发布）：Float32
   std::string odom;           // 位姿（订阅）：Odometry
-  std::string region;         // 当前区域（订阅）：Int32 0–4，-1 未知
   std::string gimbal_angle;   // 云台 yaw 实际角（订阅）：Float32，rad
   std::string gimbal_target;  // 云台欧拉目标（发布，当前不发）：Float32MultiArray(9)
   std::string fold_cmd;       // 折叠指令（发布）：UInt8 1 折叠 / 2 展开
@@ -249,8 +235,8 @@ struct TopicMap
     struct Item { const char* n; const std::string* v; };  // 名字 + 值，便于报错定位
     const Item items[] = {
         {"nav_goal", &nav_goal}, {"nav_status", &nav_status}, {"nav_cancel", &nav_cancel},
-        {"cmd_vel", &cmd_vel}, {"chassis_mode", &chassis_mode}, {"spin", &spin},
-        {"odom", &odom}, {"region", &region}, {"gimbal_angle", &gimbal_angle},
+        {"chassis_mode", &chassis_mode}, {"spin", &spin},
+        {"odom", &odom}, {"gimbal_angle", &gimbal_angle},
         {"fold_cmd", &fold_cmd}, {"fold_state", &fold_state}, {"referee", &referee},
         {"aim_cmd", &aim_cmd}, {"aim_targets", &aim_targets},
         {"radar", &radar},
@@ -277,11 +263,9 @@ inline TopicMap default_topic_map()
   t.nav_goal = "/goal_pose";
   t.nav_status = "/nav_status";
   t.nav_cancel = "/nav_cancel";
-  t.cmd_vel = "/cmd_vel";
   t.chassis_mode = "/move_mode";
   t.spin = "/cmd_spin";
   t.odom = "/odom";
-  t.region = "/current_region";
   t.gimbal_angle = "/yawmotor_angle";
   t.gimbal_target = "/target_euler";
   t.fold_cmd = "/gimbal_fold_cmd";
@@ -339,7 +323,7 @@ struct Config
   double disengage_min_enemy_m = 6.0;   // 脱战点理想上离敌人这么远（不够远会降权）
   double disengage_max_travel_m = 6.0;  // 脱战点最远跑这么远（为了能迅速回战）
   double disengage_keep_region_m = 0.8; // 同区域优先的权重（相对"远离敌人"）
-  double region_tag_radius_m = 1.0;     // 已废弃：区域由导航给（Ports::current_region），不再自己校正
+  double region_tag_radius_m = 1.0;     // 已废弃：B按map位姿转换和区域多边形自算，不再订阅区域
 
   // 交战
   double engage_dist_m = 8.0;      // 敌人进这个距离就算"贴上来了"：停打前哨先打人
@@ -352,7 +336,6 @@ struct Config
   double nav_timeout_s = 25.0;
   double nav_retry_s = 5.0;
   double ref_stale_ms = 2000.0;    // 裁判数据超过这么久没更新 → 降级（停车/停火）
-  double operator_cmd_timeout_s = 60.0;  // 操作手指点生效时长；超时回落常规选点。<0 = 常驻到被新点击替换
   double battery_home_ratio = 0.20; // 电量低于此比例 → 强制回家（阈值待确认）
   double battery_stop_ratio = 0.10; // 电量低于此比例 → 原地停车（阈值待确认）
   double hp_resume_ratio = 0.60;   // 回家后血量回到这里才解除"回家"锁存（旧决策层的 resume 阈值）
@@ -383,6 +366,7 @@ struct Config
   // BBT 风格巡逻环；未配置时使用这组默认点，保底规则不依赖 RL 点掩码。
   std::vector<int> patrol_point_ids;
   std::vector<TunnelDef> tunnels;  // 隧道表：下标即 Decision::tunnel_id
+  std::string geometry_dir;        // 几何真源目录（config/geometry）；内联点表时为空。B 从这里读区域划分
 
   // 用户已指定的战术高地矩形：[10,18]×[0,15]；用于防守与RL判定。
   // 这是战术范围，不是 Arena 物理台面的碰撞轮廓；两者不互相覆盖。
@@ -596,8 +580,6 @@ struct PlanState
   bool opening_high_reached = false;  // 定位/过洞证实已从出生低地登上高地
   int rule_committed_point = -1;
   double rule_point_since_s = -1.0; // 本机单调时间；裁判慢更新不冻结巡逻计时
-  int tunnel_lock_id = -1;     // 正在过的洞（>=0 表示五段流程进行中，此期间不许换洞/换点）
-  int tunnel_lock_point = -1;  // 上锁时锁定的目标点（穿完洞之前一直用它，避免被改成 -1）
   int side = -1;          // 进攻侧：0 = S2L（近侧隧道）, 1 = S2R（远侧隧道）, -1 = 未选
   int current_region = kOwnLow;  // 车当前所在区域，取值见 Region
   double phase_enter_s = 0.0;    // 进入当前阶段的时刻，比赛秒（用来算阶段驻留）

@@ -753,7 +753,9 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
   o.gimbal_relative = ports.gimbal_relative();
   const int fold_state = ports.fold_state();
   o.folded = fold_state == kFoldFolded;
-  o.fold_ready = !cfg.caps.has_fold || fold_state == kFoldUnfolded;
+  // 洞中或折叠过程中（B 反馈 phase=2）一律不算 fold_ready，禁火。
+  o.fold_ready = ports.nav_phase() != kNavPhaseTunnel &&
+                 (!cfg.caps.has_fold || fold_state == kFoldUnfolded);
   o.region = plan.current_region;
   const auto enemies = ports.radar_enemies();
   const auto mates = ports.radar_mates();
@@ -822,10 +824,8 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
   if (kills >= 0) plan.last_kill_count = kills;
   o.since_kill_s = (plan.last_kill_s > -1e8) ? (now_s - plan.last_kill_s) : -1.0;
 
-  // **区域以导航为准**：导航/定位侧给出 current_region 时直接采用（它才知道车真正在哪）。
-  // 导航没给（返回 -1）时，才用决策层自己的记账兜底：
-  // 开局 start_region、过洞展开后由 TunnelAction 写入的出口区域。
-  // 这样既不会用"普通导航成功"去猜区域，也不会在导航能提供时各算一套。
+  // 区域由 Ports 按位姿与分区自算（不再订阅 /current_region），洞中保持出发侧不翻面。
+  // 返回 -1（位姿无效等）时才用决策层自己的记账兜底：开局 start_region。
   const int nav_region = ports.current_region();
   if (nav_region >= 0 && nav_region < kRegionCount) plan.current_region = nav_region;
   o.region = plan.current_region;
@@ -1028,28 +1028,6 @@ int pick_point_patrol(const Config& cfg, const Observation& obs, const PlanState
   return cand[(idx + 1) % cand.size()]->id;          // 环形取下一个
 }
 
-// 给跨区域的目标点配一条隧道（洞数最少优先，洞数相同选入口离车最近的）。
-// 参数：obs — 当前观测（提供当前区域与车位）；cfg — 配置；d — 决策，本函数会写 d.tunnel_id。
-// 返回：无。
-// 副作用：修改 d.tunnel_id（目标同区域或找不到路由时保持原值不变）。
-void assign_tunnel(const Observation& obs, const Config& cfg, Decision& d)  // d — 待填决策
-{
-  if (!has_valid_pose(obs)) { d.tunnel_id = -1; return; }
-  // 跨区域的目标必须配一条隧道，否则 NavAction 会直着开过去（未折叠穿洞 = 撞云台）
-  const int point = d.target_point;
-  if (point >= 0)
-  {
-    const PointDef* p = find_point(cfg, point);
-    if (p != nullptr && p->region >= 0 && p->region != obs.region)
-    {
-      // 带位置：洞数最少优先，洞数相同选入口离车最近的那条（低↔中都有两座洞）
-      const auto route = route_tunnels(cfg, obs.region, p->region, &obs.pos, true);
-      if (!route.empty()) d.tunnel_id = route.front();
-    }
-  }
-
-}
-
 // ---------------------------------------------------------------- 仲裁
 // 仲裁：在 RL 决策与保底决策之间按 profile 选一个。
 // 参数：rl — RL 给出的决策；rl_fresh — RL 决策是否新鲜（超时则一律用保底）；
@@ -1133,17 +1111,6 @@ Decision apply_guard(const Decision& in, const Observation& obs, const Config& c
     d.buy_hp = false;
   }
 
-  // 过洞进行中（五段流程）：**锁定隧道与目标点**。
-  // 否则 RL 只要改一次点/洞，TunnelAction 就会被打断重来——跨区域要"洞1→中→洞2"三段，
-  // 中途换目标 = 导航被反复重下发 + 折叠状态错乱，这是最危险的一种抖动。
-  if (plan.tunnel_lock_id >= 0)
-  {
-    d.tunnel_id = plan.tunnel_lock_id;
-    // 用上锁时记下的目标点（不是 plan.last_point：首帧 last_point 可能还是 -1）
-    if (plan.tunnel_lock_point >= 0) d.target_point = plan.tunnel_lock_point;
-    // 开火/买卖照常走后面的过滤
-  }
-
   // 点必须可用，否则退回上一个有效点
   if (d.target_point >= 0)
   {
@@ -1182,13 +1149,6 @@ Decision apply_guard(const Decision& in, const Observation& obs, const Config& c
     }
   }
 
-  // 隧道：没折叠能力 / 下标非法 / 不允许 → 丢弃
-  if (d.tunnel_id >= 0)
-  {
-    const bool valid = d.tunnel_id < static_cast<int>(cfg.tunnels.size());
-    if (!cfg.caps.has_fold || cfg.strategy == 0 || !valid) d.tunnel_id = -1;
-  }
-
   // 买弹/买血：钱不够、或在交战中 → 不许下单（脱战才能买）
   if (d.buy_ammo && !buy_ammo_allowed(obs, cfg)) d.buy_ammo = false;
   if (d.buy_hp && !buy_hp_allowed(obs, cfg)) d.buy_hp = false;
@@ -1198,9 +1158,6 @@ Decision apply_guard(const Decision& in, const Observation& obs, const Config& c
   if (d.free_fire && obs.radar_state != kRadarLost) d.free_fire = false;
   if (d.target_type == 0 && !d.free_fire) d.fire_allowed = false;
 
-  const int requested_point = d.target_point;
-  // 过洞锁定期间不再防抖，否则会把锁定目标改回出发侧。
-  if (plan.tunnel_lock_id >= 0) return d;
 
   // 抖动抑制：换点需连续 N 帧一致
   if (d.target_point != plan.pending_point)
@@ -1229,24 +1186,8 @@ Decision apply_guard(const Decision& in, const Observation& obs, const Config& c
     ++plan.switch_count;
   }
 
-  // 目标被规则或防抖改写时，隧道必须按最终目标一起重算。
-  if (d.target_point != in.target_point || d.target_point != requested_point)
-  {
-    d.tunnel_id = -1;
-    if (cfg.caps.has_fold && cfg.strategy == 1) assign_tunnel(obs, cfg, d);
-  }
-  if (d.target_point < 0) d.tunnel_id = -1;
-  // Independent heads cannot name a tunnel unrelated to the final target.
-  if (d.tunnel_id >= 0)
-  {
-    const auto* p = find_point(cfg, d.target_point);
-    const auto& tunnel = cfg.tunnels[d.tunnel_id];
-    int exit = -1;
-    if (tunnel.align_region[0] == obs.region) exit = tunnel.align_region[1];
-    if (tunnel.align_region[1] == obs.region) exit = tunnel.align_region[0];
-    if (!p || exit < 0 || p->region == obs.region || !regions_reachable(cfg, exit, p->region))
-    { d.tunnel_id = -1; d.target_point = -1; }
-  }
+  // 路线与过洞由 B 按目标点推导，决策不再下发洞（RL 线协议里的 tunnel_id 被忽略）。
+  d.tunnel_id = -1;
   return d;
 }
 

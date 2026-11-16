@@ -63,7 +63,7 @@ int patrol(const RuleSense& s, const Config& c, const PlanState& plan, double no
                                 [&](const auto* p) { return p->id == plan.last_point; });
   if (cur != candidates.end()) {
     // 仅最终点的到达证据算数，洞口/出口的 SUCCESS 不得推进巡逻环。
-    const bool arrived = plan.tunnel_lock_id < 0 && (*cur)->region == s.region && s.pose_valid &&
+    const bool arrived = (*cur)->region == s.region && s.pose_valid &&
                          distance({s.pose.x, s.pose.y}, (*cur)->pos) <= 0.5 &&
                          s.nav_state == kGoalSuccess;
     if (arrived || (plan.rule_committed_point == (*cur)->id && plan.rule_point_since_s >= 0 &&
@@ -77,30 +77,6 @@ int patrol(const RuleSense& s, const Config& c, const PlanState& plan, double no
       if (distance({s.pose.x, s.pose.y}, p->pos) < distance({s.pose.x, s.pose.y}, nearest->pos))
         nearest = p;
   return nearest->id;
-}
-
-void assign_rule_tunnel(Decision& d, const RuleSense& s, const Config& c, const PlanState& plan) {
-  d.tunnel_id = -1;
-  const auto* p = find_point(c, d.target_point);
-  if (!p || p->region == s.region || !s.pose_valid || !c.caps.has_fold || c.strategy == 0) return;
-  const Vec2 origin{s.pose.x, s.pose.y};
-  const auto route = route_tunnels(c, s.region, p->region, &origin, true);
-  if (route.empty()) return;
-  d.tunnel_id = route.front();
-  // 开局保底确定走近高地的左洞；之后按 BBT 最少洞数、近入口选路。
-  if (!plan.opening_high_reached && s.region == kOwnLow && p->zone != kZoneHome) {
-    const char* name = c.side_choice == 1 ? "own_road_tunnel" : "own_near_tunnel";
-    for (size_t i = 0; i < c.tunnels.size(); ++i) {
-      const auto& t = c.tunnels[i];
-      int next = -1;
-      if (t.align_region[0] == s.region) next = t.align_region[1];
-      if (t.align_region[1] == s.region) next = t.align_region[0];
-      if (t.name == name && next >= 0 && regions_reachable(c, next, p->region)) {
-        d.tunnel_id = static_cast<int>(i);
-        break;
-      }
-    }
-  }
 }
 
 double match_time(const RuleSense& s) { return std::max(0.0, 420.0 - s.referee.stage_remain_s); }
@@ -122,8 +98,10 @@ RuleSense read_rule_sense(Ports& ports, const Config& cfg, PlanState& plan) {
   s.pose_valid = s.pose.valid && std::isfinite(s.pose.x) && std::isfinite(s.pose.y);
   s.nav_state = ports.nav_state();
   s.fold_state = ports.fold_state();
-  s.fold_ready = !cfg.caps.has_fold || s.fold_state == kFoldUnfolded;
-  s.op = ports.operator_command();
+  // 洞中或折叠过程中（B 反馈 phase=2）一律禁火。
+  s.nav_phase = ports.nav_phase();
+  s.fold_ready = s.nav_phase != kNavPhaseTunnel &&
+                 (!cfg.caps.has_fold || s.fold_state == kFoldUnfolded);
   return s;
 }
 
@@ -162,7 +140,6 @@ Decision select_rule_task(const RuleSense& s, const Config& c, PlanState& plan, 
     d.target_point = zone_point(s, c, kZoneOutpost);
   else
     d.target_point = patrol(s, c, plan, now);
-  assign_rule_tunnel(d, s, c, plan);
   // 购买资格由决策判断；A只接收意图并按兑换成功回读判定结果。
   const auto& t = s.tactical;
   const bool can_buy = referee_fresh(s, c, now) && !t.purchase_busy && s.referee.hp > 0;
@@ -185,19 +162,8 @@ Decision planner_fallback(const RuleSense& s, const Config& c, PlanState& plan, 
     task = kRuleOwnOutpost;
   else if (!plan.opening_high_reached || rule_outpost_needs(s, 1))
     task = kRuleEnemyOutpost;
-  Decision d = select_rule_task(s, c, plan, task, now);
-  // 操作手指点（0x0303 常驻指令）：最高人工权限，直接以指点坐标为导航目标，
-  // 不查点表可用性；超时（operator_cmd_timeout_s，<0 = 常驻到被新点击替换）后回落常规选点。
-  const bool op_fresh = s.op.valid && s.op.since_s >= 0.0 &&
-                        (c.operator_cmd_timeout_s < 0.0 ||
-                         now - s.op.since_s <= c.operator_cmd_timeout_s);
-  if (op_fresh)
-  {
-    d.op_goal = true;
-    d.op_goal_x = s.op.x;
-    d.op_goal_y = s.op.y;
-  }
-  return d;
+  // 操作手指点由 B 接管并优先执行，决策不再产生人工目标。
+  return select_rule_task(s, c, plan, task, now);
 }
 Decision apply_rule_guard(const Decision& in, const RuleSense& s, const Config& c, PlanState& plan,
                           double now) {
@@ -206,19 +172,10 @@ Decision apply_rule_guard(const Decision& in, const RuleSense& s, const Config& 
     d = Decision{};
     return d;
   }
-  if (d.op_goal) {
-    // 操作手指点：坐标直接生效，不查点表、不配隧道、不动点表记账
-    d.tunnel_id = -1;
-  } else if (plan.tunnel_lock_id >= 0) {
-    d.tunnel_id = plan.tunnel_lock_id;
-    d.target_point = plan.tunnel_lock_point;
-  } else {
+  {
     const auto* p = find_point(c, d.target_point);
-    if (!p || !usable(c, s.region, *p) || (!s.pose_valid && d.target_point != plan.last_point)) {
+    if (!p || !usable(c, s.region, *p) || (!s.pose_valid && d.target_point != plan.last_point))
       d.target_point = -1;
-      d.tunnel_id = -1;
-    } else
-      assign_rule_tunnel(d, s, c, plan);
     if (d.target_point != plan.rule_committed_point) {
       plan.rule_committed_point = d.target_point;
       plan.rule_point_since_s = now;
@@ -231,11 +188,12 @@ Decision apply_rule_guard(const Decision& in, const RuleSense& s, const Config& 
       plan.pending_count = c.switch_confirm_frames;
     }
   }
+  d.tunnel_id = -1;  // 路线与过洞由 B 推导，决策不再下发洞
   // 每次过滤都恢复自主自瞄分工，任何旧机器人目标都不能渗进保底。
   d.target_type = 0;
   d.target_id = 0;
   d.fire_allowed = d.fire_allowed && s.referee.hp > 0 && s.referee.shots > 0 && s.fold_ready &&
-                   plan.tunnel_lock_id < 0 && (d.target_point >= 0 || d.op_goal);
+                   d.target_point >= 0;
   d.free_fire = d.fire_allowed;
   if (!referee_fresh(s, c, now)) {
     d.buy_ammo = false;

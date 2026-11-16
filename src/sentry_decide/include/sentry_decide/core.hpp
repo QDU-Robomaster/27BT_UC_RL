@@ -205,7 +205,7 @@ struct RuleSense
   int fold_state = kFoldUnknown;
   bool fold_ready = true;
   std::array<OutpostState, 2> outposts{};
-  OperatorCommand op;   // 操作手指点（常驻指令）
+  int nav_phase = kNavPhaseIdle;  // B 反馈的执行阶段
 };
 
 RuleSense read_rule_sense(Ports& ports, const Config& cfg, PlanState& plan);
@@ -224,8 +224,6 @@ Decision select_rule_task(const RuleSense& sense, const Config& cfg, PlanState& 
                           RuleTask task, double now_s);
 Decision apply_rule_guard(const Decision& decision, const RuleSense& sense,
                           const Config& cfg, PlanState& plan, double now_s);
-// RL navigation helper. Rules use the typed variant internally.
-void assign_tunnel(const Observation& obs, const Config& cfg, Decision& decision);
 
 // ---------- 仲裁 ----------
 // 仲裁：把 RL 决策和保底决策放一起比，按 cfg.profile 选一个

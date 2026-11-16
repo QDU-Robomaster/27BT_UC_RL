@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  决策子树 Decision（B/C暂留旧执行路径）：比赛门控 → 直接规则事实 → 手写任务树 → RL仲裁 → 按来源过滤 → 执行。
+  决策子树 Decision（导航由常驻B执行，C暂留旧自瞄路径）：比赛门控 → 直接规则事实 → 手写任务树 → RL仲裁 → 按来源过滤 → 执行。
   obs(Observation)和mask(Mask)是RL旁路；保底与执行器均不读取它们。
   黑板另含rule_sense(RuleSense)、fallback/raw/safe(Decision)。
   每帧数据通过下方端口绑定传递；配置、计划记忆、外设与有锁RL缓存保留在Context。
@@ -39,17 +39,15 @@
         <GuardDecision name="按来源过滤最终决策" sense="{rule_sense}" obs="{obs}" mask="{mask}"
                        raw="{raw}" safe="{safe}"/>
         <PrepareRefereeIntent name="生成交给A的采购意图" safe="{safe}"/>
-        <WhileDoElse name="按过洞请求切换执行分支">
-          <HasTunnelRequest name="是否有过洞请求" safe="{safe}"/>
-          <!-- 入口 → 折叠确认 → 配置中心 → 出口 → 展开确认；中止/完成回写safe。 -->
-          <TunnelAction name="执行过洞流程" safe="{safe}"/>
-          <Parallel name="并行导航与自瞄" success_count="-1" failure_count="1">
-            <NavAction name="执行常规导航" safe="{safe}"/>
-            <AimAction name="下发攻击许可" safe="{safe}"/>
-          </Parallel>
-        </WhileDoElse>
+        <Parallel name="并行导航与自瞄" success_count="-1" failure_count="1">
+          <!-- 只向B提交目标点ID；到点后重新等待下一个目标，节点重置后不重发同一目标。 -->
+          <KeepRunningUntilFailure name="持续向B提交目标">
+            <NavigateToTarget name="提交导航目标" safe="{safe}"/>
+          </KeepRunningUntilFailure>
+          <AimAction name="下发攻击许可" safe="{safe}"/>
+        </Parallel>
       </ReactiveSequence>
-      <Standby name="停车禁火待机" raw="{raw}" safe="{safe}"/>
+      <Standby name="禁火待机" raw="{raw}" safe="{safe}"/>
     </ReactiveFallback>
   </BehaviorTree>
 </root>

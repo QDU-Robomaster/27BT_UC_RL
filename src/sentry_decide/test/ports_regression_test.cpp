@@ -6,6 +6,8 @@
 #include "sentry_decide/ports_adapter.hpp"
 #include "sentry_decide/core.hpp"
 #include <nav_msgs/msg/odometry.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <rm2027_interfaces/action/navigation_target.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 #include <chrono>
 #include <cmath>
@@ -30,6 +32,24 @@ int main(int argc, char** argv) {
       check(rejected, "manual team must be explicitly red or blue");
     }
     cfg.own_faction = 1;
+    using NavigationTarget = rm2027_interfaces::action::NavigationTarget;
+    int captured_nav_count = 0;
+    int captured_target = -1;
+    std::vector<int> captured_route;
+    auto nav_server = rclcpp_action::create_server<NavigationTarget>(
+        node, cfg.nav_action_name,
+        [](const rclcpp_action::GoalUUID&, std::shared_ptr<const NavigationTarget::Goal>) {
+          return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+        },
+        [](const std::shared_ptr<rclcpp_action::ServerGoalHandle<NavigationTarget>>) {
+          return rclcpp_action::CancelResponse::ACCEPT;
+        },
+        [&](const std::shared_ptr<rclcpp_action::ServerGoalHandle<NavigationTarget>> goal) {
+          ++captured_nav_count;
+          captured_target = goal->get_goal()->target_point_id;
+          captured_route = goal->get_goal()->route_point_ids;
+          goal->succeed(std::make_shared<NavigationTarget::Result>());
+        });
     RosPorts ports(node.get(), cfg);
     RosPortsConfig blue_cfg = cfg; blue_cfg.own_faction = 2;
     RosPorts blue_ports(node.get(), blue_cfg);
@@ -44,16 +64,11 @@ int main(int argc, char** argv) {
       do { ex.spin_some(); std::this_thread::sleep_for(2ms); } while (std::chrono::steady_clock::now() < end);
     };
     auto refpub = node->create_publisher<rm2027_interfaces::msg::RefereeSummary>(
-        cfg.referee_topic, rclcpp::QoS(1));
+        "/referee/summary", rclcpp::QoS(1));
     auto odompub = node->create_publisher<nav_msgs::msg::Odometry>(cfg.odom_topic, 10);
     auto aimpub = node->create_publisher<std_msgs::msg::Float64MultiArray>(cfg.aim_targets_topic, 10);
     auto foldpub = node->create_publisher<std_msgs::msg::UInt8>(cfg.fold_state_topic, 10);
     auto sourcepub = node->create_publisher<std_msgs::msg::String>(cfg.data_source_topic, 10);
-    geometry_msgs::msg::PoseStamped goal;
-    bool got_goal = false;
-    auto goal_sub = node->create_subscription<geometry_msgs::msg::PoseStamped>(
-        cfg.nav_goal_topic, 10,
-        [&](geometry_msgs::msg::PoseStamped::SharedPtr m) { goal = *m; got_goal = true; });
     int purchases = 0; rm2027_interfaces::msg::RefereeIntent purchase;
     auto sub = node->create_subscription<rm2027_interfaces::msg::RefereeIntent>(
         "/referee/intent", 10,
@@ -119,31 +134,22 @@ int main(int argc, char** argv) {
           "outpost control follows the manual side selection");
     check(ports.own_base_hp() == 10000 && ports.fold_state() == kFoldUnfolded,
           "base HP and fold state arrive");
-    check(std::abs(ports.base_pose().x - 10) < 1e-6 && std::abs(ports.base_pose().y - 6) < 1e-6 &&
-              std::abs(wrap_pi(ports.base_pose().yaw - deg2rad(90))) < 1e-6,
-          "red NAV pose uses measured calibration T");
-    check(std::abs(blue_ports.base_pose().x - 18) < 1e-6 && std::abs(blue_ports.base_pose().y - 9) < 1e-6,
-          "blue pose composes S after T");
-    check(ports.nav_set_goal(7, 6), "navigation goal accepted"); spin(20);
-    check(got_goal && std::abs(goal.pose.position.x - 4) < 1e-6 &&
-              std::abs(goal.pose.position.y - 3) < 1e-6,
-          "inverse referee goal to navigation transform");
+    const auto red_nav_to_field = navigation_to_referee(nav_transform, 1);
+    const auto blue_nav_to_field = navigation_to_referee(nav_transform, 2);
+    check(std::abs(red_nav_to_field.dx - 10) < 1e-6 && std::abs(red_nav_to_field.dy - 2) < 1e-6 &&
+              std::abs(wrap_pi(deg2rad(red_nav_to_field.dyaw_deg) - deg2rad(90))) < 1e-6,
+          "red field transform uses measured calibration T");
+    check(std::abs(blue_nav_to_field.dx - 18) < 1e-6 && std::abs(blue_nav_to_field.dy - 13) < 1e-6 &&
+              std::abs(wrap_pi(deg2rad(blue_nav_to_field.dyaw_deg) - deg2rad(270))) < 1e-6,
+          "blue field transform composes S after T");
+    ports.nav_submit(42, {7, 8}); spin(80);
+    check(captured_nav_count == 1 && captured_target == 42 &&
+              captured_route == std::vector<int>{7, 8} && ports.nav_state() == kGoalSuccess,
+          "decision submits target and ordered route point IDs to B");
+    ports.nav_submit(42, {7, 8}); spin(20);
+    check(captured_nav_count == 1, "identical target and route are not resubmitted");
 
-    // ---------------------------------------------------------------- 操作手指点
-    s.map_target_x = 6.5; s.map_target_y = 7.5;
-    refpub->publish(s); spin(20);
-    const auto op1 = ports.operator_command();
-    check(op1.valid && std::abs(op1.x - 6.5) < 1e-6 && std::abs(op1.y - 7.5) < 1e-6 &&
-              op1.since_s >= 0.0, "operator point arrives");
-    const double op_stamp = op1.since_s;
-    spin(100); refpub->publish(s); spin(20);  // 同值重发不算新指令
-    check(ports.operator_command().since_s == op_stamp, "identical resend is not a new command");
-    s.map_target_x = 9.0; s.map_target_y = 1.0;
-    refpub->publish(s); spin(20);
-    check(ports.operator_command().x == 9.0, "new click replaces the standing point");
-    s.map_target_x = 0; s.map_target_y = 0;
-    refpub->publish(s); spin(20);
-    check(!ports.operator_command().valid, "zeroed target invalidates the command");
+    // 操作手地图目标由 B 直接从 RefereeSummary 消费；RosPorts 不再暴露旧坐标接口。
 
     // ---------------------------------------------------------------- 前哨状态
     auto red_posts = ports.outpost_status(); auto blue_posts = blue_ports.outpost_status();

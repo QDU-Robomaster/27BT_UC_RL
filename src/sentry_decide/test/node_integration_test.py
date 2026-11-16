@@ -3,6 +3,7 @@
 import os
 os.environ['ROS_DOMAIN_ID']='199'
 os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE']='LOCALHOST'
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,8 @@ from pathlib import Path
 import rclpy
 from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
-from geometry_msgs.msg import PoseStamped
+from rclpy.action import ActionServer
+from rm2027_interfaces.action import NavigationTarget
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String, UInt8
 from std_srvs.srv import Trigger
@@ -20,7 +22,11 @@ from rm2027_interfaces.msg import RefereeSummary, DecisionInput
 rclpy.init();node=rclpy.create_node('decision_node_test')
 inputs=[];goals=[]
 node.create_subscription(DecisionInput,'/sentry/rl/input',inputs.append,10)
-node.create_subscription(PoseStamped,'/goal_pose',goals.append,10)
+def execute_navigation(handle):
+    goals.append(handle.request)
+    handle.succeed()
+    return NavigationTarget.Result()
+nav_server=ActionServer(node,NavigationTarget,'/navigation_executor/navigate',execute_navigation)
 refpub=node.create_publisher(RefereeSummary,'/referee/summary',10)
 odompub=node.create_publisher(Odometry,'/odom',10)
 foldpub=node.create_publisher(UInt8,'/fold_state',10)
@@ -31,6 +37,8 @@ source=(root/'src/sentry_decide/config/decision.yaml').read_text().replace(
 proc=None
 with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
     config=Path(tmp)/'decision.yaml';config.write_text(source)
+    # decision.yaml 用相对路径引用几何真源，临时目录里必须有一份同样的 geometry/
+    shutil.copytree(root/'src/sentry_decide/config/geometry',Path(tmp)/'geometry')
     log=open(Path(tmp)/'node.log','w+')
     base=[sys.argv[1],'--ros-args','-p',f'config_file:={config}',
           '-p',f'tree_file:={root}/src/sentry_decide/trees/main.xml']
@@ -57,10 +65,15 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             inputs.clear();goals.clear();ref.robot_id=107 if team=='red' else 7
             odom.pose.pose.position.x=home[0]-.6;odom.pose.pose.position.y=home[1]+.5
             proc=subprocess.Popen(base+['-p',f'own_team:={team}'],stdout=log,stderr=log)
-            pump(1.3)
+            # DDS发现完成时间不固定，等实际首帧和B请求，不以固定1.3秒猜测就绪。
+            deadline=time.monotonic()+5.
+            while time.monotonic()<deadline:
+                pump(.1)
+                if proc.poll() is not None: break
+                if inputs and inputs[-1].observation[101]==faction and inputs[-1].observation[10]==1 and goals: break
             if proc.poll() is not None:
                 log.seek(0);raise AssertionError(log.read())
-            assert inputs and inputs[-1].schema_hash=='sentry-obs-v8-103'
+            assert inputs and inputs[-1].schema_hash=='sentry-obs-v8-103', '等待决策观测就绪超时'
             assert len(inputs[-1].observation)==103 and inputs[-1].sequence==inputs[-1].observation[0]
             def check_side():
                 assert inputs[-1].observation[101]==faction
@@ -68,9 +81,8 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
                 expected=(home[0]-.6,home[1]+.5)
                 if team=='blue':expected=(28-expected[0],15-expected[1])
                 assert all(abs(a-b)<1e-6 for a,b in zip(xy,expected)), (team,xy,expected)
-                assert goals, f'{team}: missing manual-side home goal'
-                assert all(abs(g.pose.position.x-home[0])<1e-6 and
-                           abs(g.pose.position.y-home[1])<1e-6 for g in goals), (team,goals)
+                assert goals, f'{team}: missing home target submitted to B'
+                assert all(g.target_point_id==100 and not g.route_point_ids for g in goals), (team,goals)
             check_side()  # Works before any referee id has arrived.
             reload_client=node.create_client(Trigger,'/sentry/reload_decision_tree')
             assert reload_client.wait_for_service(timeout_sec=2.)
@@ -108,4 +120,4 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             try:proc.wait(timeout=3)
             except subprocess.TimeoutExpired:proc.kill();proc.wait()
         log.close()
-node.destroy_node();rclpy.shutdown()
+nav_server.destroy();node.destroy_node();rclpy.shutdown()

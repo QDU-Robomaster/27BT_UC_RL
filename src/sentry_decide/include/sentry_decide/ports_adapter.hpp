@@ -1,12 +1,12 @@
 // ROS适配层：业务状态从A的/referee/state读取，采购排入长期RefereeClient。
 // 不直接发布/ref_tx或旧/sentry/buy_*；A是四字段裁判命令的唯一发布者。
-// B/C迁移前仍保留导航/过洞/自瞄适配，以及从桥summary读取操作手导航点。
+// 导航、过洞、折叠、操作手接管全部由常驻的B执行；这里只经action向B提交目标点ID，
+// 读取B的执行阶段，并按位姿与区域划分自算当前区域。C迁移前仍保留自瞄适配。
 // 所有外部输入经ROS话题进入；未知、数据权限及既有决策Guard保持现有语义。
 #pragma once
 
-#include <geometry_msgs/msg/pose_stamped.hpp>
-#include <geometry_msgs/msg/twist.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
@@ -16,7 +16,7 @@
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 
-#include <rm2027_interfaces/msg/referee_summary.hpp>
+#include <rm2027_interfaces/action/navigation_target.hpp>
 #include "sentry_decide/referee_client.hpp"
 
 #include <cstdint>
@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "sentry_decide/navigation_core.hpp"
 #include "sentry_decide/ports.hpp"
 
 namespace sentry_decide
@@ -41,19 +42,12 @@ struct RosPortsConfig
   // 开局人工指定：1 red / 2 blue。裁判 robot_id 不参与确认、覆盖或否决。
   // 0 是未配置，构造 RosPorts 时拒绝，避免无意猜测敌我。
   int own_faction = 0;
-  std::string nav_goal_topic = "/goal_pose";       // 导航目标点：PoseStamped，map 系，位置单位米
-  std::string nav_status_topic = "/nav_status";    // 导航状态：Int32，0 idle/1 running/2 success/3 failure
-  std::string nav_cancel_topic = "/nav_cancel";    // 取消导航：Empty，收到即取消当前目标
-  std::string cmd_vel_topic = "/cmd_vel";          // 底盘速度指令：Twist，m/s 与 rad/s
-  std::string chassis_mode_topic = "/move_mode";   // 底盘模式：Int32，0 RELAX/1 INDEPENDENT/2 ROTOR/3 FOLLOW
-  std::string spin_topic = "/cmd_spin";            // 小陀螺自转指令：Float32，角速度 rad/s
+  std::string nav_action_name = "/navigation_executor/navigate";  // 向B提交目标点ID的action
+  std::string nav_phase_topic = "/navigation_executor/phase";     // B的执行阶段：UInt8，0空闲/1普通/2过洞/3操作手
   std::string odom_topic = "/odom";                // 里程计：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
-  std::string region_topic = "/current_region";    // 当前区域：Int32，0–4；-1 = 定位侧没给（未知）
   std::string gimbal_angle_topic = "/yawmotor_angle";   // 云台 yaw 实际角：Float32，弧度，可能含零位偏差
   std::string gimbal_target_topic = "/target_euler";    // 云台欧拉目标：Float32MultiArray(9)，本层只建发布器不发
-  std::string fold_cmd_topic = "/fold_cmd";             // 折叠指令：UInt8，0 保持/1 折叠/2 展开（桥转串口 fold_cmd）
-  std::string fold_state_topic = "/fold_state";         // 折叠状态：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
-  std::string referee_topic = "/referee/summary";       // B迁移前仅取操作手导航点
+  std::string fold_state_topic = "/fold_state";         // 折叠状态（只读）：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   std::string referee_state_topic = "/referee/state";  // A的业务观测出口
   std::string aim_cmd_topic = "/sentry/attack_cmd";     // 自瞄指令：Int32MultiArray(4)，[type, id, fire, free_fire]
   std::string aim_view_topic = "/sentry/aim_view";      // 自瞄视图（当前实现未订阅，视图来自 aim_targets_topic）
@@ -181,45 +175,15 @@ public:
   //         最后打一条 RCLCPP_INFO 打印几个关键话题名；构造完成后外部再改 cfg 不会生效。
   RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg);
 
-  // 导航
-  // 发布一个 map 系目标点，并乐观地把内部状态改成 running。
-  // 参数：x — 目标点 map 系 x 坐标，单位米（场地 28 m × 15 m，原点与轴向以定位侧约定为准）；
-  //       y — 目标点 map 系 y 坐标，单位米，范围同上。
-  // 返回：true 只表示消息已经发出，不代表导航侧已接受（占位契约没有 ack）。
-  // 副作用：publish /goal_pose（PoseStamped，orientation.w 硬填 1.0，朝向由导航自己决定）；
-  //         加锁把 nav_state_ 置为 kGoalRunning，之后以 /nav_status 回调的值为准。
-  bool nav_set_goal(double x, double y) override;  // x/y — 裁判系坐标，米
-
-  // 取消当前导航目标。
-  // 参数：无。
-  // 返回：无（原接口如此，取消失败不会回报）。
-  // 副作用：publish /nav_cancel（Empty 空消息）；加锁把 nav_state_ 立刻置为 kGoalIdle，
-  //         不等导航侧确认，所以紧接着调 nav_state() 会看到 idle。
-  void nav_cancel() override;
-
-  // 读缓存里的导航状态，不主动查询导航侧。
-  // 参数：无。
-  // 返回：GoalState，kGoalIdle=0 / kGoalRunning=1 / kGoalSuccess=2 / kGoalFailure=3。
-  // 副作用：仅加锁读 nav_state_，不发任何话题，可以高频调用。
+  // 导航：只经 action 向 B 提交点 ID；同一目标重复提交是空操作，换目标时取消旧目标再提交。
+  // 不发速度、不发停车、不发折叠指令，这些都不归决策。
+  void nav_submit(int target_point_id, const std::vector<int>& route_point_ids) override;
+  // 取消自己提交的目标（B 自己决定后续，不会收到停车指令）。
+  void nav_clear() override;
+  // 已提交目标的状态：Idle 无目标或被拒绝 / Running 在途 / Success 已到达。
   GoalState nav_state() override;
-
-  // 底盘
-  // 下发底盘速度指令。BT 当前只发 (0,0,0) 表示停车。
-  // 副作用：publish cfg_.cmd_vel_topic（Twist）。
-  void base_set_velocity(double vx, double vy, double w) override;  // m/s, m/s, rad/s
-
-  // 切换底盘运动模式。
-  // 参数：mode — 底盘模式枚举，0 RELAX 松弛 / 1 INDEPENDENT 独立 / 2 ROTOR 小陀螺 / 3 FOLLOW 跟随；
-  //              一般用 cfg.mode_independent（默认 1）。
-  // 返回：恒 true（占位实现不校验取值，也不等待模式切换完成）。
-  // 副作用：publish /move_mode（Int32）。
-  bool base_set_mode(int mode) override;  // mode — 0 松弛/1 独立/2 小陀螺/3 跟随
-
-  // 下发小陀螺（原地自转）的角速度。
-  // 参数：w — 自转角速度，单位 rad/s，正为逆时针；实现里会转成 float 再发。
-  // 返回：无。
-  // 副作用：publish /cmd_spin（Float32）。
-  void base_spin(double w) override;  // w — rad/s
+  // B 的执行阶段（来自 nav_phase_topic，取消目标后仍然有效）；没收到过为 Idle。
+  int nav_phase() override;
 
   // 读最近一帧里程计缓存的位姿快照。
   // 参数：无。
@@ -249,12 +213,6 @@ public:
   // 远程买血一次（hp须为1）；不等待约6秒后的实际回血。
   bool buy_hp(int hp) override;
 
-  // 下发折叠/展开指令。过洞流程里由行为树在某一步调用，本层不管流程，只管发一条指令。
-  // 参数：fold — true 折叠（发 1）；false 展开（发 2）；0 表示「保持」，本接口不会发。
-  // 返回：恒 true，只表示指令已发出；云台是否真有折叠能力要用 fold_state() 判断。
-  // 副作用：publish /gimbal_fold_cmd（UInt8）；不改 fold_state_，那个值只由话题回调更新。
-  bool fold_set(bool fold) override;  // fold — true 折叠 / false 展开
-
   // 读缓存里的折叠状态。
   // 参数：无。
   // 返回：int，0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开（对应 ports.hpp 的 kFold* 枚举）。
@@ -270,10 +228,6 @@ public:
   // 副作用：仅加锁读 ref_。注意适配层没填 battery_ratio 与 power_limit_w，这两个字段一直是 -1（未知）；
   //         没收到过 /referee/state 时 valid 为 false。
   RefereeSnapshot referee() override;
-  // 读操作手小地图指令（来自 /referee/summary 的 map_target_x/y；值变化才算新指令）。
-  // 参数：无。返回值：OperatorCommand 值拷贝（含变化时刻 since_s）。
-  // 副作用：仅加锁读。
-  OperatorCommand operator_command() override;
   std::array<OutpostState, 2> outpost_status() override;
 
   // 读雷达健康状态。
@@ -326,14 +280,12 @@ public:
   double now_s() override;  // 单调秒
 
   // ---------------------------------------------------------------- 当前区域
-  // 读定位/导航侧判定的当前所在区域（来源：cfg_.region_topic，Int32）。
-  // 为什么由外部给而不是自己算：区域是"我在场地的哪一片"的空间判断，只有定位侧
-  // （或 RFID 增益点）知道真实答案；决策层自己按坐标猜会与导航理解不一致。
-  // 参数：无。
-  // 返回：int — 0 own_low / 1 own_high / 2 mid / 3 enemy_low / 4 enemy_high；
-  //       -1 = 还没收到过，或定位侧明确给了 -1（未知）。返回 -1 时决策层用自己的记账兜底。
-  // 副作用：无，只加锁读 region_。
+  // 按位姿与区域划分自算当前区域（不订阅 /current_region，导航只提供位姿）。
+  // 洞中（B 反馈 phase=2）冻结为出发侧，避免洞体内几何判区翻面。
+  // 返回：Region 0..4；-1 = 位姿无效或未配置区域划分，决策层用自己的开局记账兜底。
   int current_region() override;
+  // 配置区域划分（构造后调用一次）。
+  void configure_regions(std::shared_ptr<const nav::RegionMap> map);
 
   // ---------------------------------------------------------------- 局面量
   // 读己方基地血量（来源：/referee/summary 第 10 个元素，可选字段）。
@@ -398,13 +350,10 @@ private:
   RosPortsConfig cfg_;  // 构造时的配置副本；改这个成员不影响已建好的 publisher
 
   // 下面 10 个 publisher 都在构造函数里按 cfg_ 建好，话题名见各自注释。
-  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_pub_;      // /goal_pose
-  rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr cancel_pub_;               // /nav_cancel
-  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr vel_pub_;             // /cmd_vel
-  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr mode_pub_;                 // /move_mode
-  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr spin_pub_;               // /cmd_spin
   rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr gimbal_pub_;   // /target_euler
-  rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr fold_pub_;                 // /gimbal_fold_cmd
+  using NavigationTarget = rm2027_interfaces::action::NavigationTarget;
+  using NavHandle = rclcpp_action::ClientGoalHandle<NavigationTarget>;
+  rclcpp_action::Client<NavigationTarget>::SharedPtr nav_client_;  // 向 B 提交目标点 ID
   rclcpp::Publisher<std_msgs::msg::Int32MultiArray>::SharedPtr aim_pub_;        // /sentry/attack_cmd
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
 
@@ -415,7 +364,17 @@ private:
   // 仅供内部过洞对正判定；v6 的 RL 观测不包含此角度。
   double gimbal_rel_ = 0.0;
   int fold_state_ = kFoldUnknown;  // 0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
-  GoalState nav_state_ = kGoalIdle;  // 导航状态缓存，0 idle/1 running/2 success/3 failure
+  // 已提交给 B 的目标。nav_gen_ 区分每次提交，旧提交的迟到回调按代次丢弃。
+  GoalState nav_state_ = kGoalIdle;  // Idle 无目标或被拒绝 / Running 在途 / Success 已到达
+  bool nav_has_goal_ = false;        // 是否有未取消的提交
+  bool nav_sent_ = false;            // 当前提交是否已成功发给 B（B 未就绪时下一 tick 重试）
+  int nav_target_ = -1;
+  std::vector<int> nav_route_;
+  std::shared_ptr<NavHandle> nav_handle_;
+  uint64_t nav_gen_ = 0;
+  int nav_phase_ = kNavPhaseIdle;    // B 的执行阶段
+  int frozen_region_ = -1;           // 洞外最近一次判区，洞中沿用
+  std::shared_ptr<const nav::RegionMap> region_map_;
   RobotHpState robot_hp_;
   bool have_robot_hp_ = false;
   FieldEventState field_event_;
@@ -425,7 +384,6 @@ private:
   AllowanceState allowance_;
   RfidState rfid_;
   SentryInfoState sentry_info_;
-  OperatorCommand op_cmd_;  // 操作手指点缓存（0x0303 常驻，值变化时更新 since_s）
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
   AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
   std::array<Observation::Enemy, 5> radar_enemies_{};
@@ -445,8 +403,6 @@ private:
   bool request_purchase(bool ammo, int amount);
   std::shared_ptr<RefereeClient> referee_client_;
 
-  // 当前区域：-1 = 定位侧没给（未知），不要当成 own_low 用。
-  int region_ = -1;
   // 局面量，来自 /referee/summary 的可选字段；-1 = 发送方没给（未知）。
   double base_hp_ = -1.0;
   double control_deg_ = -1.0;

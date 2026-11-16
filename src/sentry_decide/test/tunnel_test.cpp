@@ -1,20 +1,19 @@
-// 过洞状态机离线验证：逐步确认入口、折叠反馈、配置中心、出口、展开与区域更新。
-// 参数用的是真实近高地隧道（我方半场，我方在 x 大的一侧）：
-// 折叠区 x 11.50–15.50 / y 13.08–13.84，洞中心 (12.63, 13.46)，
-// align[0] = (15.50,13.46) 在我方一侧，align[1] = (11.50,13.46) 在中路一侧。
+// B（NavigationExecutor）执行树的离线验证：目标选择、过洞流程、操作手占用。
+// 树用真车同一份 trees/navigation_executor.xml，导航与折叠换成 NavIo 桩。
 #include <behaviortree_cpp/bt_factory.h>
 
 #include <cmath>
-#include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "sentry_decide/bt_nodes.hpp"
+#include "sentry_decide/navigation_executor.hpp"
 
 using namespace sentry_decide;
+using namespace sentry_decide::nav;
 
 namespace
 {
@@ -26,159 +25,132 @@ void check(bool ok, const char* why)
 
 bool near(double a, double b, double tol = 1e-6) { return std::fabs(a - b) <= tol; }
 
-// 记录导航目标点；可选把折叠做坏（模拟电控不回状态）
-class TestPorts : public DebugPorts
+bool is(const Vec2& p, double x, double y) { return near(p.x, x) && near(p.y, y); }
+
+// 记录 B 下发了什么，并让用例自己决定"导航什么时候算到点"。
+class StubIo : public NavIo
 {
-public:
-  double gx = 0.0, gy = 0.0, gyaw = 0.0;
-  bool ghas = false;
-  bool stuck_fold = false;  // true：发了折叠但状态一直不确认
-  int goal_attempts = 0;
-  int reject_goal_number = -1;
-  std::vector<Vec2> goals;
-  std::vector<bool> fold_requests;
-
-  bool nav_set_goal(double x, double y) override
+ public:
+  struct Call
   {
-    if (++goal_attempts == reject_goal_number) return false;
-    gx = x;
-    gy = y;
-    gyaw = 0.0;
-    ghas = false;       // 现在只发位置，永远不会带朝向
-    ++goal_count;
-    goals.push_back({x,y});
-    goal = kGoalRunning;
-    return true;
-  }
+    bool through = false;  // false = 单点目标，true = 一次提交多个点
+    std::vector<Vec2> poses;
+  };
 
-  bool fold_set(bool fold) override
+  std::vector<Call> calls;
+  std::vector<bool> folds;   // true 折叠 / false 展开
+  int cancels = 0;
+  GoalState state = kGoalIdle;
+  double t = 0.0;
+
+  void submit_to_pose(const Vec2& field) override
   {
-    fold_requests.push_back(fold);
-    if (stuck_fold) return true;  // 状态机不动
-    return DebugPorts::fold_set(fold);
+    Call c;
+    c.through = false;
+    c.poses = {field};
+    calls.push_back(c);
+    state = kGoalRunning;
   }
+  void submit_through_poses(const std::vector<Vec2>& field) override
+  {
+    Call c;
+    c.through = true;
+    c.poses = field;
+    calls.push_back(c);
+    state = kGoalRunning;
+  }
+  void cancel_navigation() override
+  {
+    ++cancels;
+    state = kGoalIdle;
+  }
+  GoalState nav_state() override { return state; }
+  void fold_set(bool fold) override { folds.push_back(fold); }
+  double now_s() override { return t; }
+
+  void arrive() { state = kGoalSuccess; }
+  const Call& last() const { return calls.back(); }
 };
 
 struct Harness
 {
-  Config cfg;
-  std::shared_ptr<TestPorts> ports;
-  std::shared_ptr<Context> ctx;
-  BT::Blackboard::Ptr bb = create_blackboard();
+  std::shared_ptr<NavContext> ctx = std::make_shared<NavContext>();
+  std::shared_ptr<StubIo> io = std::make_shared<StubIo>();
   BT::BehaviorTreeFactory factory;
   BT::Tree tree;
+  int finished = 0;
 
-  Harness(double start_x, double start_y, double start_yaw, int region = -1)
+  explicit Harness(int start_region)
   {
-    cfg.caps.has_fold = true;
-    cfg.caps.nav_idle_guard = true;
-    cfg.caps.nav_idle_s = 0.5;
-    cfg.caps.yaw_from_gimbal_frame = false;  // 这条用例里 yaw 直接来自底盘
-    cfg.strategy = 1;
-    cfg.cross_speed_mps = 0.25;
-    cfg.lateral_tol_m = 0.03;
-    cfg.yaw_tol_deg = 2.0;
-    cfg.gate_clear_m = 0.5;
+    ctx->io = io.get();
+    ctx->current_region = start_region;
+    ctx->own_faction = 1;
 
-    TunnelDef t;
-    t.name = "own_near_tunnel";
-    t.corners = {Vec2{11.50, 13.08}, Vec2{15.50, 13.08}, Vec2{15.50, 13.84},
-                 Vec2{11.50, 13.84}};
-    t.center = Vec2{12.63, 13.46};
-    t.align[0] = Vec2{15.50, 13.46};
-    t.align[1] = Vec2{11.50, 13.46};
-    t.align_region[0] = kOwnHigh;
-    t.align_region[1] = kMid;
-    cfg.tunnels.push_back(t);
+    ctx->cfg.caps.has_fold = true;
+    ctx->cfg.strategy = 1;
+    // 点表：每区一个点，坐标为场地系，与该点自己的 region 标签一致。
+    ctx->cfg.points = {
+        PointDef{1, {3.0, 3.0}, kOwnLow, kZonePatrol, 0xFu, false},
+        PointDef{2, {12.0, 6.0}, kMid, kZonePatrol, 0xFu, false},
+        PointDef{3, {20.0, 5.0}, kEnemyLow, kZonePatrol, 0xFu, false},
+        PointDef{4, {8.0, 13.0}, kOwnHigh, kZonePatrol, 0xFu, false},
+    };
+    // 四个洞：每个洞两侧各绑一个区域，入口取"绑定当前区域"的那个对正点。
+    add_tunnel("near_low", {4.0, 3.0}, {10.0, 5.0}, {7.0, 4.0}, kOwnLow, kMid);
+    add_tunnel("far_low", {15.0, 5.0}, {19.0, 5.0}, {17.0, 5.0}, kMid, kEnemyLow);
+    add_tunnel("near_high", {6.0, 11.0}, {11.0, 11.0}, {8.5, 11.0}, kOwnHigh, kMid);
+    add_tunnel("far_high", {16.0, 11.0}, {21.0, 11.0}, {18.5, 11.0}, kMid, kEnemyHigh);
 
-    ports = std::make_shared<TestPorts>();
-    ports->ref.valid = true;
-    ports->ref.game_progress = 4;
-    ports->ref.hp = 400;
-    ports->ref.shots = 300;
-    ports->pose = BasePose{start_x, start_y, start_yaw, 0, true};
-    ports->fold = kFoldUnfolded;
+    std::string err;
+    const std::string partition =
+        std::string(SENTRY_CONFIG_DIR) + "/geometry/rmuc2027-region-partition.yaml";
+    check(ctx->regions.load(partition, err), ("区域划分加载失败: " + err).c_str());
+    ctx->in.fold = kFoldUnfolded;
+    ctx->in.match_running = true;
+    ctx->in.pose_valid = false;  // 区域由用例直接给，避免依赖定位
+    ctx->finish_goal = [this]() { ++finished; };
 
-    ctx = std::make_shared<Context>();
-    ctx->cfg = cfg;
-    ctx->ports = ports;
-    if (region < 0) region = (start_x > 15.5) ? kOwnHigh : kMid;
-    auto obs = bb->get<Observation>("obs");
-    obs.pos = Vec2{start_x, start_y};
-    obs.chassis_yaw = start_yaw;
-    obs.region = region;
-    bb->set("obs", obs);
-    ctx->plan.current_region = region;
-    Decision safe;
-    safe.tunnel_id = 0;
-    bb->set("safe", safe);
-
-    register_nodes(factory, ctx);
-    tree = factory.createTreeFromText(R"(
-<root BTCPP_format="4">
-  <BehaviorTree ID="M">
-    <ReactiveFallback>
-      <TunnelAction/>
-      <Standby/>
-    </ReactiveFallback>
-  </BehaviorTree>
-</root>)", bb);
+    register_navigation_nodes(factory, ctx);
+    factory.registerBehaviorTreeFromFile(std::string(SENTRY_TREE_DIR) + "/navigation_executor.xml");
+    tree = factory.createTree("NavigationExecutor");
   }
 
-  // 每 tick 把 DebugPorts 的状态灌进 obs（等价于 BuildObservation 的职责）
+  void add_tunnel(const char* name, const Vec2& a, const Vec2& b, const Vec2& mid, int r0, int r1)
+  {
+    TunnelDef t;
+    t.name = name;
+    t.align[0] = a;
+    t.align[1] = b;
+    t.center = mid;
+    t.align_region[0] = r0;
+    t.align_region[1] = r1;
+    ctx->cfg.tunnels.push_back(t);
+  }
+
   BT::NodeStatus tick(double dt = 0.05)
   {
-    ports->time_s += dt;
-    auto obs = bb->get<Observation>("obs");
-    obs.pos = Vec2{ports->pose.x, ports->pose.y};
-    obs.chassis_yaw = ports->pose.yaw;
-    obs.gimbal_relative = ports->gimbal_rel;
-    obs.folded = ports->fold == kFoldFolded;
-    obs.region = ctx->plan.current_region;
-    bb->set("obs", obs);
+    io->t += dt;
+    ctx->in.now_s = io->t;
     return tree.tickOnce();
   }
 
-  // 跑到"到达入口"之后的状态
-  void arrive()
+  void submit(int point, std::vector<int> route = {})
   {
-    ports->pose.x = ports->gx;
-    ports->pose.y = ports->gy;
-    ports->goal = kGoalSuccess;
+    ctx->goal_point = point;
+    ctx->goal_route = std::move(route);
+    ctx->goal_pending = true;
   }
 
-  void reach_center_goal()
+  void operator_point(double x, double y)
   {
-    tick();  // entry submission
-    arrive();
-    for (int i=0;i<4;++i) tick();  // entry ack, fold, fold ack, center submission
+    ctx->in.referee_alive = true;
+    ctx->in.has_operator = true;
+    ctx->in.operator_field = Vec2{x, y};
   }
 
-  // 一直 tick 直到车开始执行穿越（有非零速度指令）或超时
-  void run_until_crossing(double max_s = 10.0)
-  {
-    for (int i = 0; i < static_cast<int>(max_s / 0.05) + 10; ++i)
-    {
-      tick();
-      if (std::fabs(ports->last_vx) + std::fabs(ports->last_vy) > 1e-9) return;
-      if (bb->get<Decision>("safe").tunnel_id < 0) return;  // 提前中止
-    }
-  }
+  void arrive() { io->arrive(); }
 
-  // 沿指定速度把车推进到穿过出口，返回用掉的时间
-  double drive_through(double dir_x, double dir_y, double speed)
-  {
-    const double t0 = ports->time_s;
-    for (int i = 0; i < 2000; ++i)
-    {
-      tick();
-      if (bb->get<Decision>("safe").tunnel_id < 0) break;
-      ports->pose.x += dir_x * speed * 0.05;
-      ports->pose.y += dir_y * speed * 0.05;
-    }
-    return ports->time_s - t0;
-  }
-
+  // 到点后按 50 ms 推进若干秒。
   void run_for(double seconds)
   {
     const int n = static_cast<int>(seconds / 0.05);
@@ -193,255 +165,314 @@ int main()
   int count = 0;
   try
   {
-    // 0) 几何事实：洞中心在行进线上；从我方入口（东端）到洞中心 2.87 m
+    // 1) 同区目标：只下发一次单点目标，到点后回调一次，全程不折叠。
     {
-      const Vec2 a{15.50, 13.46}, b{11.50, 13.46}, c{12.63, 13.46};
-      const double ax = b.x - a.x, ay = b.y - a.y;
-      const double len = std::hypot(ax, ay);
-      const double off = std::fabs(ax * (c.y - a.y) - ay * (c.x - a.x)) / len;
-      check(near(off, 0.0), "洞中心必须落在行进线上");
-      check(near(len, 4.0), "行进线长度 = 折叠区长 4.00 m");
-      check(near(std::hypot(c.x - a.x, c.y - a.y), 2.87, 1e-9), "我方入口到洞中心 2.87 m");
-      ++count;
-    }
-
-    // 1) 完整流程：入口 → 折叠确认 → 配置中心 → 出口 → 展开
-    {
-      Harness h(17.5, 13.46, M_PI);
+      Harness h(kOwnLow);
+      h.submit(1);
       h.tick();
-      check(near(h.ports->gx, 15.50) && near(h.ports->gy, 13.46), "第一段导航 = 入口对正点");
-      check(!h.ports->ghas, "只发位置，不发朝向（对正归导航）");
-      check(h.ports->goal_count == 1, "只发一个入口目标");
-
-      // 到达入口 → 折叠
+      check(h.io->calls.size() == 1 && !h.io->last().through, "同区只下发单点目标");
+      check(is(h.io->last().poses[0], 3.0, 3.0), "同区直接去目标点坐标");
+      check(h.io->folds.empty(), "不过洞不折叠");
+      h.tick();
+      check(h.io->calls.size() == 1, "在途不重发目标");
       h.arrive();
-      h.run_for(0.2);
-      check(h.ports->fold == kFoldFolded, "到入口后折叠云台");
-      check(near(h.ports->gx, 12.63) && near(h.ports->gy, 13.46), "第二段导航 = 配置洞中心");
-      check(h.ports->goal_count == 2, "入口和中心各发一次");
-      h.run_for(0.2);
-      check(h.ports->goal_count==2 && h.ports->fold==kFoldFolded,
-            "上一目标成功不会越过仍在运行的中心目标");
+      h.tick();
+      h.tick();
+      check(h.finished == 1, "到达后回调一次");
+      check(h.io->calls.size() == 1, "到达后不再下发");
+      ++count;
+    }
+
+    // 2) 同一目标重复提交：不重发导航。
+    {
+      Harness h(kOwnLow);
+      h.submit(1);
+      h.tick();
+      h.submit(1);
+      h.tick();
+      check(h.io->calls.size() == 1, "重复提交同一目标不重发");
+      check(h.finished == 0, "在途不提前回调");
+      ++count;
+    }
+
+    // 3) 跨两洞（我方低区 → 敌方低区）：入口 → 折叠 → 穿洞 → 展开 → 第二洞 → 目标点。
+    {
+      Harness h(kOwnLow);
+      h.submit(3);
+      h.tick();
+      check(h.io->calls.size() == 1 && is(h.io->last().poses[0], 4.0, 3.0),
+            "第一段去本侧洞入口对正点");
+      h.arrive();
+      h.tick();
+      check(h.io->folds == std::vector<bool>{true}, "到入口后请求折叠");
+      check(h.io->calls.size() == 1, "折叠未确认不穿洞");
+
+      h.ctx->in.fold = kFoldFolded;
+      h.tick();
+      check(h.io->calls.size() == 2 && h.io->last().through, "折叠确认后一次提交途经点+对侧对正点");
+      check(h.io->last().poses.size() == 2 && is(h.io->last().poses[0], 7.0, 4.0) &&
+                is(h.io->last().poses[1], 10.0, 5.0),
+            "穿洞顺序是洞中心途经点再到对侧对正点");
 
       h.arrive();
-      h.run_for(0.1);
-      check(h.ports->goal_count==3 && near(h.ports->gx,11.50) && h.ports->fold==kFoldFolded,
-            "中心到达后第三段才去出口，保持折叠");
-      h.run_for(0.2);
-      check(h.ports->fold==kFoldFolded && h.ports->fold_requests==std::vector<bool>({true}),
-            "出口仍在运行时不能沿用中心成功状态展开");
+      h.tick();
+      check(h.io->folds == std::vector<bool>({true, false}), "到对侧对正点后请求展开");
+      h.ctx->in.fold = kFoldUnfolded;
+      h.tick();
+      check(h.ctx->current_region == kMid && !h.ctx->ex.tunnel.active,
+            "展开确认后本次过洞结束，区域切到对侧");
 
-      // 到达出口 → 展开 → 更新区域 → 交回
+      h.tick();
+      check(h.io->calls.size() == 3 && is(h.io->last().poses[0], 15.0, 5.0),
+            "第二洞取中区侧入口");
       h.arrive();
-      h.run_for(0.2);
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "出洞后清掉隧道请求");
-      check(h.ports->fold == kFoldUnfolded, "出洞后展开");
-      check(h.ctx->plan.current_region == kMid, "区域改成出口对正点绑定的区域");
-      check(h.ports->goals.size()==3 && near(h.ports->goals[0].x,15.5) &&
-            near(h.ports->goals[1].x,12.63) && near(h.ports->goals[2].x,11.5) &&
-            h.ports->fold_requests==std::vector<bool>({true,false}),
-            "三目标顺序与折叠展开顺序固定");
-      ++count;
-    }
-
-    // 2) 中路 → 我方：第一段导航取另一端对正点
-    {
-      Harness h(9.5, 13.46, 0.0);
       h.tick();
-      check(near(h.ports->gx, 11.50), "中路进入时第一段 = align[1]");
-      check(!h.ports->ghas, "只发位置（第二段同理）");
+      h.ctx->in.fold = kFoldFolded;
+      h.tick();
+      check(h.io->calls.size() == 4 && h.io->last().through &&
+                is(h.io->last().poses[0], 17.0, 5.0) && is(h.io->last().poses[1], 19.0, 5.0),
+            "第二洞同样中心→对侧");
       h.arrive();
-      for (int i=0;i<4;++i) h.tick();
-      check(h.ports->goal_count==2 && near(h.ports->gx,12.63) && h.ports->fold==kFoldFolded,
-            "反向过洞仍先访问同一个配置中心");
-      h.arrive();h.tick();h.tick();
-      check(h.ports->goal_count==3 && near(h.ports->gx,15.50), "反向中心后导航到另一侧出口");
-      h.arrive();h.run_for(0.2);
-      check(h.ports->fold==kFoldUnfolded && h.ctx->plan.current_region==kOwnHigh,
-            "反向完整流程更新另一侧区域");
-      ++count;
-    }
-
-    // 2b) 已在折叠区内但未折叠：不许动，直接拒绝
-    {
-      Harness h(13.0, 13.46, M_PI, kOwnHigh);
       h.tick();
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "区内未折叠要中止");
-      check(h.ports->goal_count == 0, "区内未折叠不下发导航");
-      check(near(h.ports->last_vx, 0.0) && near(h.ports->last_vy, 0.0), "中止后零速");
-      ++count;
-    }
-
-    // 2c) 区内已折叠恢复：仅在中心仍在前方时访问中心，不走回头路
-    {
-      Harness h(13.0, 13.46, M_PI, kOwnHigh);
-      h.ports->fold = kFoldFolded;
+      h.ctx->in.fold = kFoldUnfolded;
       h.tick();
-      check(near(h.ports->gx, 12.63), "区内恢复时中心在前方 → 先去中心");
-      check(h.ports->goal_count == 1, "恢复不重复去入口");
-      ++count;
-    }
+      check(h.ctx->current_region == kEnemyLow, "两洞走完后到了敌方低区");
 
-    // 2d) 区域对不上：拒绝过洞，不发导航
-    {
-      Harness h(9.0, 13.46, 0.0, kOwnLow);
       h.tick();
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "region mismatch: refuse");
-      check(h.ports->goal_count == 0, "region mismatch: no navigation");
-      ++count;
-    }
-
-    // 区内恢复的中心点前后判定，两种穿越方向均不允许倒回中心。
-    {
-      struct Recovery { double x; int region; double next_x; };
-      const Recovery cases[]={{12.0,kOwnHigh,11.5},{12.66,kOwnHigh,11.5},
-                              {12.63,kOwnHigh,11.5},{12.0,kMid,12.63},
-                              {13.0,kMid,15.5},{12.60,kMid,15.5}};
-      for (const auto& c:cases)
-      {
-        Harness h(c.x,13.46,0.0,c.region);h.ports->fold=kFoldFolded;h.tick();
-        check(h.ports->goal_count==1 && near(h.ports->gx,c.next_x),
-              "区内恢复只能去前方中心或出口");
-      }
-      ++count;
-    }
-
-    // 中心失败、中心超时均中止，保持折叠；出口不获得第二份25秒预算。
-    {
-      Harness failed(17.5,13.46,M_PI);failed.reach_center_goal();
-      failed.ports->goal=kGoalFailure;failed.tick();
-      check(failed.bb->get<Decision>("safe").tunnel_id<0 && failed.ports->goal_count==2 &&
-            failed.ports->fold==kFoldFolded && failed.ctx->plan.current_region==kOwnHigh,
-            "中心目标失败不会继续出口或展开");
-      Harness expired(17.5,13.46,M_PI);expired.reach_center_goal();expired.tick(25.1);
-      check(expired.bb->get<Decision>("safe").tunnel_id<0 && expired.ports->goal_count==2,
-            "中心等待消耗穿越预算，25秒后中止");
-      Harness shared(17.5,13.46,M_PI);shared.reach_center_goal();shared.tick(24.0);
-      shared.arrive();shared.tick();shared.tick();
-      check(shared.ports->goal_count==3 && shared.bb->get<Decision>("safe").tunnel_id==0,
-            "预算内可以开始出口段");
-      shared.tick(1.1);
-      check(shared.bb->get<Decision>("safe").tunnel_id<0 && shared.ports->fold==kFoldFolded &&
-            shared.ctx->plan.current_region==kOwnHigh,
-            "出口继续使用中心起始的25秒总预算，不重置");
-      ++count;
-    }
-
-    // 两腿的提交和等待都必须继续收到折叠确认。
-    {
-      for (int stage=0;stage<4;++stage)
-      {
-        Harness h(17.5,13.46,M_PI);h.tick();h.arrive();
-        for(int i=0;i<3;++i) h.tick();  // fold confirmation, center not submitted yet
-        if(stage>=1) h.tick();         // center running
-        if(stage>=2) {h.arrive();h.tick();} // center success, exit not submitted yet
-        if(stage>=3) h.tick();         // exit running
-        const int before=h.ports->goal_count;
-        h.ports->fold=kFoldUnknown;h.tick();
-        check(h.bb->get<Decision>("safe").tunnel_id<0 && h.ports->goal_count==before &&
-              h.ctx->plan.current_region==kOwnHigh,
-              "中心/出口提交或等待期间丢折叠确认都中止");
-      }
-      ++count;
-    }
-
-    // 导航拒绝任何一个目标时立即中止，不能拿旧成功状态继续过洞。
-    {
-      for(int rejected=1;rejected<=3;++rejected)
-      {
-        Harness h(17.5,13.46,M_PI);h.ports->reject_goal_number=rejected;
-        h.tick();
-        if(rejected>=2) {h.arrive();for(int i=0;i<4;++i)h.tick();}
-        if(rejected==3) {h.arrive();h.tick();h.tick();}
-        check(h.bb->get<Decision>("safe").tunnel_id<0 && h.ports->goal_attempts==rejected &&
-              h.ports->goal_count==rejected-1 && h.ctx->plan.tunnel_lock_id<0,
-              "入口/中心/出口目标拒绝后立即清请求并解锁");
-      }
-      ++count;
-    }
-
-    // 3) 折叠状态不确认：3 s 超时中止
-    {
-      Harness h(17.5, 13.46, M_PI);
-      h.ports->stuck_fold = true;
-      h.tick();          // 发入口导航
-      h.arrive();        // 到入口
-      h.run_for(4.0);    // 折叠一直不确认
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "折叠未确认必须中止");
-      check(near(h.ports->last_vx, 0.0), "中止后零速");
-      ++count;
-    }
-
-    // 4) 入口段导航超时：中止
-    {
-      Harness h(17.5, 13.46, M_PI);
+      check(h.io->calls.size() == 5 && is(h.io->last().poses[0], 20.0, 5.0),
+            "出洞后才导航到真正的目标点");
+      h.arrive();
       h.tick();
-      h.run_for(26.0);
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "入口导航超时要中止");
-      ++count;
-    }
-
-    // 5) 折叠能力缺失：立刻拒绝，不发导航
-    {
-      Harness h(17.5, 13.46, M_PI);
-      h.ctx->cfg.caps.has_fold = false;
       h.tick();
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "无折叠能力要直接拒绝");
-      check(h.ports->goal_count == 0, "拒绝时不下发导航");
+      check(h.finished == 1, "跨区目标到达后回调一次");
       ++count;
     }
 
-    // 6) 失败后 5 s 冷却
+    // 4) 我方低区 → 我方高区：中间必须经中区中转，而不是一条自由边直达。
     {
-      Harness h(17.5, 13.46, M_PI);
+      Harness h(kOwnLow);
+      h.submit(4);
       h.tick();
-      h.run_for(26.0);                    // 入口超时 → 中止
-      check(h.bb->get<Decision>("safe").tunnel_id < 0, "超时中止");
-      const int goals_before = h.ports->goal_count;
-      auto rearmed = h.bb->get<Decision>("safe");
-      rearmed.tunnel_id = 0;
-      h.bb->set("safe", rearmed);
-      h.run_for(3.0);
-      check(h.ports->goal_count == goals_before, "冷却期内不重发导航");
-      h.run_for(3.0);
-      rearmed = h.bb->get<Decision>("safe");
-      rearmed.tunnel_id = 0;
-      h.bb->set("safe", rearmed);
+      h.arrive();
       h.tick();
-      check(h.ports->goal_count > goals_before, "冷却结束后恢复");
+      h.ctx->in.fold = kFoldFolded;
+      h.tick();
+      h.arrive();
+      h.tick();
+      h.ctx->in.fold = kFoldUnfolded;
+      h.tick();
+      check(h.ctx->current_region == kMid, "第一洞出口在中区");
+      h.tick();
+      check(is(h.io->last().poses[0], 11.0, 11.0), "第二洞用中区侧对正点，即高地洞的对侧");
+      h.arrive();
+      h.tick();
+      h.ctx->in.fold = kFoldFolded;
+      h.tick();
+      check(h.io->last().through && is(h.io->last().poses[1], 6.0, 11.0),
+            "第二洞出口是我方高区侧对正点");
+      h.arrive();
+      h.tick();
+      h.ctx->in.fold = kFoldUnfolded;
+      h.tick();
+      check(h.ctx->current_region == kOwnHigh, "两次过洞后到我方高区");
+      h.tick();
+      check(is(h.io->last().poses[0], 8.0, 13.0), "最后才去高区目标点");
       ++count;
     }
 
-    // 7) NavAction：目标跨区且没有隧道 → 停车
+    // 5) 洞中收到的新目标只暂存：必须走完当前洞、展开确认后才换。
     {
-      auto ports = std::make_shared<TestPorts>();
-      ports->ref.valid = true;
-      ports->ref.game_progress = 4;
-      auto ctx = std::make_shared<Context>();
-      ctx->cfg.points.push_back(
-          PointDef{50, Vec2{2.0, 2.0}, kMid, kZonePatrol, 0xFu, false});
-      ctx->ports = ports;
-      auto bb = create_blackboard();
-      Observation obs;
-      obs.pos = Vec2{20.0, 7.0};
-      obs.region = kOwnHigh;
-      bb->set("obs", obs);
-      Decision safe;
-      safe.target_point = 50;
-      safe.tunnel_id = -1;
-      bb->set("safe", safe);
-      BT::BehaviorTreeFactory f;
-      register_nodes(f, ctx);
-      f.registerBehaviorTreeFromText(
-          R"(<root BTCPP_format="4"><BehaviorTree ID="N"><NavAction/></BehaviorTree></root>)");
-      auto tree = f.createTree("N", bb);
-      tree.tickOnce();
-      check(ports->goal_count == 0, "nav: cross-region goal blocked without tunnel");
-      check(near(ports->last_vx, 0.0) && near(ports->last_vy, 0.0), "nav: hold position");
+      Harness h(kOwnLow);
+      h.submit(3);
+      h.tick();
+      h.arrive();
+      h.tick();
+      h.ctx->in.fold = kFoldFolded;
+      h.tick();  // 开始穿洞
+      check(h.ctx->ex.tunnel.crossing_started, "已经在洞内");
+      h.submit(2);  // 洞中新目标
+      h.tick();
+      check(h.ctx->held && h.ctx->held_point == 2, "洞中新目标只暂存");
+      check(h.ctx->ex.target_point == 3, "洞中不换当前目标");
+      h.arrive();
+      h.tick();
+      h.ctx->in.fold = kFoldUnfolded;
+      h.tick();
+      check(h.ctx->current_region == kMid, "当前洞走完并展开");
+      h.tick();
+      check(!h.ctx->held && is(h.io->last().poses[0], 12.0, 6.0), "出洞后才按暂存目标走");
       ++count;
     }
 
-    std::cout << "PASS: " << count << " tunnel cases\n";
+    // 6) 操作手点到即走；服务器按 1 Hz 重发同一坐标不算新指令。
+    {
+      Harness h(kOwnLow);
+      h.operator_point(4.0, 4.0);
+      h.tick();
+      check(h.io->calls.size() == 1 && is(h.io->last().poses[0], 4.0, 4.0),
+            "操作手坐标直接作为目的地");
+      h.tick();
+      h.tick();
+      check(h.io->calls.size() == 1, "同一坐标重发不下发新目标");
+      check(h.ctx->op.active, "操作手任务生效期间由操作手占用");
+      h.operator_point(3.0, 3.5);
+      h.tick();
+      check(h.io->calls.size() == 2 && is(h.io->last().poses[0], 3.0, 3.5), "换点就跟新点");
+      ++count;
+    }
+
+    // 7) 操作手点同样按同一套判区：跨区要走洞，不是直发坐标。
+    {
+      Harness h(kOwnLow);
+      h.operator_point(12.0, 6.0);  // 中区
+      h.tick();
+      check(h.io->calls.size() == 1 && is(h.io->last().poses[0], 4.0, 3.0),
+            "操作手跨区先去过洞入口");
+      h.arrive();
+      h.tick();
+      check(h.io->folds == std::vector<bool>{true}, "操作手跨区同样折叠");
+      h.ctx->in.fold = kFoldFolded;
+      h.tick();
+      check(h.io->last().through && is(h.io->last().poses[1], 10.0, 5.0), "操作手跨区穿洞");
+      h.arrive();
+      h.tick();
+      h.ctx->in.fold = kFoldUnfolded;
+      h.tick();
+      h.tick();
+      check(is(h.io->last().poses[0], 12.0, 6.0), "出洞后才去操作手点的坐标");
+      ++count;
+    }
+
+    // 8) 到点后连续脱战满 10 秒交还决策；交还后立刻按决策的最新目标走。
+    {
+      Harness h(kOwnLow);
+      h.operator_point(4.0, 4.0);
+      h.tick();
+      h.arrive();
+      h.tick();  // 导航先记到达
+      h.tick();  // 下一 tick 人工任务才记"已到点"
+      check(h.ctx->op.arrived, "操作手任务到点");
+
+      h.ctx->in.out_of_combat = true;
+      h.run_for(5.0);
+      check(h.ctx->op.active, "未满 10 秒不交还");
+      h.submit(1);  // 决策在这期间提交了新目标
+      h.tick();
+      check(h.ctx->goal_pending, "操作手占用期间决策目标只挂起");
+      check(h.io->calls.size() == 1, "占用期间不按决策走");
+      h.run_for(6.0);
+      check(!h.ctx->op.active, "连续脱战满 10 秒交还决策");
+      check(!h.ctx->goal_pending && is(h.io->last().poses[0], 3.0, 3.0),
+            "交还后立刻执行决策的最新目标");
+      ++count;
+    }
+
+    // 9) 脱战中断就重新计时（交火一秒也要重头算）。
+    {
+      Harness h(kOwnLow);
+      h.operator_point(4.0, 4.0);
+      h.tick();
+      h.arrive();
+      h.tick();
+      h.tick();
+      h.ctx->in.out_of_combat = true;
+      h.run_for(8.0);
+      h.ctx->in.out_of_combat = false;
+      h.run_for(1.0);
+      h.ctx->in.out_of_combat = true;
+      h.run_for(5.0);
+      check(h.ctx->op.active, "中间交火会重置计时");
+      h.run_for(6.0);
+      check(!h.ctx->op.active, "重新累计满 10 秒才交还");
+      ++count;
+    }
+
+    // 10) 非比赛：取消自己下发的导航并清空目标。
+    {
+      Harness h(kOwnLow);
+      h.submit(1);
+      h.tick();
+      check(h.io->calls.size() == 1, "比赛进行中正常导航");
+      h.ctx->in.match_running = false;
+      h.tick();
+      check(h.io->cancels >= 1 && !h.ctx->ex.have_target, "非比赛取消导航并清空目标");
+      const std::size_t n = h.io->calls.size();
+      h.tick();
+      h.tick();
+      check(h.io->calls.size() == n, "非比赛不会下发新目标");
+      ++count;
+    }
+
+    // 11) 点表里没有的目标：不接受、不下发。
+    {
+      Harness h(kOwnLow);
+      h.submit(99);
+      h.tick();
+      check(h.io->calls.empty(), "未知点 ID 不下发导航");
+      check(!h.ctx->ex.have_target, "未知点 ID 不建立目标");
+      ++count;
+    }
+
+    // 操作手接管前的决策仍有效，交还后继续，人工到点不报告决策成功。
+    {
+      Harness h(kOwnLow); h.submit(1); h.tick();
+      h.operator_point(4,4); h.tick(); h.arrive(); h.tick();
+      h.ctx->in.out_of_combat=true; h.run_for(10.2);
+      check(!h.ctx->op.active && is(h.io->last().poses[0],3,3),"交还后恢复原有效决策");
+      check(h.finished==0,"人工到点不替决策成功");
+      h.arrive(); h.tick(); h.tick(); check(h.finished==1,"到决策目标才成功"); ++count;
+    }
+    // 两种控制来源过洞时，人工新点都必须在对侧展开后立即生效。
+    for(bool prior_operator : {false,true})
+    {
+      Harness h(kOwnLow);
+      if(prior_operator) h.operator_point(12,6); else h.submit(3);
+      h.tick(); h.arrive(); h.tick(); h.ctx->in.fold=kFoldFolded; h.tick();
+      const auto n=h.io->calls.size(); h.operator_point(12,7.5); h.tick();
+      check(h.io->calls.size()==n && h.ctx->op.pending.has_value(),"洞内只记录人工新点");
+      h.arrive(); h.tick(); h.ctx->in.fold=kFoldUnfolded; h.tick(); h.tick();
+      check(h.ctx->op.active && !h.ctx->op.pending && is(h.io->last().poses[0],12,7.5),
+            "展开后立即执行最新人工点"); ++count;
+    }
+    // 连续相同 ID 仍按有序段推进，不能沿用上一段成功提前结束。
+    {
+      Harness h(kOwnLow); h.submit(1,{1,1}); h.tick();
+      h.arrive(); h.tick(); h.tick();
+      check(h.finished==0 && h.io->calls.size()==2,"第二个相同途经点单独推进");
+      h.arrive(); h.tick(); h.tick();
+      check(h.finished==0 && h.io->calls.size()==3,"最终点不能被跳过");
+      h.arrive(); h.tick(); h.tick(); check(h.finished==1,"所有段到达后成功"); ++count;
+    }
+    // 决策取消不打断洞内穿越，展开后不继续已取消目标。
+    {
+      Harness h(kOwnLow); h.submit(3); h.tick(); h.arrive(); h.tick();
+      h.ctx->in.fold=kFoldFolded; h.tick(); const auto n=h.io->calls.size();
+      h.ctx->decision_active=false; h.ctx->goal_pending=false; h.ctx->held=false; h.tick();
+      check(h.io->calls.size()==n && h.ctx->ex.tunnel.active,"取消不打断当前洞");
+      h.arrive(); h.tick(); h.ctx->in.fold=kFoldUnfolded; h.tick(); h.tick();
+      check(!h.ctx->ex.have_target && h.io->calls.size()==n,"展开后结束已取消任务"); ++count;
+    }
+
+    // 折叠和展开始终不确认：超过旧超时长度也只等待、不重试、不结束。
+    {
+      Harness h(kOwnLow); h.submit(2); h.tick(); h.arrive(); h.tick();
+      h.tick(120.0);
+      check(h.ctx->ex.tunnel.active && h.finished==0 && h.io->calls.size()==1 &&
+            h.io->folds==std::vector<bool>{true},"折叠不确认只能继续等");
+      h.ctx->in.fold=kFoldFolded; h.tick(); h.arrive(); h.tick(); h.tick(120.0);
+      check(h.ctx->ex.tunnel.active && h.finished==0 && h.io->calls.size()==2 &&
+            h.io->folds==std::vector<bool>({true,false}),"展开不确认也不能自行重试或结束"); ++count;
+    }
+    // 出洞后先前暂存的决策不能覆盖刚到的新决策。
+    {
+      Harness h(kOwnLow); h.submit(3); h.tick(); h.arrive(); h.tick();
+      h.ctx->in.fold=kFoldFolded; h.tick(); h.submit(2); h.tick();
+      h.arrive(); h.tick(); h.ctx->in.fold=kFoldUnfolded; h.tick();
+      h.submit(4); h.tick();
+      check(h.ctx->ex.target_point==4,"出洞时最新决策优先于旧暂存决策"); ++count;
+    }
+
+    std::cout << "PASS: " << count << " navigation-executor cases\n";
     return 0;
   }
   catch (const std::exception& e)

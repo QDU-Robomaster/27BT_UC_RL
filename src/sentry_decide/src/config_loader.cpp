@@ -17,6 +17,8 @@
 // dist_to_segment（点到线段距离）等纯几何工具。
 #include "sentry_decide/core.hpp"
 
+#include <filesystem>
+
 namespace sentry_decide
 {
 // 匿名命名空间：下面这些都是本文件内部用的 yaml 读取小工具，不对外导出。
@@ -174,7 +176,6 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   geti("enemy_rel_frame", c.enemy_rel_frame);      // 雷达敌人相对坐标的系：0=车体系 1=世界系
   getd("high_ground_near_m", c.high_ground_near_m);  // "在高地"附加判据的距离阈值（m）
   getd("ref_stale_ms", c.ref_stale_ms);
-  getd("operator_cmd_timeout_s", c.operator_cmd_timeout_s);
   getd("pose_stale_ms", c.pose_stale_ms);
   getd("aim_stale_ms", c.aim_stale_ms);
   getd("fold_stale_ms", c.fold_stale_ms);
@@ -215,11 +216,9 @@ void parse_topic_map(const YAML::Node& n, const std::string& what, TopicMap& t)
   gets("nav_goal", t.nav_goal);
   gets("nav_status", t.nav_status);
   gets("nav_cancel", t.nav_cancel);
-  gets("cmd_vel", t.cmd_vel);
   gets("chassis_mode", t.chassis_mode);
   gets("spin", t.spin);
   gets("odom", t.odom);
-  gets("region", t.region);
   gets("gimbal_angle", t.gimbal_angle);
   gets("gimbal_target", t.gimbal_target);
   gets("fold_cmd", t.fold_cmd);
@@ -232,6 +231,91 @@ void parse_topic_map(const YAML::Node& n, const std::string& what, TopicMap& t)
   gets("radar_frame_id", t.radar_frame_id);  // 不是话题名，是 frame_id，同样允许覆盖
   gets("data_source", t.data_source);
   gets("iface_status", t.iface_status);
+}
+
+void parse_points(const YAML::Node& node, Config& cfg)  // node: 序列节点; cfg: 追加到 cfg
+{
+  for (const auto& n : node)
+  {
+    PointDef p;                // 一个点位：id / 坐标 / 区域 / 语义分类 / 适用阶段 / 半场标记
+    p.id = n["id"].as<int>();  // id 是决策输出 target_point 用的那个，不能重复
+    // 坐标优先读 pos，其次读 xy（两种历史写法）；都没有再退回 x / y 两个标量
+    if (!read_vec2(n["pos"] ? n["pos"] : n["xy"], p.pos))
+    {
+      p.pos.x = n["x"] ? n["x"].as<double>() : 0.0;
+      p.pos.y = n["y"] ? n["y"].as<double>() : 0.0;
+    }
+    int region = -1;       // -1 = 未填（TO_FILL），该点不进动作掩码
+    int zone = kZoneHome;  // 默认按"家/补给区"处理
+    if (!read_region(n["region"], region)) throw std::runtime_error("点位 region 非法");
+    if (!read_zone(n["zone"], zone)) throw std::runtime_error("点位 zone 非法");
+    p.region = region;
+    p.zone = zone;
+    p.phases = read_phases(n["phases"]);  // 缺省 0xF = 所有阶段都可用
+    // 是否属于对方半场：没显式写就按区域推断（enemy_low / enemy_high 算对方半场）
+    p.enemy_half = n["enemy_half"] ? n["enemy_half"].as<bool>() : (region >= kEnemyLow);
+    cfg.points.push_back(p);
+  }
+}
+
+void parse_tunnels(const YAML::Node& node, Config& cfg)  // node: 序列节点; cfg: 追加到 cfg
+{
+  for (const auto& n : node)
+  {
+    TunnelDef t;
+    t.name = n["name"] ? n["name"].as<std::string>() : "unnamed";  // 报错信息里用它定位
+    const auto corners = n["corners"];  // 折叠区四边形，4 个顶点，单位 m
+    if (!corners || !corners.IsSequence() || corners.size() != 4)
+      throw std::runtime_error("隧道 " + t.name + " corners 必须是 4 个点");
+    for (size_t i = 0; i < 4; ++i)
+    {
+      if (!read_vec2(corners[i], t.corners[i]))
+        throw std::runtime_error("隧道 " + t.name + " corners 格式错误");
+    }
+    if (!read_vec2(n["center"], t.center))
+      throw std::runtime_error("隧道 " + t.name + " center 格式错误");
+    // align 支持两种写法：
+    //   1) 带区域（推荐）：- {p: [x, y], region: own_high}
+    //   2) 纯点 + connects：align: [[x,y],[x,y]] + connects: [own_high, mid]
+    const auto align = n["align"];  // 两个对正点，不分前后
+    if (!align || !align.IsSequence() || align.size() != 2)
+      throw std::runtime_error("隧道 " + t.name + " align 必须是 2 项");
+    bool has_region = false;  // 是否走了写法 1（在 align 里带 region）
+    for (size_t i = 0; i < 2; ++i)
+    {
+      const auto& a = align[i];
+      if (a.IsMap())  // 写法 1：{p: [x, y], region: xxx}
+      {
+        if (!read_vec2(a["p"] ? a["p"] : a["point"], t.align[i]))
+          throw std::runtime_error("隧道 " + t.name + " align 点格式错误");
+        if (!read_region(a["region"], t.align_region[i]))
+          throw std::runtime_error("隧道 " + t.name + " align[" + std::to_string(i) +
+                                   "] region 非法");
+        has_region = true;
+      }
+      else if (!read_vec2(a, t.align[i]))  // 写法 2：直接 [x, y]
+      {
+        throw std::runtime_error("隧道 " + t.name + " align 格式错误");
+      }
+    }
+    const auto connects = n["connects"];  // 写法 2 里"两点分别属于哪个区域"
+    if (has_region)
+    {
+      // 两种写法互斥：同时写等于有两份区域定义，容易互相矛盾
+      if (connects) throw std::runtime_error("隧道 " + t.name +
+                                             " 不能同时写 align.region 和 connects");
+    }
+    else
+    {
+      if (!connects || !connects.IsSequence() || connects.size() != 2)
+        throw std::runtime_error("隧道 " + t.name +
+                                 " 要么在 align 里写 region，要么给 connects: [区域, 区域]");
+      if (!region_from_name(connects[0].as<std::string>(), t.align_region[0]) ||
+          !region_from_name(connects[1].as<std::string>(), t.align_region[1]))
+        throw std::runtime_error("隧道 " + t.name + " connects 区域名非法");
+    }
+    cfg.tunnels.push_back(t);
+  }
 }
 
 }  // namespace
@@ -564,91 +648,28 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
     }
 
     // ---- 点位表 ----
-    if (doc["points"])
+    // 几何真源：geometry 指向含 points.yaml / tunnels.yaml / 区域划分的目录（相对本 yaml）。
+    // 与内联 points/tunnels 互斥，避免出现两份真源。
+    if (doc["geometry"])
     {
-      for (const auto& n : doc["points"])
-      {
-        PointDef p;                // 一个点位：id / 坐标 / 区域 / 语义分类 / 适用阶段 / 半场标记
-        p.id = n["id"].as<int>();  // id 是决策输出 target_point 用的那个，不能重复
-        // 坐标优先读 pos，其次读 xy（两种历史写法）；都没有再退回 x / y 两个标量
-        if (!read_vec2(n["pos"] ? n["pos"] : n["xy"], p.pos))
-        {
-          p.pos.x = n["x"] ? n["x"].as<double>() : 0.0;
-          p.pos.y = n["y"] ? n["y"].as<double>() : 0.0;
-        }
-        int region = -1;       // -1 = 未填（TO_FILL），该点不进动作掩码
-        int zone = kZoneHome;  // 默认按"家/补给区"处理
-        if (!read_region(n["region"], region)) throw std::runtime_error("点位 region 非法");
-        if (!read_zone(n["zone"], zone)) throw std::runtime_error("点位 zone 非法");
-        p.region = region;
-        p.zone = zone;
-        p.phases = read_phases(n["phases"]);  // 缺省 0xF = 所有阶段都可用
-        // 是否属于对方半场：没显式写就按区域推断（enemy_low / enemy_high 算对方半场）
-        p.enemy_half = n["enemy_half"] ? n["enemy_half"].as<bool>() : (region >= kEnemyLow);
-        cfg.points.push_back(p);
-      }
+      if (doc["points"] || doc["tunnels"])
+        throw std::runtime_error("geometry 与内联 points/tunnels 不能同时存在");
+      namespace fs = std::filesystem;
+      fs::path dir = doc["geometry"].as<std::string>();
+      if (dir.is_relative()) dir = fs::path(path).parent_path() / dir;
+      dir = fs::weakly_canonical(dir);
+      cfg.geometry_dir = dir.string();
+      const YAML::Node pts = YAML::LoadFile((dir / "points.yaml").string());
+      const YAML::Node tns = YAML::LoadFile((dir / "tunnels.yaml").string());
+      if (!pts["points"]) throw std::runtime_error("points.yaml 缺少 points");
+      if (!tns["tunnels"]) throw std::runtime_error("tunnels.yaml 缺少 tunnels");
+      parse_points(pts["points"], cfg);
+      parse_tunnels(tns["tunnels"], cfg);
     }
+    if (doc["points"]) parse_points(doc["points"], cfg);
 
     // ---- 隧道表（每个洞 = 折叠区四边形 + 洞中心 + 两个对正点）----
-    if (doc["tunnels"])
-    {
-      for (const auto& n : doc["tunnels"])
-      {
-        TunnelDef t;
-        t.name = n["name"] ? n["name"].as<std::string>() : "unnamed";  // 报错信息里用它定位
-        const auto corners = n["corners"];  // 折叠区四边形，4 个顶点，单位 m
-        if (!corners || !corners.IsSequence() || corners.size() != 4)
-          throw std::runtime_error("隧道 " + t.name + " corners 必须是 4 个点");
-        for (size_t i = 0; i < 4; ++i)
-        {
-          if (!read_vec2(corners[i], t.corners[i]))
-            throw std::runtime_error("隧道 " + t.name + " corners 格式错误");
-        }
-        if (!read_vec2(n["center"], t.center))
-          throw std::runtime_error("隧道 " + t.name + " center 格式错误");
-        // align 支持两种写法：
-        //   1) 带区域（推荐）：- {p: [x, y], region: own_high}
-        //   2) 纯点 + connects：align: [[x,y],[x,y]] + connects: [own_high, mid]
-        const auto align = n["align"];  // 两个对正点，不分前后
-        if (!align || !align.IsSequence() || align.size() != 2)
-          throw std::runtime_error("隧道 " + t.name + " align 必须是 2 项");
-        bool has_region = false;  // 是否走了写法 1（在 align 里带 region）
-        for (size_t i = 0; i < 2; ++i)
-        {
-          const auto& a = align[i];
-          if (a.IsMap())  // 写法 1：{p: [x, y], region: xxx}
-          {
-            if (!read_vec2(a["p"] ? a["p"] : a["point"], t.align[i]))
-              throw std::runtime_error("隧道 " + t.name + " align 点格式错误");
-            if (!read_region(a["region"], t.align_region[i]))
-              throw std::runtime_error("隧道 " + t.name + " align[" + std::to_string(i) +
-                                       "] region 非法");
-            has_region = true;
-          }
-          else if (!read_vec2(a, t.align[i]))  // 写法 2：直接 [x, y]
-          {
-            throw std::runtime_error("隧道 " + t.name + " align 格式错误");
-          }
-        }
-        const auto connects = n["connects"];  // 写法 2 里"两点分别属于哪个区域"
-        if (has_region)
-        {
-          // 两种写法互斥：同时写等于有两份区域定义，容易互相矛盾
-          if (connects) throw std::runtime_error("隧道 " + t.name +
-                                                 " 不能同时写 align.region 和 connects");
-        }
-        else
-        {
-          if (!connects || !connects.IsSequence() || connects.size() != 2)
-            throw std::runtime_error("隧道 " + t.name +
-                                     " 要么在 align 里写 region，要么给 connects: [区域, 区域]");
-          if (!region_from_name(connects[0].as<std::string>(), t.align_region[0]) ||
-              !region_from_name(connects[1].as<std::string>(), t.align_region[1]))
-            throw std::runtime_error("隧道 " + t.name + " connects 区域名非法");
-        }
-        cfg.tunnels.push_back(t);
-      }
-    }
+    if (doc["tunnels"]) parse_tunnels(doc["tunnels"], cfg);
 
     // ---- 高地多边形：判定"上没上高地"用，空 = 未填 ----
     if (doc["high_ground"])

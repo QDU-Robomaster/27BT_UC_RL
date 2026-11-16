@@ -36,7 +36,7 @@ struct Context
   std::function<void()> halt_decision;
   uint32_t rl_min_seq = 0;  // 重建前生成的推理结果不可进入新树
 
-  PlanState plan;  // 保底与过洞流程的状态 / 锁存（如 tunnel_lock_id），跨 tick 保留
+  PlanState plan;  // 保底规划的状态 / 锁存，跨 tick 保留
   bool match_seen = false;
   bool waiting_for_match = false;
   double prematch_since_s = -1.0;
@@ -79,7 +79,7 @@ BT::Blackboard::Ptr create_blackboard(BT::Blackboard::Ptr parent = {});
 //         因此它的生命周期必须覆盖整棵树（main 里由成员 shared_ptr 持有）。
 // 返回值：无。
 // 副作用：① 注册比赛门控、独立规则事实与任务条件/选点、RL观测/掩码/仲裁、按来源过滤，
-//   以及执行节点 NavAction / AimAction / BuySupply / TunnelAction / Standby；
+//   以及执行节点 NavigateToTarget / AimAction / BuySupply / Standby；
 //   ② 注册动作本身不改 ctx；tick 时读写黑板端口及 ctx 的 plan / seq，
 //   并通过 publish 发话题、通过 arbitration_hook / rl_untrusted_hook 打日志。
 void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> ctx);

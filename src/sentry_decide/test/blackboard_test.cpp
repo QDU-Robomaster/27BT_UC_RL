@@ -160,7 +160,7 @@ void fallback_guard_ignores_rl_inputs()
   <GuardDecision sense="{direct_inputs}" obs="{poisoned}" mask="{rl_permission}"
                  raw="{request}" safe="{executed}"/>
   <Parallel success_count="-1" failure_count="1">
-    <NavAction safe="{executed}"/>
+    <NavigateToTarget safe="{executed}"/>
     <AimAction safe="{executed}"/>
   </Parallel>
 </ReactiveSequence></BehaviorTree></root>)", h.bb);
@@ -187,21 +187,23 @@ void stateful_actions_read_current_ports()
   h.bb->set("executed", command);
   auto nav = h.factory.createTreeFromText(R"(
 <root BTCPP_format="4"><BehaviorTree ID="N">
-  <NavAction safe="{executed}"/>
+  <NavigateToTarget safe="{executed}"/>
 </BehaviorTree></root>)", h.bb);
   nav.tickOnce();
-  check(h.ports->goal_count == 1 && h.ports->goal_x == 1 && h.ports->goal_y == 2,
-        "navigation must execute the remapped safe decision");
+  check(h.ports->goal_count == 1 && h.ports->submitted_target == 7 &&
+        h.ports->submitted_route.empty(),
+        "navigation must submit the remapped safe target point ID");
   command.target_point = 8;
   h.bb->set("executed", command);
   nav.tickOnce();
-  check(h.ports->goal_count == 2 && h.ports->goal_x == 2 && h.ports->goal_y == 3,
-        "running navigation must see a changed decision through the port");
+  check(h.ports->goal_count == 2 && h.ports->submitted_target == 8 &&
+        h.ports->submitted_route.empty(),
+        "running navigation must submit a changed decision through the port");
   command.target_point = -1;
   h.bb->set("executed", command);
   nav.tickOnce();
-  check(h.ports->goal == kGoalIdle && h.ports->last_vx == 0 && h.ports->last_vy == 0,
-        "connected stop decision cancels the previous navigation goal");
+  check(h.ports->goal == kGoalIdle && h.ports->cancel_count == 1,
+        "connected stop decision cancels the previous navigation target without velocity output");
   nav.haltTree();
 
   command.target_type = 1;
@@ -221,27 +223,10 @@ void stateful_actions_read_current_ports()
         "running aim action must not cache the previous decision");
 }
 
-void reset_and_tunnel_write_their_output_ports()
+void standby_writes_connected_output_ports()
 {
   Harness h;
-  h.ctx->cfg.tunnels.emplace_back();
-  h.ctx->cfg.caps.has_fold = false;
-  Observation obs;
-  h.bb->set("localized", obs);
   Decision command;
-  command.tunnel_id = 0;
-  h.bb->set("executed", command);
-  Decision untouched;
-  untouched.tunnel_id = 42;
-  h.bb->set("safe", untouched);
-  auto tunnel = h.factory.createTreeFromText(R"(
-<root BTCPP_format="4"><BehaviorTree ID="T">
-  <TunnelAction safe="{executed}"/>
-</BehaviorTree></root>)", h.bb);
-  check(tunnel.tickOnce() == BT::NodeStatus::FAILURE &&
-        h.bb->get<Decision>("executed").tunnel_id == -1 &&
-        h.bb->get<Decision>("safe").tunnel_id == 42,
-        "unavailable tunnel abort clears the same remapped decision that executors consume");
   command.target_point = 7;
   command.fire_allowed = true;
   h.bb->set("idle_raw", command);
@@ -255,85 +240,13 @@ void reset_and_tunnel_write_their_output_ports()
   standby.tickOnce();
   check(h.bb->get<Decision>("idle_raw").target_point == -1 &&
         h.bb->get<Decision>("idle_safe").target_point == -1 &&
-        !h.bb->get<Decision>("idle_safe").fire_allowed &&
-        h.bb->get<Decision>("safe").tunnel_id == 42 && h.ctx->seq == 0,
+        !h.bb->get<Decision>("idle_safe").fire_allowed && h.ctx->seq == 0,
         "standby resets connected outputs without depending on an earlier observation node");
 }
 
-void navigation_tunnel_handoff()
-{
-  Harness h;
-  h.ctx->cfg.caps.has_fold = true;
-  h.ctx->cfg.strategy = 1;
-  h.ctx->cfg.points.push_back(PointDef{10, {14, 4}, kMid, kZonePatrol, 0xFu, false});
-  TunnelDef tunnel;
-  tunnel.corners = {Vec2{10, 1}, Vec2{12, 1}, Vec2{12, 3}, Vec2{10, 3}};
-  tunnel.center = {11, 2};
-  tunnel.align[0] = {9, 2};
-  tunnel.align[1] = {13, 2};
-  tunnel.align_region[0] = kOwnLow;
-  tunnel.align_region[1] = kMid;
-  h.ctx->cfg.tunnels.push_back(tunnel);
-  h.ports->time_s = 1;
-  // No observation or mask keys are supplied: executors must use direct facts.
-  auto bb = BT::Blackboard::create();
-  Decision command;
-  command.target_point = 7;
-  command.fire_allowed = true;
-  command.free_fire = true;
-  bb->set("executed", command);
-  auto tree = h.factory.createTreeFromText(R"(
-<root BTCPP_format="4"><BehaviorTree ID="H">
-  <WhileDoElse>
-    <HasTunnelRequest safe="{executed}"/>
-    <TunnelAction safe="{executed}"/>
-    <Parallel success_count="-1" failure_count="1">
-      <NavAction safe="{executed}"/>
-      <AimAction safe="{executed}"/>
-    </Parallel>
-  </WhileDoElse>
-</BehaviorTree></root>)", bb);
-  tree.tickOnce();
-  check(h.ports->goal_count == 1 && h.ports->last_aim_fire,
-        "ordinary navigation and autonomous aim run before crossing");
-  command.target_point = 10;
-  command.tunnel_id = 0;
-  bb->set("executed", command);
-  tree.tickOnce();
-  check(h.ports->goal_count == 2 && h.ports->goal_x == 9 &&
-        h.ports->goal == kGoalRunning && !h.ports->last_aim_fire,
-        "old navigation must halt before the new tunnel entry goal is issued");
-  h.ports->goal = kGoalSuccess;
-  tree.tickOnce(); // entry acknowledgement
-  tree.tickOnce(); // fold request
-  tree.tickOnce(); // folded acknowledgement
-  tree.tickOnce(); // center goal
-  check(h.ports->goal_x == 11 && h.ports->fold == kFoldFolded,
-        "crossing continues after navigation-to-tunnel handoff");
-  h.ports->goal = kGoalSuccess;
-  tree.tickOnce();
-  tree.tickOnce(); // exit goal
-  check(h.ports->goal_x == 13, "crossing selects the direct-region exit");
-  h.ports->goal = kGoalSuccess;
-  tree.tickOnce();
-  tree.tickOnce(); // unfold request
-  tree.tickOnce(); // unfolded acknowledgement and release
-  check(h.ctx->plan.current_region == kMid &&
-        bb->get<Decision>("executed").tunnel_id == -1,
-        "crossing releases to ordinary navigation only after real unfold feedback");
-  tree.tickOnce();
-  check(h.ports->goal_x == 14 && h.ports->goal_y == 4 &&
-        h.ports->goal == kGoalRunning && h.ports->last_aim_fire,
-        "final navigation and autonomous aim resume without a stale cancellation");
-  h.ports->pose.valid = false;
-  command.tunnel_id = 0;
-  bb->set("executed", command);
-  const int goals = h.ports->goal_count;
-  tree.tickOnce();
-  check(h.ports->goal_count == goals && h.ports->goal == kGoalIdle &&
-        bb->get<Decision>("executed").tunnel_id == -1,
-        "unknown direct localization refuses a new crossing without consulting RL");
-}
+// The old navigation_tunnel_handoff case exercised NavAction/TunnelAction and
+// tunnel lock state. B now owns the entire tunnel transaction, so those
+// assertions no longer describe a decision-layer responsibility.
 
 void invalid_wiring_is_rejected()
 {
@@ -383,11 +296,11 @@ void production_names_and_model()
   check(manifests.count("PrepareDecision") == 0 && manifests.count("PickSupply") == 0 &&
         manifests.count("PickTaskPoint") == 0 && manifests.count("PickAim") == 0,
         "retired observation-based fallback leaves must not remain selectable in XML");
-  for (const auto* executor : {"NavAction", "TunnelAction", "AimAction", "BuySupply"})
+  for (const auto* executor : {"NavigateToTarget", "AimAction", "BuySupply"})
     check(manifests.at(executor).ports.count("obs") == 0 &&
           manifests.at(executor).ports.count("mask") == 0,
           "executors must not expose RL observation or mask ports");
-  check(manifests.at("TunnelAction").ports.at("safe").direction() == BT::PortDirection::INOUT &&
+  check(manifests.at("NavigateToTarget").ports.at("safe").direction() == BT::PortDirection::INPUT &&
         manifests.at("SelectPhase").ports.at("obs").direction() == BT::PortDirection::INOUT,
         "registered model must mark shared frame updates as inout");
   const auto model = BT::writeTreeNodesModelXML(h.factory, false);
@@ -395,7 +308,7 @@ void production_names_and_model()
         model.find("GuardDecision") != std::string::npos &&
         model.find("input_port name=\"raw\"") != std::string::npos &&
         model.find("output_port name=\"safe\"") != std::string::npos &&
-        model.find("inout_port name=\"safe\"") != std::string::npos,
+        model.find("inout_port name=\"obs\"") != std::string::npos,
         "editor metadata must include actual input, output and inout ports");
 }
 }  // namespace
@@ -408,8 +321,7 @@ int main()
     remapped_guard();
     fallback_guard_ignores_rl_inputs();
     stateful_actions_read_current_ports();
-    reset_and_tunnel_write_their_output_ports();
-    navigation_tunnel_handoff();
+    standby_writes_connected_output_ports();
     invalid_wiring_is_rejected();
     production_names_and_model();
     std::cout << "PASS: typed blackboard wiring, remapping, current-frame execution and production names/model\n";

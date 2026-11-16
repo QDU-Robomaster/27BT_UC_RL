@@ -14,7 +14,6 @@
 
 // 多数端口仍用临时的标准消息；雷达端口改用带类型的快照消息。
 #include <geometry_msgs/msg/pose_stamped.hpp>
-#include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/empty.hpp>
@@ -73,29 +72,17 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
   using std::placeholders::_1;
 
   // ---------------- publisher 一览（队列深度统一 10） ----------------
-  //   goal_pub_      PoseStamped  导航目标点，map 系（cfg_.nav_goal_topic）
-  //   cancel_pub_    Empty        取消当前导航目标
-  //   vel_pub_       Twist        底盘速度（vx, vy, w），车体系
-  //   mode_pub_      Int32        底盘模式（0 RELAX / 1 INDEPENDENT / 2 ROTOR / 3 FOLLOW）
-  //   spin_pub_      Float32      小陀螺目标角速度，rad/s
   //   gimbal_pub_    Float32MultiArray(9) 云台目标角 rol,pit,yaw + 一二阶导（当前决策层不主动发）
-  //   fold_pub_      UInt8        折叠指令（0 保持 / 1 折叠 / 2 展开）
   //   aim_pub_       Int32MultiArray(4) 自瞄指令 [type, id, fire, free_fire]
   //
   // 先按顺序登记所有链路（出 → 入），这样 /sentry/iface_status 里的表格顺序是固定的，
   // 现场看表时不需要每次都重新找位置。
-  register_link("nav_goal", cfg_.nav_goal_topic, "geometry_msgs/msg/PoseStamped", true);
-  register_link("nav_cancel", cfg_.nav_cancel_topic, "std_msgs/msg/Empty", true);
-  register_link("cmd_vel", cfg_.cmd_vel_topic, "geometry_msgs/msg/Twist", true);
-  register_link("move_mode", cfg_.chassis_mode_topic, "std_msgs/msg/Int32", true);
-  register_link("cmd_spin", cfg_.spin_topic, "std_msgs/msg/Float32", true);
+  register_link("nav_target", cfg_.nav_action_name, "rm2027_interfaces/action/NavigationTarget", true);
   register_link("gimbal_target", cfg_.gimbal_target_topic,
                 "std_msgs/msg/Float32MultiArray", true);
-  register_link("fold_cmd", cfg_.fold_cmd_topic, "std_msgs/msg/UInt8", true);
   register_link("aim_cmd", cfg_.aim_cmd_topic, "std_msgs/msg/Int32MultiArray", true);
-  register_link("nav_status", cfg_.nav_status_topic, "std_msgs/msg/Int32", false);
+  register_link("nav_phase", cfg_.nav_phase_topic, "std_msgs/msg/UInt8", false);
   register_link("odom", cfg_.odom_topic, "nav_msgs/msg/Odometry", false);
-  register_link("region", cfg_.region_topic, "std_msgs/msg/Int32", false);
   register_link("gimbal_angle", cfg_.gimbal_angle_topic, "std_msgs/msg/Float32", false);
   register_link("fold_state", cfg_.fold_state_topic, "std_msgs/msg/UInt8", false);
   register_link("aim_targets", cfg_.aim_targets_topic, "std_msgs/msg/Float64MultiArray", false);
@@ -130,42 +117,19 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         }
       });
 
-  goal_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(cfg_.nav_goal_topic, 10);
-  cancel_pub_ = node_->create_publisher<std_msgs::msg::Empty>(cfg_.nav_cancel_topic, 10);
-  vel_pub_ = node_->create_publisher<geometry_msgs::msg::Twist>(cfg_.cmd_vel_topic, 10);
-  mode_pub_ = node_->create_publisher<std_msgs::msg::Int32>(cfg_.chassis_mode_topic, 10);
-  spin_pub_ = node_->create_publisher<std_msgs::msg::Float32>(cfg_.spin_topic, 10);
+  nav_client_ = rclcpp_action::create_client<NavigationTarget>(node_, cfg_.nav_action_name);
   gimbal_pub_ =
       node_->create_publisher<std_msgs::msg::Float32MultiArray>(cfg_.gimbal_target_topic, 10);
-  fold_pub_ = node_->create_publisher<std_msgs::msg::UInt8>(cfg_.fold_cmd_topic, 10);
   referee_client_ = std::make_shared<RefereeClient>(*node_);
   aim_pub_ = node_->create_publisher<std_msgs::msg::Int32MultiArray>(cfg_.aim_cmd_topic, 10);
 
-  // 订阅导航状态。m — 导航侧回报的状态码（Int32）。
-  // 副作用：加锁更新 nav_state_（kGoalIdle/kGoalRunning/kGoalSuccess/kGoalFailure）。
-  // TODO(接口组)：导航状态建议改为 Nav2 action 结果；这里是临时契约
-  subscriptions_.push_back(node_->create_subscription<std_msgs::msg::Int32>(
-      cfg_.nav_status_topic, 10, [this](std_msgs::msg::Int32::SharedPtr m) {  // m — 状态码
+  // 订阅 B 的执行阶段。取消目标后仍有效：洞中取消不会让决策误以为已出洞而开火。
+  subscriptions_.push_back(node_->create_subscription<std_msgs::msg::UInt8>(
+      cfg_.nav_phase_topic, 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
+        if (m->data > kNavPhaseOperator) return;
         std::lock_guard<std::mutex> lock(mtx_);
-        note_rx_locked("nav_status");
-        switch (m->data)
-        {
-          case 0: nav_state_ = kGoalIdle; break;
-          case 1: nav_state_ = kGoalRunning; break;
-          case 2: nav_state_ = kGoalSuccess; break;
-          default: nav_state_ = kGoalFailure; break;
-        }
-      }));
-
-  // 订阅"当前所在区域"。m — 区域码（Int32）：0 own_low / 1 own_high / 2 mid /
-  // 3 enemy_low / 4 enemy_high；-1 = 定位侧明确说不知道。**区域只有定位侧知道**，
-  // 决策层不按坐标自己猜，否则会和导航的理解不一致。
-  // 副作用：加锁写 region_（越界值按 -1 处理，宁可当未知也不要塞一个假区域）。
-  subscriptions_.push_back(node_->create_subscription<std_msgs::msg::Int32>(
-      cfg_.region_topic, 10, [this](std_msgs::msg::Int32::SharedPtr m) {  // m — 区域码
-        std::lock_guard<std::mutex> lock(mtx_);
-        note_rx_locked("region");
-        region_ = (m->data >= 0 && m->data < kRegionCount) ? m->data : -1;
+        note_rx_locked("nav_phase");
+        nav_phase_ = m->data;
       }));
 
   // 订阅里程计。m — Odometry 消息，只取 pose.pose 里的位置和姿态。
@@ -393,28 +357,6 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         radar_typed_active_ = true;
       }));
 
-  // B尚未迁移：只从桥总话题保留人工导航点兼容入口，业务观测全部经过A。
-  subscriptions_.push_back(node_->create_subscription<rm2027_interfaces::msg::RefereeSummary>(
-      cfg_.referee_topic, rclcpp::QoS(1),
-      [this](rm2027_interfaces::msg::RefereeSummary::SharedPtr m) {
-        std::lock_guard<std::mutex> lock(mtx_);
-        const bool alive = m->referee_alive;
-        // ---- 操作手指点 ----
-        {
-          const bool op_valid = alive && (m->map_target_x != 0.0f || m->map_target_y != 0.0f);
-          const double op_x = m->map_target_x;
-          const double op_y = m->map_target_y;
-          if (op_valid != op_cmd_.valid || op_x != op_cmd_.x || op_y != op_cmd_.y)
-          {
-            op_cmd_.valid = op_valid;
-            op_cmd_.x = op_x;
-            op_cmd_.y = op_y;
-            op_cmd_.since_s = now_s();
-          }
-        }
-
-      }));
-
   // 自瞄跟踪列表（方案 A：由自瞄进程把 target_frame 序列化到 ROS）
   // m — Float64MultiArray：[count, 然后 count 组
   //                          (id, tracking, distance_m, bearing_body, stamp_us)]。
@@ -458,54 +400,101 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
       }));
 
 
-  // 启动日志：把导航目标/速度/里程计/折叠/裁判五个关键话题打出来，现场排查接线用
+  // 启动日志：把 B 的接口、里程计、折叠状态、雷达四个关键名字打出来，现场排查接线用
   RCLCPP_INFO(node_->get_logger(),
-              "RosPorts: goal=%s cmd_vel=%s odom=%s fold=%s referee=%s radar=%s",
-              cfg_.nav_goal_topic.c_str(), cfg_.cmd_vel_topic.c_str(),
-              cfg_.odom_topic.c_str(), cfg_.fold_cmd_topic.c_str(),
-              cfg_.referee_topic.c_str(), cfg_.radar_topic.c_str());
+              "RosPorts: nav_action=%s nav_phase=%s odom=%s fold_state=%s radar=%s",
+              cfg_.nav_action_name.c_str(), cfg_.nav_phase_topic.c_str(),
+              cfg_.odom_topic.c_str(), cfg_.fold_state_topic.c_str(), cfg_.radar_topic.c_str());
 }
 
 // ------------------------------------------------------------------ 导航
 
-// 下发一个裁判坐标目标点；通过显式标定逆变换发送给导航。
-// 参数：
-//   x/y — referee_field 固定裁判坐标，单位 m
-// 返回：true 表示消息已交给 ROS 发出；只代表「发出去了」，不代表导航接受或已到达，
-//       到达与否要轮询 nav_state()
-// 副作用：发布 PoseStamped 到 cfg_.nav_goal_topic；加锁把 nav_state_ 改为 kGoalRunning
-bool RosPorts::nav_set_goal(double x, double y)  // x,y — referee_field 目标坐标，m
+// 向 B 提交目标点 ID。同一目标重复提交是空操作；换目标时先取消旧目标（按 goal handle），
+// 再提交新目标。B 未就绪时本提交保持待发状态，下一次调用重试。
+void RosPorts::nav_submit(int target_point_id, const std::vector<int>& route_point_ids)
 {
-  FrameTransform transform;
+  std::shared_ptr<NavHandle> old;
+  uint64_t gen = 0;
+  bool need_send = false;
   {
     std::lock_guard<std::mutex> lock(mtx_);
-    if (!nav_to_field_.enabled) return false;
-    transform = nav_to_field_;
+    const bool same = nav_has_goal_ && nav_target_ == target_point_id &&
+                      nav_route_ == route_point_ids;
+    if (!same)
+    {
+      old = nav_handle_;
+      nav_handle_.reset();
+      nav_has_goal_ = true;
+      nav_sent_ = false;
+      nav_target_ = target_point_id;
+      nav_route_ = route_point_ids;
+      nav_state_ = kGoalRunning;
+      ++nav_gen_;
+    }
+    need_send = nav_has_goal_ && !nav_sent_;
+    gen = nav_gen_;
   }
-  const double a = deg2rad(transform.dyaw_deg);
-  const double px = x - transform.dx, py = y - transform.dy;
-  geometry_msgs::msg::PoseStamped msg;
-  msg.header.stamp = node_->now();
-  msg.header.frame_id = "map";
-  msg.pose.position.x = std::cos(a)*px + std::sin(a)*py;
-  msg.pose.position.y = -std::sin(a)*px + std::cos(a)*py;
-  msg.pose.orientation.w = 1.0;
-  goal_pub_->publish(msg);
-  note_tx("nav_goal");
-  {
+  if (old) nav_client_->async_cancel_goal(old);
+  if (!need_send || !nav_client_->action_server_is_ready()) return;
+
+  NavigationTarget::Goal goal;
+  goal.target_point_id = target_point_id;
+  goal.route_point_ids.assign(route_point_ids.begin(), route_point_ids.end());
+  rclcpp_action::Client<NavigationTarget>::SendGoalOptions options;
+  options.goal_response_callback = [this, gen, target_point_id](std::shared_ptr<NavHandle> handle) {
+    std::shared_ptr<NavHandle> stale;
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      if (gen != nav_gen_)
+      {
+        stale = handle;  // 已被换掉的旧提交迟到：取消它，不覆盖当前目标
+      }
+      else if (!handle)
+      {
+        // 被 B 在接受阶段拒绝：点 ID 不在点表里，属于配置或调用方错误。不重发。
+        nav_state_ = kGoalIdle;
+      }
+      else
+      {
+        nav_handle_ = handle;
+      }
+    }
+    if (stale) nav_client_->async_cancel_goal(stale);
+    if (!handle)
+      RCLCPP_ERROR(node_->get_logger(), "B 拒绝了导航目标 %d（点 ID 不在点表里？）", target_point_id);
+  };
+  options.result_callback = [this, gen](const NavHandle::WrappedResult& result) {
     std::lock_guard<std::mutex> lock(mtx_);
-    nav_state_ = kGoalRunning;
-  }
-  return true;
+    if (gen != nav_gen_) return;  // 旧提交的迟到结果
+    nav_handle_.reset();
+    if (result.code == rclcpp_action::ResultCode::SUCCEEDED)
+      nav_state_ = kGoalSuccess;
+    else
+      nav_sent_ = false;  // 非本方取消的终止：保持目标有效，下一次调用重新提交
+  };
+  nav_client_->async_send_goal(goal, options);
+  note_tx("nav_target");
+  std::lock_guard<std::mutex> lock(mtx_);
+  if (gen == nav_gen_) nav_sent_ = true;
 }
 
-// 取消导航，由导航执行停车和取消。
-void RosPorts::nav_cancel()
+// 取消自己提交的目标。B 自己决定后续，不发停车。
+void RosPorts::nav_clear()
 {
-  cancel_pub_->publish(std_msgs::msg::Empty{});
-  note_tx("nav_cancel");
-  std::lock_guard<std::mutex> lock(mtx_);
-  nav_state_ = kGoalIdle;
+  std::shared_ptr<NavHandle> old;
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!nav_has_goal_) return;
+    old = nav_handle_;
+    nav_handle_.reset();
+    nav_has_goal_ = false;
+    nav_sent_ = false;
+    nav_target_ = -1;
+    nav_route_.clear();
+    nav_state_ = kGoalIdle;
+    ++nav_gen_;  // 之后到达的旧回调一律丢弃
+  }
+  if (old) nav_client_->async_cancel_goal(old);
 }
 
 GoalState RosPorts::nav_state()
@@ -514,43 +503,10 @@ GoalState RosPorts::nav_state()
   return nav_state_;
 }
 
-// BT 当前仅用该接口停车；实际导航速度由导航通过正式 ROS 接口发送。
-void RosPorts::base_set_velocity(double vx, double vy, double w)
+int RosPorts::nav_phase()
 {
-  geometry_msgs::msg::Twist msg;
-  msg.linear.x = vx;
-  msg.linear.y = vy;
-  msg.angular.z = w;
-  vel_pub_->publish(msg);
-  note_tx("cmd_vel");
-}
-
-// 切换底盘运动模式。
-// 参数：
-//   mode — 模式枚举：0 RELAX 放松（可推）/ 1 INDEPENDENT 独立 / 2 ROTOR 小陀螺 / 3 FOLLOW 跟随；
-//          配置里的 cfg_.mode_independent 就是 1 这个常量
-// 返回：true 表示消息已发出（本层不校验底盘是否真的切成功）
-// 副作用：发布 Int32 到 cfg_.chassis_mode_topic
-bool RosPorts::base_set_mode(int mode)  // mode — 底盘模式枚举值
-{
-  std_msgs::msg::Int32 msg;
-  msg.data = mode;
-  mode_pub_->publish(msg);
-  note_tx("move_mode");
-  return true;
-}
-
-// 让小陀螺按给定角速度转。
-// 参数：
-//   w — 目标自转角速度，rad/s，符号约定与底盘一致（逆时针为正）
-// 返回：无
-// 副作用：发布 Float32 到 cfg_.spin_topic
-void RosPorts::base_spin(double w)  // w — 自转角速度，rad/s
-{
-  std_msgs::msg::Float32 msg;
-  msg.data = static_cast<float>(w);
-  spin_pub_->publish(msg);
-  note_tx("cmd_spin");
+  std::lock_guard<std::mutex> lock(mtx_);
+  return nav_phase_;
 }
 
 // 读底盘位姿（odom 回调刷进来的最新值）。
@@ -599,16 +555,7 @@ bool RosPorts::request_purchase(bool ammo, int amount)
   return referee_client_->enqueue(intent).has_value();
 }
 
-// 折叠仍沿用现有接口，后续交由B迁移。
-bool RosPorts::fold_set(bool fold)  // fold — true 折叠 / false 展开
-{
-  std_msgs::msg::UInt8 msg;
-  msg.data = fold ? 1 : 2;  // 0 保持 / 1 折叠 / 2 展开
-  fold_pub_->publish(msg);
-  note_tx("fold_cmd");
-  return true;
-}
-
+// 折叠由 B 独占驱动；决策只读状态。
 // 读折叠机构的当前状态。
 // 参数：无
 // 返回：状态码，对应 FoldState：0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开；
@@ -621,13 +568,6 @@ int RosPorts::fold_state()
 }
 
 // ------------------------------------------------------------------ 裁判
-
-// 读操作手指点缓存。
-OperatorCommand RosPorts::operator_command()
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  return op_cmd_;
-}
 
 // 读裁判摘要快照。
 // 参数：无
@@ -932,17 +872,24 @@ double RosPorts::now_s()
 
 // ------------------------------------------------------------------ 当前区域
 
-// 读定位/导航侧判定的当前区域。
-// 做什么：把 /current_region 缓存的区域码原样交出去。区域是"我在场地哪一片"的空间判断，
-//         只有定位侧（或 RFID 增益点）知道真实答案，决策层不按坐标自己猜。
-// 参数：无
-// 返回：0 own_low / 1 own_high / 2 mid / 3 enemy_low / 4 enemy_high；-1 = 还没收到过，
-//       或定位侧明确给了 -1。返回 -1 时决策层退回自己按过洞记账推的区域。
-// 副作用：无，只加锁读
+// 按位姿与区域划分自算当前区域。
+// 洞中（B 反馈 phase=2）沿用洞外最近一次判区：洞体内部几何判区会中途翻面。
+// 返回：Region 0..4；-1 = 位姿无效或未配置区域划分，决策层退回开局记账。
 int RosPorts::current_region()
 {
   std::lock_guard<std::mutex> lock(mtx_);
-  return region_;
+  if (nav_phase_ == kNavPhaseTunnel && frozen_region_ >= 0) return frozen_region_;
+  if (!region_map_ || !pose_.valid || input_age_locked("odom") > cfg_.pose_stale_ms) return -1;
+  const int region = region_map_->classify(Vec2{pose_.x, pose_.y}, cfg_.own_faction);
+  if (nav_phase_ != kNavPhaseTunnel) frozen_region_ = region;
+  return region;
+}
+
+void RosPorts::configure_regions(std::shared_ptr<const nav::RegionMap> map)
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  region_map_ = std::move(map);
+  frozen_region_ = -1;
 }
 
 // ------------------------------------------------------------------ 局面量

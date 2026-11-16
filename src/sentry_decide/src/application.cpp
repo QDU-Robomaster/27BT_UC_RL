@@ -18,9 +18,7 @@ DecisionTreeHost::DecisionTreeHost(BT::BehaviorTreeFactory& factory,
 
 void DecisionTreeHost::load(const std::string& tree_id)
 {
-  // B尚未迁移前，旧过洞节点仍属于决策树：洞中拒绝重建，避免halt中断。
-  if (tree_ && context_->plan.tunnel_lock_id >= 0)
-    throw std::runtime_error("洞中不能重建决策子树；等待当前过洞完成");
+  // 导航与过洞由常驻的 B 持有，重建决策树不影响 B 正在执行的导航或过洞，因此不再拒绝洞中重建。
   auto local = create_blackboard(root_);
   for (const auto* key : {"context", "decision_epoch", "referee_state", "referee_results"})
     local->addSubtreeRemapping(key, key);

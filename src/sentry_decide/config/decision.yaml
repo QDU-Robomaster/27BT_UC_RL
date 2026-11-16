@@ -54,7 +54,6 @@ safety:
   region_tag_radius_m: 1.0 # 走到已标定区域的点附近 → 以该点的区域为准
   outpost_lock_s: 120.0    # 已废弃（锁定改看"对面哨是否被推掉"），保留仅兼容
   ref_stale_ms: 2000.0
-  operator_cmd_timeout_s: 60.0   # 操作手指点生效秒数；超时回落常规选点。<0 = 常驻到新点击替换
   pose_stale_ms: 500.0
   aim_stale_ms: 300.0
   fold_stale_ms: 1000.0
@@ -81,112 +80,9 @@ high_ground: [[18.0, 15.0], [10.0, 15.0], [10.0, 0.0], [18.0, 0.0]]
 # 纯规则保底沿用 BBT 的显式巡逻环；RL 仍可在其动作掩码内选择合法离散点。
 patrol_point_ids: [28, 40, 70, 101]
 
-points:
-  # 家 = 补给区（同一处，own_low）。己方点表坐标 (2.61, 1.52)。
-  - {id: 100, x: 2.61, y: 1.52, region: own_low, zone: home, phases: [outpost, post, late]}
-  # 已从旧候选点迁移到裁判场地系，来源 ../27BT-UC-simside/docs/field/referee_geometry.yaml；sync_points.py 仅生成候选配置。
-  - {id: 3, x: 11.37, y: 0.66, region: mid, zone: hole, phases: [outpost, post, late]}
-  - {id: 6, x: 11.55, y: 1.58, region: mid, zone: hole, phases: [outpost, post, late]}
-  - {id: 9, x: 22.63, y: 2.22, region: enemy_high, zone: harass, phases: [outpost, post, late]}
-  - {id: 11, x: 17.24, y: 2.37, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-  - {id: 18, x: 21.30, y: 2.51, region: enemy_high, zone: harass, phases: [outpost, post, late]}
-  - {id: 27, x: 17.51, y: 3.55, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-  - {id: 28, x: 14.73, y: 3.61, region: mid, zone: patrol, phases: [outpost, post, late]}
-  - {id: 30, x: 13.69, y: 3.67, region: mid, zone: retake, phases: [outpost, post, late]}
-  - {id: 34, x: 7.57, y: 4.00, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 40, x: 15.40, y: 4.45, region: mid, zone: patrol, phases: [outpost, post, late]}
-  - {id: 45, x: 12.60, y: 4.55, region: mid, zone: defend, phases: [outpost, post, late]}
-  - {id: 47, x: 8.39, y: 4.68, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 51, x: 11.78, y: 5.25, region: mid, zone: defend, phases: [outpost, post, late]}
-  - {id: 53, x: 8.94, y: 5.35, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 56, x: 5.31, y: 5.58, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 57, x: 4.02, y: 5.58, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 63, x: 1.82, y: 5.76, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 65, x: 7.96, y: 6.36, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 70, x: 16.91, y: 7.45, region: mid, zone: patrol, phases: [outpost, post, late]}
-  - {id: 75, x: 4.31, y: 8.05, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 86, x: 11.89, y: 9.50, region: mid, zone: retake, phases: [outpost, post, late]}
-  - {id: 87, x: 5.92, y: 9.54, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 91, x: 2.21, y: 9.77, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 95, x: 19.26, y: 9.99, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-  - {id: 97, x: 7.57, y: 10.05, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 101, x: 16.99, y: 10.19, region: mid, zone: patrol, phases: [outpost, post, late]}
-  - {id: 103, x: 12.71, y: 10.20, region: mid, zone: defend, phases: [outpost, post, late]}
-  - {id: 107, x: 20.66, y: 10.89, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-  - {id: 109, x: 15.69, y: 10.90, region: mid, zone: outpost, phases: [outpost, post, late]}
-  - {id: 110, x: 9.99, y: 10.91, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 114, x: 13.65, y: 11.15, region: mid, zone: outpost, phases: [outpost, post, late]}
-  - {id: 119, x: 6.24, y: 11.78, region: own_high, zone: defend, phases: [outpost, post, late]}
-  - {id: 121, x: 10.62, y: 11.83, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 128, x: 12.87, y: 12.07, region: mid, zone: defend, phases: [outpost, post, late]}
-  - {id: 136, x: 10.70, y: 12.86, region: own_low, zone: defend, phases: [outpost, post, late]}
-  - {id: 142, x: 7.43, y: 13.62, region: own_high, zone: defend, phases: [outpost, post, late]}
-  - {id: 143, x: 5.93, y: 13.74, region: own_high, zone: defend, phases: [outpost, post, late]}
-  - {id: 153, x: 17.80, y: 14.25, region: mid, zone: hole, phases: [outpost, post, late]}
-
-  # 2026-11-08 用户看图确认：保留201/203/210/212，两个堡垒各取中心点。
-  # 每区一个点；zone已确认。官方区域号不等于离散点ID。
-  # zone沿用现有任务用途，区域身份另在说明表记录，不新增增益规划任务。
-  # 己侧前哨增益区[9]，region按用户指定为mid；避开前哨实体中心。
-  - {id: 201, x: 11.15, y: 4.43, region: mid, zone: retake, phases: [outpost, post, late]}
-  # 对侧前哨增益区[9]，与己侧绕场心旋转180°。
-  - {id: 203, x: 16.85, y: 10.57, region: mid, zone: outpost, phases: [outpost, post, late]}
-  # 己方堡垒增益区[7]中心，沿用ID205。
-  - {id: 205, x: 6.571, y: 7.50, region: own_low, zone: defend, phases: [outpost, post, late]}
-  # 对方堡垒增益区[7]中心，沿用ID207。
-  - {id: 207, x: 21.429, y: 7.50, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-  # 己方基地增益区[6]，在实体朝场内一侧；不是家/免费补给区。
-  - {id: 210, x: 3.95, y: 8.00, region: own_low, zone: defend, phases: [outpost, post, late]}
-  # 对方基地增益区[6]。
-  - {id: 212, x: 24.05, y: 7.00, region: enemy_low, zone: harass, phases: [outpost, post, late]}
-
-# 六条隧道为红方裁判坐标模板，蓝方运行期旋转中心/对正点/四角，region和ID含义不变。
-# center = 洞中心（参考，固定）；corners/align = 折叠区两边（可不对称）
-# align：两个对正点，各自绑定它所服务的区域（region）；入口/出口按所在区域选，别填反
-# 对侧战术几何为场心旋转180°，不是单轴镜像。
-tunnels:
-  - name: own_road_tunnel          # 公路隧道，南北走向，长 2.50
-    corners: [[9.82, 3.50], [8.82, 3.50], [8.82, 1.00], [9.82, 1.00]]
-    center:  [9.32, 2.15]        # 洞中心
-    align:
-    - {p: [9.32, 3.50], region: own_low}   # A01
-    - {p: [9.32, 1.00], region: mid}   # A02
-
-  - name: enemy_near_tunnel          # 敌方近高地隧道，东西走向，长 4.00
-    corners: [[16.50, 1.92], [12.50, 1.92], [12.50, 1.16], [16.50, 1.16]]
-    center:  [15.37, 1.54]        # 洞中心
-    align:
-    - {p: [12.50, 1.54], region: mid}   # A03
-    - {p: [16.50, 1.54], region: enemy_low}   # A04
-
-  - name: enemy_far_tunnel           # 敌方高地隧道，东西走向，长 3.00
-    corners: [[15.50, 1.06], [12.50, 1.06], [12.50, 0.06], [15.50, 0.06]]
-    center:  [14.02, 0.56]        # 洞中心
-    align:
-    - {p: [12.50, 0.56], region: mid}   # A05
-    - {p: [15.50, 0.56], region: enemy_high}   # A06
-
-  # ---------------- 其余隧道 ----------------
-  - name: enemy_road_tunnel
-    corners: [[19.18, 14.00], [18.18, 14.00], [18.18, 11.50], [19.18, 11.50]]
-    center:  [18.68, 12.85]
-    align:
-    - {p: [18.68, 11.50], region: enemy_low}   # A07
-    - {p: [18.68, 14.00], region: mid}   # A08
-
-  - name: own_near_tunnel
-    corners: [[15.50, 13.84], [11.50, 13.84], [11.50, 13.08], [15.50, 13.08]]
-    center:  [12.63, 13.46]
-    align:
-    - {p: [15.50, 13.46], region: mid}   # A09
-    - {p: [11.50, 13.46], region: own_low}   # A10
-
-  - name: own_far_tunnel
-    corners: [[15.50, 14.94], [12.50, 14.94], [12.50, 13.94], [15.50, 13.94]]
-    center:  [13.98, 14.44]
-    align:
-    - {p: [15.50, 14.44], region: mid}   # A11
-    - {p: [12.50, 14.44], region: own_high}   # A12
+# 点表与洞表的唯一真源在 geometry/（points.yaml、tunnels.yaml、区域划分）。
+# 本文件只保留战术参数；不要在这里再写 points/tunnels。
+geometry: geometry
 
 # ============================================================================
 # 接线表：抽象 Port → 具体话题名。
@@ -204,11 +100,9 @@ topics:
     nav_goal: /goal_pose
     nav_status: /nav_status
     nav_cancel: /nav_cancel
-    cmd_vel: /cmd_vel
     chassis_mode: /move_mode
     spin: /cmd_spin
     odom: /odom
-    region: /current_region
     gimbal_angle: /yawmotor_angle
     gimbal_target: /target_euler
     fold_cmd: /fold_cmd
@@ -228,11 +122,9 @@ topics:
     nav_goal: /goal_pose                 # TO_FILL 待接口组确认（实车应为 Nav2 action 或导航话题）
     nav_status: /nav_status              # TO_FILL 待接口组确认
     nav_cancel: /nav_cancel              # TO_FILL 待接口组确认
-    cmd_vel: /cmd_vel                    # 正式电控桥输入
     chassis_mode: /move_mode             # 正式电控桥输入
     spin: /cmd_spin                      # 正式电控桥输入
     odom: /odom                          # TO_FILL 待接口组确认（实车定位输出）
-    region: /current_region              # TO_FILL 待接口组确认（定位侧给出 0–4）
     gimbal_angle: /yawmotor_angle        # 正式电控桥输出
     gimbal_target: /target_euler         # TO_FILL 待接口组确认
     fold_cmd: /fold_cmd           # 正式电控桥输入：UInt8 1折叠/2展开

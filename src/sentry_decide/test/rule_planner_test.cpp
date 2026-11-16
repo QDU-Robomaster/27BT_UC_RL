@@ -157,8 +157,8 @@ void opening_and_resources()
   opening.tunnels = {left, right};
   PlanState initial;
   const auto start = planner_fallback(s, opening, initial, 1);
-  check(start.target_point == 3 && start.tunnel_id == 0,
-        "opening goes toward the opposing outpost on the default left route");
+  check(start.target_point == 3 && start.tunnel_id < 0,
+        "opening goes toward the opposing outpost; tunnels are B's job, not the decision's");
   auto p = established_plan();
   s.referee.hp = 100;
   check(planner_fallback(s, cfg, p, 1).target_point == 1 && p.home_latched,
@@ -190,11 +190,11 @@ void opening_and_resources()
   p.current_region = kMid;
   s.referee.hp = 100;
   const auto home = planner_fallback(s, cfg, p, 1);
-  check(home.target_point == 1 && home.tunnel_id == 0,
-        "cross-region home navigation includes its required tunnel");
+  check(home.target_point == 1 && home.tunnel_id < 0,
+        "cross-region home navigation submits points only; tunnels belong to B");
   const auto safe_home = apply_rule_guard(home, s, cfg, p, 1);
-  check(safe_home.target_point == 1 && safe_home.tunnel_id == 0,
-        "rule guard preserves a valid home crossing");
+  check(safe_home.target_point == 1 && safe_home.tunnel_id < 0,
+        "rule guard keeps the home target and never invents a tunnel");
 }
 
 void guard_and_freshness()

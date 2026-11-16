@@ -31,149 +31,41 @@ void output(BT::TreeNode& node, const char* port, const T& value)
 }
 
 // ------------------------------------------------------------ 导航动作
-// 把决策里的目标点变成一次 Nav Goal；目标点变化时先取消旧 Goal
-// NavAction：把「决策选中的目标点 id」翻译成导航的一次 Goal，并跟踪导航状态。
-// 有状态动作：跨 tick 记住已下发的目标点，避免每 tick 重复发 Goal。
-class NavAction : public BT::StatefulActionNode
+// NavigateToTarget：把决策选中的目标点 ID 提交给 B（NavigationExecutor）。
+// 决策只给点 ID；坐标、判区、过洞、折叠、操作手接管都由 B 处理，这里不发任何速度或停车指令。
+// 到达该点返回 SUCCESS，其余全部 RUNNING；B 只有成功和取消两种终态，没有失败分支。
+// 本节点被 halt（含决策树重建）时不取消 B 的目标：物理执行进度归 B，不随决策树重建丢失。
+class NavigateToTarget : public BT::StatefulActionNode
 {
 public:
-  // 构造：绑定节点名、BT 配置和共享上下文。
-  // 参数 name — 节点实例名，由行为树 XML 指定。
-  // 参数 config — BT 的端口/黑板映射配置。
-  // 参数 ctx — 长期上下文，持有配置、计划和 Ports 接口。
-  // 副作用：把 ctx 存进成员 ctx_，后续 tick 都通过它读写状态。
-  NavAction(const std::string& name, const BT::NodeConfig& config,
-            std::shared_ptr<Context> ctx)
+  NavigateToTarget(const std::string& name, const BT::NodeConfig& config,
+                   std::shared_ptr<Context> ctx)
     : BT::StatefulActionNode(name, config), ctx_(std::move(ctx))
   {
   }
-  // 声明本节点使用的强类型黑板端口。
   static BT::PortsList providedPorts()
   {
     return {BT::InputPort<Decision>("safe", "{safe}", "过滤后的执行决策")};
   }
 
 private:
-  // 节点第一次进入时调用：重置「已下发目标」记录，然后走一次 step。
-  // 返回：step() 的结果（正常情况恒为 RUNNING，导航是长动作）。
-  // 副作用：把 applied_ 置为 -2，表示当前没有生效的 Goal。
-  NodeStatus onStart() override
-  {
-    applied_ = -2;
-    return step();
-  }
-  // 节点处于 RUNNING 时每个 tick 调用，直接转给 step。
-  // 返回：step() 的结果。
+  NodeStatus onStart() override { return step(); }
   NodeStatus onRunning() override { return step(); }
-  // 节点被 halt（抢占/切换）时调用：取消已下发的导航 Goal。
-  // 副作用：若 applied_ >= 0 则调用 nav_cancel()，并把 applied_ 复位为 -2。
-  void onHalted() override
-  {
-    if (applied_ >= 0 || applied_ == -3) ctx_->ports->nav_cancel();
-    applied_ = -2;
-  }
+  void onHalted() override {}
 
-  // 导航动作的核心逻辑，每个 tick 执行一次。
-  // 读 safe.target_point 作为目标点 id，必要时下发/取消导航 Goal。
-  // 返回：恒为 RUNNING（导航是否完成由导航侧状态决定，本节点不判成败）。
-  // 副作用：可能调用 nav_cancel()、nav_set_goal()、base_set_velocity()，
-  //         并更新成员 applied_（-2 = 尚未下发，>=0 = 已下发的点 id）。
   NodeStatus step()
   {
     const auto safe = input<Decision>(*this, "safe");
-    // 操作手指点：以任意坐标直接为目标，不查点表/隧道（最高人工权限）
-    if (safe.op_goal)
+    if (safe.target_point < 0)
     {
-      const double now = ctx_->ports->now_s();
-      if (now < retry_after_s_)
-      {
-        ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-        return NodeStatus::RUNNING;
-      }
-      if (applied_ != -3 || op_x_ != safe.op_goal_x || op_y_ != safe.op_goal_y)
-      {
-        if (applied_ >= 0 || applied_ == -3) ctx_->ports->nav_cancel();
-        if (!ctx_->ports->nav_set_goal(safe.op_goal_x, safe.op_goal_y))
-        {
-          applied_ = -2;  // 下一 tick 重试
-          return NodeStatus::RUNNING;
-        }
-        applied_ = -3;
-        op_x_ = safe.op_goal_x;
-        op_y_ = safe.op_goal_y;
-        goal_started_s_ = now;
-      }
-      const auto op_nav = ctx_->ports->nav_state();
-      if (op_nav == kGoalFailure || op_nav == kGoalIdle ||
-          (op_nav != kGoalSuccess && now - goal_started_s_ > ctx_->cfg.nav_timeout_s))
-      {
-        ctx_->ports->nav_cancel();
-        ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-        retry_after_s_ = now + ctx_->cfg.nav_retry_s;
-        applied_ = -2;
-      }
+      ctx_->ports->nav_clear();  // 决策不再要求导航：取消自己提交的目标，不发停车
       return NodeStatus::RUNNING;
     }
-    const int pid = safe.target_point;  // 决策给出的目标点 id；-1 = 原地保持
-    if (pid < 0)
-    {
-      if (applied_ >= 0)
-      {
-        ctx_->ports->nav_cancel();
-        applied_ = -2;
-      }
-      ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);  // 无目标：停车
-      return NodeStatus::RUNNING;
-    }
-    const double now = ctx_->ports->now_s();
-    if (now < retry_after_s_)
-    {
-      ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-      return NodeStatus::RUNNING;
-    }
-    if (pid != applied_)
-    {
-      const PointDef* p = find_point(ctx_->cfg, pid);  // 到点表里查该 id 的定义
-      if (p == nullptr) return NodeStatus::RUNNING;
-      // 目标在别的区域却没给隧道：直着开过去会未折叠穿洞，停住等决策层
-      if (p->region >= 0 && p->region != ctx_->plan.current_region && safe.tunnel_id < 0)
-      {
-        if (applied_ >= 0)
-        {
-          ctx_->ports->nav_cancel();
-          applied_ = -2;
-        }
-        ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);  // 跨区但无洞：停车等决策
-        return NodeStatus::RUNNING;
-      }
-      if (applied_ >= 0) ctx_->ports->nav_cancel();  // 换点前先取消旧 Goal
-      if (!ctx_->ports->nav_set_goal(p->pos.x, p->pos.y))  // 坐标单位 m，地图系
-      {
-        applied_ = -2;  // 下一 tick 重试
-        return NodeStatus::RUNNING;
-      }
-      applied_ = pid;
-      goal_started_s_ = now;
-    }
-    const auto nav_state = ctx_->ports->nav_state();
-    if (nav_state == kGoalFailure || nav_state == kGoalIdle ||
-        (nav_state != kGoalSuccess && now - goal_started_s_ > ctx_->cfg.nav_timeout_s))
-    {
-      // 不自动重发同一 Goal；等上层换点
-      ctx_->ports->nav_cancel();
-      ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-      retry_after_s_ = now + ctx_->cfg.nav_retry_s;
-      applied_ = -2;
-    }
-    return NodeStatus::RUNNING;
+    ctx_->ports->nav_submit(safe.target_point, {});  // 同一目标重复提交是空操作
+    return ctx_->ports->nav_state() == kGoalSuccess ? NodeStatus::SUCCESS : NodeStatus::RUNNING;
   }
 
-  std::shared_ptr<Context> ctx_;  // 共享上下文（配置/观测/Ports）
-  double goal_started_s_ = 0.0;
-  double retry_after_s_ = 0.0;
-  int applied_ = -2;              // 已下发目标：-2 尚未下发，>=0 点表 id，-3 操作手指点
-  double op_x_ = 0.0;             // 已下发指点坐标（applied_ == -3 时有效）
-  double op_y_ = 0.0;
+  std::shared_ptr<Context> ctx_;
 };
 
 // ------------------------------------------------------------ 攻击动作
@@ -234,362 +126,6 @@ private:
   std::shared_ptr<Context> ctx_;  // 共享上下文
 };
 
-// ------------------------------------------------------------ 过洞
-// TunnelAction：入口对正点 → 折叠确认 → 配置中的洞中心 → 出口对正点 → 展开。
-// 三个目标都交给导航；过洞期间禁止自旋，失败后冷却避免每 tick 重试。
-// 有状态动作：用内部状态机 State 记录当前走到哪一步。
-class TunnelAction : public BT::StatefulActionNode
-{
-public:
-  // 构造：绑定节点名、BT 配置和共享上下文。
-  // 参数 name — 节点实例名，由行为树 XML 指定。
-  // 参数 config — BT 的端口/黑板映射配置。
-  // 参数 ctx — 共享上下文。
-  // 副作用：把 ctx 存进成员 ctx_。
-  TunnelAction(const std::string& name, const BT::NodeConfig& config,
-               std::shared_ptr<Context> ctx)
-    : BT::StatefulActionNode(name, config), ctx_(std::move(ctx))
-  {
-  }
-  // 声明本节点使用的强类型黑板端口。
-  static BT::PortsList providedPorts()
-  {
-    return {BT::BidirectionalPort<Decision>("safe", "{safe}", "执行决策；结束或中止时清过洞请求")};
-  }
-
-private:
-  // 流程：导航到入口 → 折叠云台 → 洞中心 → 出口 → 展开 → 交回常规导航
-  // 对齐/转向由导航自己完成（fake_vel_transform 保证导航看到的朝向恒定），
-  // 决策层不再手动闭环控速。
-  // 状态机各阶段（kWait* 是等待外部动作确认的过渡态）。
-  enum State
-  {
-    kIdle,        // 空闲：尚未开始
-    kNavEntry,    // 下发「去入口对正点」的导航目标
-    kWaitEntry,   // 等待导航到达入口对正点
-    kFold,        // 下发折叠云台指令
-    kWaitFold,    // 等待云台折叠到位
-    kNavCenter,   // 下发配置中的洞中心目标
-    kWaitCenter,  // 等待导航到达洞中心，期间保持折叠
-    kNavExit,     // 下发「去出口对正点」的导航目标（穿洞）
-    kWaitExit,    // 等待导航到达出口对正点
-    kUnfold,      // 下发展开云台指令
-    kWaitUnfold,  // 等待云台展开到位
-    kDone         // 流程结束（无论成败，本节点都返回 FAILURE 交回上层）
-  };
-
-  // 节点首次进入：校验请求、选定入口/出口对正点，然后进入状态机。
-  // 参数：无（读 safe.tunnel_id 与 ctx_->plan.current_region）。
-  // 返回：FAILURE = 请求非法/能力不足/冷却中/区域对不上，直接放弃；
-  //       其余情况转 onRunning() 的返回值（正常为 RUNNING）。
-  // 副作用：可能清 safe.tunnel_id、置 ctx_->plan.tunnel_lock_id，
-  //         state_enter_/block_until_，并可能调用 base_set_velocity()/nav_cancel()。
-  NodeStatus onStart() override
-  {
-    auto safe = input<Decision>(*this, "safe");
-    const auto status = start(safe);
-    output(*this, "safe", safe);
-    return status;
-  }
-
-  NodeStatus start(Decision& safe)
-  {
-    state_ = kIdle;
-    steady_from_ = -1.0;
-    crossing_enter_ = -1.0;
-    const int id = safe.tunnel_id;  // 决策指定的隧道下标；-1 = 不过洞
-    if (id < 0 || id >= static_cast<int>(ctx_->cfg.tunnels.size()))
-    {
-      return NodeStatus::FAILURE;  // 下标越界：请求无效
-    }
-    if (!ctx_->cfg.caps.has_fold || ctx_->cfg.strategy == 0)
-    {
-      safe.tunnel_id = -1;  // 无折叠能力或 S1 策略：过洞不可用
-      return NodeStatus::FAILURE;
-    }
-    // 同一条隧道刚失败过：冷却期内不再重试，避免每 tick 重新导航/折叠
-    if (ctx_->ports->now_s() < block_until_)
-    {
-      safe.tunnel_id = -1;
-      return NodeStatus::FAILURE;
-    }
-    // 过洞恢复的几何只读真实定位；RL 观测缺失或被改写不能改变入口判断。
-    const auto pose = ctx_->ports->base_pose();
-    if (!pose.valid || !std::isfinite(pose.x) || !std::isfinite(pose.y))
-      return abort(safe);
-    const Vec2 pos{pose.x, pose.y};
-
-    tunnel_ = id;  // 记录本次处理的隧道（当前仅记录，未参与判定）
-    ctx_->plan.tunnel_lock_id = id;   // 上锁：五段流程期间不许换洞/换点
-    // 同时锁住"穿完洞要去哪个点"：Guard 在锁期间会用这个值，
-    // 不能直接用 plan.last_point —— 首帧 last_point 还是 -1，会把目标点清掉。
-    ctx_->plan.tunnel_lock_point = safe.target_point;
-    const TunnelDef& t = ctx_->cfg.tunnels[id];  // 本次要过的隧道定义
-    center_ = t.center;
-
-    // 入口怎么选：每个对正点绑定它服务的区域（`align_region`），
-    // 车在哪个区域就用那个区域对应的对正点进洞 —— 不靠"s 过半"、也不靠最近距离。
-    // 例：align_region = {own_high, mid}，车在 own_high 就从 align[0] 进、align[1] 出。
-    const int cur_region = ctx_->plan.current_region;  // 当前区域 0..4
-    // 用带 margin 的"确实在区内"：入口点就在矩形边上，贴边不能当成"已在区内"
-    const bool inside_zone = polygon_inside(pos, t.corners, 0.05);  // margin 0.05 m
-    const bool folded = ctx_->ports->fold_state() == kFoldFolded;  // 云台是否已折叠
-
-    // 目标出口下标：cur 在 align_region[0] → 去 align_region[1]，反之亦然。
-    // 对不上就**直接拒绝**：不做几何猜测。猜错了入口会在洞口另一侧，
-    // 导航过去必然要穿过洞体（此时还没折叠）—— 云台就撞了。
-    int exit_idx = -1;  // 出口对正点下标 0/1；-1 = 无法判定
-    if (cur_region == t.align_region[0]) exit_idx = 1;
-    else if (cur_region == t.align_region[1]) exit_idx = 0;
-    if (exit_idx < 0)
-    {
-      // 区域对不上：原地不动，清掉请求，等区域记账被修正（开局 start_region / 过洞出口写入）
-      // 注意：复活是**原地复活**，区域不变，所以这里没有"复活重设"这条路径。
-      ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-      ctx_->ports->nav_cancel();
-      safe.tunnel_id = -1;
-      ctx_->plan.tunnel_lock_id = -1;
-      ctx_->plan.tunnel_lock_point = -1;
-      block_until_ = ctx_->ports->now_s() + kRetryCooldownS;  // 冷却 5 s
-      std::fprintf(stderr, "[sentry_decide] 拒绝过洞：%s 的对正点绑定的区域不含当前区域 %d\n",
-                   t.name.c_str(), cur_region);
-      return NodeStatus::FAILURE;
-    }
-
-    // 已经在折叠区里：绝不允许再沿洞轴跑（无论朝哪个方向都会穿过洞体，云台必撞）。
-    if (inside_zone && !folded)
-    {
-      ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-      ctx_->ports->nav_cancel();
-      safe.tunnel_id = -1;
-      block_until_ = ctx_->ports->now_s() + kRetryCooldownS;
-      ctx_->plan.tunnel_lock_id = -1;
-      ctx_->plan.tunnel_lock_point = -1;
-      return NodeStatus::FAILURE;
-    }
-    if (inside_zone && folded)
-    {
-      // 恢复流程只访问前方的中心点；已经过中心或已在中心则直接去出口。
-      const int e = 1 - exit_idx;  // 入口对正点下标（与出口相反）
-      entry_ = t.align[e];
-      exit_ = t.align[exit_idx];
-      exit_region_ = t.align_region[exit_idx];
-      const double ahead = (center_.x - pos.x) * (exit_.x - entry_.x) +
-                           (center_.y - pos.y) * (exit_.y - entry_.y);
-      const double center_distance = std::hypot(center_.x - pos.x, center_.y - pos.y);
-      state_ = ahead > 0.0 && center_distance > kCenterArriveM ? kNavCenter : kNavExit;
-      state_enter_ = ctx_->ports->now_s();
-      crossing_enter_ = state_enter_;
-      return run(safe);
-    }
-
-    const int entry_idx = 1 - exit_idx;  // 入口对正点下标
-    entry_ = t.align[entry_idx];
-    exit_ = t.align[exit_idx];
-    const int exit_region = t.align_region[exit_idx];  // 出口一侧的区域 id
-    exit_region_ = exit_region;
-
-    state_ = kNavEntry;
-    state_enter_ = ctx_->ports->now_s();
-    return run(safe);
-  }
-
-  // 状态机主循环，每个 tick 执行一次。
-  // 参数：无（读成员状态与 ctx_）。
-  // 返回：RUNNING = 流程进行中；FAILURE = 流程结束或中途失败（交回上层重选）。
-  // 副作用：调用 nav_set_goal()/fold_set()/base_spin()/base_set_velocity()；
-  //         完成时写 ctx_->plan.current_region，清 safe.tunnel_id 与
-  //         ctx_->plan.tunnel_lock_id；并推进成员 state_/state_enter_。
-  NodeStatus onRunning() override
-  {
-    auto safe = input<Decision>(*this, "safe");
-    const auto status = run(safe);
-    output(*this, "safe", safe);
-    return status;
-  }
-
-  NodeStatus run(Decision& safe)
-  {
-    const double now = ctx_->ports->now_s();  // 单调秒
-    if (state_enter_ <= 0.0) state_enter_ = now;
-    if (safe.tunnel_id < 0) return abort(safe);
-    ctx_->ports->aim_set(0, 0, false, false);
-    ctx_->ports->base_spin(0.0);  // 过洞段禁止自旋
-
-    const bool crossing = state_ == kNavCenter || state_ == kWaitCenter ||
-                          state_ == kNavExit || state_ == kWaitExit;
-    if (crossing && (ctx_->ports->fold_state() != kFoldFolded ||
-                     now - crossing_enter_ > kNavTimeoutS)) return abort(safe);
-
-    switch (state_)
-    {
-      case kNavEntry:
-      {
-        // 导航到对正点一：只给位置。导航自己会识别洞口并对正，不需要我们发朝向
-        if (!ctx_->ports->nav_set_goal(entry_.x, entry_.y)) return abort(safe);
-        state_ = kWaitEntry;
-        state_enter_ = now;
-        return NodeStatus::RUNNING;
-      }
-      case kWaitEntry:
-      {
-        const GoalState g = ctx_->ports->nav_state();  // 导航目标状态
-        if (g == kGoalSuccess)
-        {
-          state_ = kFold;  // 到位 → 折叠
-          state_enter_ = now;
-        }
-        else if (g == kGoalFailure)
-        {
-          return abort(safe);  // 导航失败 → 中止并进冷却
-        }
-        else if (now - state_enter_ > kNavTimeoutS)  // 单段导航超时 25 s
-        {
-          return abort(safe);
-        }
-        return NodeStatus::RUNNING;
-      }
-      case kFold:
-      {
-        ctx_->ports->fold_set(true);           // 让电控折叠云台
-        state_ = kWaitFold;
-        state_enter_ = now;
-        return NodeStatus::RUNNING;
-      }
-      case kWaitFold:
-      {
-        if (ctx_->ports->fold_state() == kFoldFolded)
-        {
-          state_ = kNavCenter;  // 折叠到位 → 先经配置中的洞中心
-          state_enter_ = now;
-          crossing_enter_ = now;
-        }
-        else if (now - state_enter_ > kFoldTimeoutS)  // 折叠确认超时 3 s
-        {
-          return abort(safe);
-        }
-        return NodeStatus::RUNNING;
-      }
-      case kNavCenter:
-      {
-        if (!ctx_->ports->nav_set_goal(center_.x, center_.y)) return abort(safe);
-        state_ = kWaitCenter;
-        state_enter_ = now;
-        return NodeStatus::RUNNING;
-      }
-      case kWaitCenter:
-      {
-        const GoalState g = ctx_->ports->nav_state();
-        if (g == kGoalSuccess)
-        {
-          state_ = kNavExit;
-          state_enter_ = now;
-        }
-        else if (g == kGoalFailure) return abort(safe);
-        return NodeStatus::RUNNING;
-      }
-      case kNavExit:
-      {
-        // 到中心后继续去出口；与中心段共用25秒穿越预算。
-        if (!ctx_->ports->nav_set_goal(exit_.x, exit_.y)) return abort(safe);
-        state_ = kWaitExit;
-        state_enter_ = now;
-        return NodeStatus::RUNNING;
-      }
-      case kWaitExit:
-      {
-        const GoalState g = ctx_->ports->nav_state();
-        if (g == kGoalSuccess)
-        {
-          ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);  // 到位先停住再展开
-          state_ = kUnfold;
-          state_enter_ = now;
-        }
-        else if (g == kGoalFailure)
-        {
-          return abort(safe);
-        }
-        return NodeStatus::RUNNING;
-      }
-      case kUnfold:
-      {
-        ctx_->ports->fold_set(false);          // 出洞后展开
-        state_ = kWaitUnfold;
-        state_enter_ = now;
-        return NodeStatus::RUNNING;
-      }
-      case kWaitUnfold:
-      {
-        if (ctx_->ports->fold_state() == kFoldUnfolded)
-        {
-          // 区域改成出口对正点绑定的区域，然后交回并行的 Nav/Aim 去下一个目标
-          ctx_->plan.current_region =
-              exit_region_ >= 0 ? exit_region_ : ctx_->plan.current_region;
-          safe.tunnel_id = -1;        // 清掉过洞请求
-          ctx_->plan.tunnel_lock_id = -1;   // 过洞完成，解锁
-          ctx_->plan.tunnel_lock_point = -1;
-          state_ = kDone;
-          return NodeStatus::FAILURE;  // 用 FAILURE 结束本节点，让上层重新决策
-        }
-        if (now - state_enter_ > kFoldTimeoutS)
-        {
-          return abort(safe);
-        }
-        return NodeStatus::RUNNING;
-      }
-      default:
-        return NodeStatus::FAILURE;  // kIdle/kDone 等非运行态：直接结束
-    }
-  }
-
-  // 被 halt（抢占/比赛结束/切 Standby）时调用：停车、取消导航、解锁隧道。
-  // 参数：无。
-  // 返回：无。
-  // 副作用：base_set_velocity(0,0,0)、nav_cancel()、ctx_->plan.tunnel_lock_id = -1；
-  //         故意不改折叠状态（退出节点不等于离开洞口）。
-  void onHalted() override
-  {
-    ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-    ctx_->ports->nav_cancel();
-    ctx_->plan.tunnel_lock_id = -1;   // 被 halt（例如比赛结束/切 Standby）也要解锁
-    ctx_->plan.tunnel_lock_point = -1;
-    // 折叠状态保持不动：退出节点不等于离开洞口，不能自动展开
-  }
-
-  // 中止当前过洞流程：停车、取消导航、清请求、进入重试冷却。
-  // 参数：无。
-  // 返回：恒为 FAILURE（调用方直接把它当节点结果返回）。
-  // 副作用：base_set_velocity(0,0,0)、nav_cancel()、safe.tunnel_id = -1、
-  //         ctx_->plan.tunnel_lock_id = -1、block_until_ = now + 5 s、state_ = kDone。
-  NodeStatus abort(Decision& safe)
-  {
-    ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-    ctx_->ports->nav_cancel();
-    safe.tunnel_id = -1;
-    block_until_ = ctx_->ports->now_s() + kRetryCooldownS;
-    ctx_->plan.tunnel_lock_id = -1;
-    ctx_->plan.tunnel_lock_point = -1;
-    state_ = kDone;
-    return NodeStatus::FAILURE;
-  }
-
-  std::shared_ptr<Context> ctx_;  // 共享上下文
-  State state_ = kIdle;           // 当前状态机阶段
-  int tunnel_ = -1;               // 本次处理的隧道下标；-1 = 无（当前仅记录）
-  Vec2 entry_;                    // 入口对正点坐标，单位 m（地图系）
-  Vec2 center_;                   // 配置中的洞中心，不生成或改写地图坐标
-  Vec2 exit_;                     // 出口对正点坐标，单位 m（地图系）
-  double state_enter_ = 0.0;      // 进入当前状态的时刻，单位 s（单调秒）
-  double crossing_enter_ = -1.0;  // 中心与出口两段共用的穿越计时起点
-  double steady_from_ = -1.0;     // 预留的稳定期起点，单位 s；当前只赋值未使用
-  int exit_region_ = -1;                      // 出口一侧的区域，穿完写到 current_region
-  double block_until_ = 0.0;                  // 本条隧道重试冷却截止时刻
-  static constexpr double kNavTimeoutS = 25.0;   // 入口预算；中心+出口合计预算
-  static constexpr double kCenterArriveM = 0.08; // 恢复时已在中心附近则不回头
-  static constexpr double kFoldTimeoutS = 3.0;   // 折叠/展开确认超时
-  static constexpr double kRetryCooldownS = 5.0;  // 失败后重试冷却，单位 s
-};
-
 // ------------------------------------------------------------ 买弹 / 买血
 // 决策层给标志就下单；两类各带冷却，避免每 tick 重复买
 // PrepareRefereeIntent：按决策标志排入A客户端，节拍保留在长期Context。
@@ -637,7 +173,7 @@ private:
 };
 
 // ------------------------------------------------------------ 待机
-// Standby：待机节点，持续让底盘停住、取消导航、清空自瞄意图。
+// Standby：待机节点，清空决策输出与自瞄意图。不取消导航、不发速度：物理执行归 B，B 自己按比赛状态待机。
 // 有状态动作：只要还在 RUNNING 就每 tick 重复执行 stop()。
 class Standby : public BT::StatefulActionNode
 {
@@ -682,7 +218,7 @@ private:
   // 让整车进入静止待机：停车、取消导航、清空自瞄意图、停自旋。
   // 参数：无。
   // 返回：无。
-  // 副作用：base_set_velocity(0,0,0)、nav_cancel()、aim_set(0,0,false,false)；
+  // 副作用：aim_set(0,0,false,false)；
   //         若配置了 has_spin 还会 base_spin(0.0)。
   void stop()
   {
@@ -692,10 +228,7 @@ private:
     output(*this, "raw", safe);
     ctx_->rl_recovering = true;
     ctx_->rl_good_samples = 0;
-    ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
-    ctx_->ports->nav_cancel();
     ctx_->ports->aim_set(0, 0, false, false);
-    if (ctx_->cfg.caps.has_spin) ctx_->ports->base_spin(0.0);
   }
   std::shared_ptr<Context> ctx_;  // 共享上下文
 };
@@ -894,8 +427,6 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
           obs.ref_age_ms > ctx->cfg.ref_stale_ms) reason = "critical_input";
       else if (rl.target_point >= 0 &&
                !contains(mask.allowed_points, rl.target_point)) reason = "point_not_allowed";
-      else if (ctx->plan.tunnel_lock_id < 0 && rl.tunnel_id >= 0 &&
-               !contains(mask.allowed_tunnels, rl.tunnel_id)) reason = "tunnel_not_allowed";
       else if (rl.fire_allowed && !mask.allow_fire) reason = "fire_not_allowed";
       else if (rl.free_fire && !mask.allow_free_fire) reason = "free_fire_not_allowed";
       else if (rl.fire_allowed && rl.target_type == 1 &&
@@ -907,17 +438,6 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
       else if (rl.fire_allowed && rl.target_type == 0 && !rl.free_fire) reason = "no_fire_target";
       else if ((rl.buy_ammo && !mask.allow_buy_ammo) ||
                (rl.buy_hp && !mask.allow_buy_hp)) reason = "purchase_not_allowed";
-      // 多动作头各自合法不等于组合合法；过洞中的新导航意图延后执行。
-      if (reason.empty() && ctx->plan.tunnel_lock_id < 0 && rl.tunnel_id >= 0)
-      {
-        const auto* point = find_point(ctx->cfg, rl.target_point);
-        const auto& tunnel = ctx->cfg.tunnels[rl.tunnel_id];
-        int exit = -1;
-        if (tunnel.align_region[0] == obs.region) exit = tunnel.align_region[1];
-        if (tunnel.align_region[1] == obs.region) exit = tunnel.align_region[0];
-        if (!point || exit < 0 || point->region == obs.region ||
-            !regions_reachable(ctx->cfg, exit, point->region)) reason = "point_tunnel_mismatch";
-      }
       const bool new_sample = !ctx->rl_checked || rl.obs_seq > ctx->rl_checked_seq;
       if (new_sample)
       {
@@ -948,7 +468,7 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
     bool diverged = false;  // RL 与保底在关键字段上是否分歧
     if (fresh)
     {
-      diverged = !(rl.target_point == fb.target_point && rl.tunnel_id == fb.tunnel_id &&
+      diverged = !(rl.target_point == fb.target_point &&
                    rl.target_type == fb.target_type && rl.target_id == fb.target_id &&
                    rl.fire_allowed == fb.fire_allowed && rl.free_fire == fb.free_fire);
     }
@@ -999,18 +519,11 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
       BT::InputPort<Decision>("raw", "{raw}", "仲裁结果"),
       BT::OutputPort<Decision>("safe", "{safe}", "最终执行决策")});
 
-  // WhileDoElse 先 halt 旧执行分支，再 tick 新分支，避免旧导航取消新洞口目标。
-  factory.registerSimpleCondition("HasTunnelRequest", [](BT::TreeNode& node) {
-    return input<Decision>(node, "safe").tunnel_id >= 0
-        ? NodeStatus::SUCCESS : NodeStatus::FAILURE;
-  }, {BT::InputPort<Decision>("safe", "{safe}", "最终过洞请求")});
-
   // 把上面几个自定义节点类型注册进工厂（XML 里按名字引用）。
-  factory.registerNodeType<NavAction>("NavAction", ctx);
+  factory.registerNodeType<NavigateToTarget>("NavigateToTarget", ctx);
   factory.registerNodeType<AimAction>("AimAction", ctx);
   factory.registerNodeType<BuySupply>("BuySupply", ctx);  // 兼容已有测试XML
   factory.registerNodeType<BuySupply>("PrepareRefereeIntent", ctx);
-  factory.registerNodeType<TunnelAction>("TunnelAction", ctx);
   factory.registerNodeType<Standby>("Standby", ctx);
 }
 

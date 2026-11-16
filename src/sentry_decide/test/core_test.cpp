@@ -332,72 +332,7 @@ int main()
       ++count;
     }
 
-    // 7) 过洞：无折叠能力时直接失败
-    {
-      Config c = make_cfg(false);
-      auto ports = std::make_shared<DebugPorts>();
-      auto ctx = std::make_shared<Context>();
-      ctx->cfg = c;
-      ctx->ports = ports;
-      auto bb = create_blackboard();
-      Decision safe;
-      safe.tunnel_id = 0;
-      bb->set("safe", safe);
-      BT::BehaviorTreeFactory f;
-      register_nodes(f, ctx);
-      f.registerBehaviorTreeFromText(
-          R"(<root BTCPP_format="4"><BehaviorTree ID="T"><TunnelAction/></BehaviorTree></root>)");
-      auto tree = f.createTree("T", bb);
-      const BT::NodeStatus st = tree.tickOnce();
-      check(st == BT::NodeStatus::FAILURE, "tunnel: fail when fold unavailable");
-      check(ports->goal_count == 0, "tunnel: no goal when fold unavailable");
-      ++count;
-    }
-
-    // 8) 过洞：有能力时按五步推进（发入口 Goal → 折叠）
-    {
-      Config c = make_cfg(true);
-      auto ports = std::make_shared<DebugPorts>();
-      ports->ref.valid = true;
-      ports->ref.game_progress = 4;
-      ports->ref.hp = 400;
-      ports->ref.hp_max = 400;
-      auto ctx = std::make_shared<Context>();
-      ctx->cfg = c;
-      ctx->ports = ports;
-      auto bb = create_blackboard();
-      Decision safe;
-      safe.tunnel_id = 0;
-      bb->set("safe", safe);
-      // 区域必须和这条隧道的对正点绑定一致（test_a = own_high ↔ mid）
-      ctx->plan.current_region = kOwnHigh;
-      ports->pose = BasePose{3.4, 8.6, M_PI / 2.0, 0, true};
-      Observation obs;
-      obs.region = kOwnHigh;
-      obs.pos = Vec2{3.4, 8.6};
-      obs.chassis_yaw = M_PI / 2.0;  // 车头已对正洞轴
-      obs.gimbal_relative = 0.0;
-      bb->set("obs", obs);
-
-      BT::BehaviorTreeFactory f;
-      register_nodes(f, ctx);
-      f.registerBehaviorTreeFromText(
-          R"(<root BTCPP_format="4"><BehaviorTree ID="T"><TunnelAction/></BehaviorTree></root>)");
-      auto tree = f.createTree("T", bb);
-
-      ports->time_s = 1.0;
-      tree.tickOnce();  // 发入口 Goal
-      check(ports->goal_count == 1, "tunnel: entry goal issued");
-
-      ports->goal = kGoalSuccess;
-      for (int i = 0; i < 4; ++i)
-      {
-        ports->time_s += 0.3;
-        tree.tickOnce();
-      }
-      check(ports->fold == kFoldFolded, "tunnel: fold requested after align");
-      ++count;
-    }
+    // 过洞（TunnelAction）整段已迁到常驻执行器 B，用例见 test/tunnel_test.cpp。
 
     // 12) 区域未填（-1）的点不进掩码
     {

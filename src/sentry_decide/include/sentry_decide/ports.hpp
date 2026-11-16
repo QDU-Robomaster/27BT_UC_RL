@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "sentry_decide/types.hpp"
 
@@ -20,6 +21,16 @@ enum GoalState : int
   kGoalRunning = 1,  // 运行中：目标已下发，还没到（底盘正在走）
   kGoalSuccess = 2,  // 成功：已到达目标点，是否算到由导航侧容差判定
   kGoalFailure = 3   // 失败：不可达/超时/被障碍卡死，需要决策层换点或降级
+};
+
+// B 反馈的执行阶段（NavigationTarget.action 的 feedback.phase）。
+// 决策据此禁火：kNavPhaseTunnel（洞中，含折叠、展开确认）不能开火。
+enum NavPhase : int
+{
+  kNavPhaseIdle = 0,      // 空闲
+  kNavPhaseNormal = 1,    // 普通导航
+  kNavPhaseTunnel = 2,    // 过洞
+  kNavPhaseOperator = 3   // 操作手占用
 };
 
 // 底盘位姿：**雷达/定位侧**给出的当前坐标（场地坐标系）。
@@ -105,47 +116,18 @@ public:
   // 副作用：无
   virtual ~Ports() = default;
 
-  // 导航
-  // 只给位置：对正/绕障/坐标系换算都在导航侧完成
-  // 下发导航目标点，让底盘自己走过去。
-  // 参数：x — 目标点场地 x，单位 m，范围约 [-14, 14]
-  // 参数：y — 目标点场地 y，单位 m，范围约 [-7.5, 7.5]
-  // 返回值：true = 目标已被接受；false = 被拒或没接线，调用方别当成功
-  // 副作用：覆盖导航侧现有目标；接受后 nav_state() 变成 kGoalRunning
-  virtual bool nav_set_goal(double x, double y) = 0;
-  // 取消当前导航目标。
-  // 参数：无
-  // 返回值：无
-  // 副作用：清掉导航侧目标，nav_state() 回到 kGoalIdle，底盘自己停住
-  virtual void nav_cancel() = 0;
-  // 查导航目标当前状态。
-  // 参数：无
-  // 返回值：GoalState — idle / running / success / failure
-  // 副作用：无（只读）
+  // 导航：决策只向 B 提交点 ID，坐标、判区、过洞、折叠、速度都不归决策。
+  // 提交目标：同一目标重复提交是空操作；换目标时取消旧目标再提交新目标。
+  // route_point_ids 为有序途经点，先于 target_point_id 依次到达，可为空。
+  virtual void nav_submit(int target_point_id, const std::vector<int>& route_point_ids) = 0;
+  // 取消决策提交的目标（决策换目标或不再需要导航）。不发停车，B 自己决定后续。
+  virtual void nav_clear() = 0;
+  // 当前已提交目标的状态：Idle 没有目标 / Running 在途 / Success 已到达该目标。
+  // B 只有成功和取消两种终态，不会产生 kGoalFailure。
   virtual GoalState nav_state() = 0;
+  // B 反馈的执行阶段，取值见 NavPhase；未收到反馈时为 kNavPhaseIdle。
+  virtual int nav_phase() = 0;
 
-  // 底盘
-  // 下发底盘速度（底盘系，不是场地系；不含云台）。
-  // 参数：vx — 前进速度，单位 m/s，正为向前；实车一般限在 ±3 左右
-  // 参数：vy — 横移速度，单位 m/s，正为向右（全向底盘才有意义）
-  // 参数：w — 角速度，单位 rad/s，正为逆时针（左转）
-  // 返回值：无
-  // 副作用：持续生效，直到下一次下发；发一次就不管会一直按这个速度跑
-  // 【已验证】保留，但**只当"停车"信号用**，绝不下发巡航速度。
-  // 实测：bt_nodes.cpp 里全部 7 处调用实参都是 (0,0,0)，从不给非零速度；
-  // 路径规划与速度闭环属于导航（执行器职责见根目录README.md）。
-  // 之所以不能删：取消 Goal 之后仍需一条明确的"停住"指令，否则过洞/换点时车会滑。
-  virtual void base_set_velocity(double vx, double vy, double w) = 0;
-  // 切换底盘运动模式。
-  // 参数：mode — 0 RELAX 自由 / 1 INDEPENDENT 独立 / 2 ROTOR 小陀螺 / 3 FOLLOW 跟随
-  // 返回值：true = 已接受；false = 该模式不支持
-  // 副作用：改变底盘运动学行为，切换瞬间可能有姿态突变
-  virtual bool base_set_mode(int mode) = 0;  // 0 RELAX / 1 INDEPENDENT / 2 ROTOR / 3 FOLLOW
-  // 原地自转（小陀螺），主要用来躲弹和保持装甲面朝向。
-  // 参数：w — 自转角速度，单位 rad/s，正为逆时针；0 等于停转
-  // 返回值：无
-  // 副作用：会盖住 base_set_velocity 的 w，两种调用别交叉下发
-  virtual void base_spin(double w) = 0;//
   // 读当前底盘位姿。
   // 参数：无
   // 返回值：BasePose — x/y 单位 m，yaw 单位 rad；先看 valid 再用
@@ -176,13 +158,7 @@ public:
 
   // 买弹（裁判/客户端执行；远程兑换有延迟，默认不实现）
 
-  // 折叠（能力可能不存在）
-  // 请求折叠/展开云台，是过洞五段流程（导航入口 → 折叠 → 导航出口 → 展开 → 交回导航）
-  // 里"折叠"和"展开"两步的入口。
-  // 参数：fold — true 请求折叠（过洞前），false 请求展开（过洞后）
-  // 返回值：true = 指令已接受；false = 这台车没有折叠能力
-  // 副作用：云台实际会动；要等 fold_state() 变成 kFoldFolded/kFoldUnfolded 才算完
-  virtual bool fold_set(bool fold) = 0;
+  // 折叠由 B 独占驱动；决策只读折叠状态，不下发折叠指令。
   // 读当前折叠状态。
   // 参数：无
   // 返回值：int — 取值同 FoldState（0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开）
@@ -195,8 +171,6 @@ public:
   // 返回值：RefereeSnapshot — 血量/发弹/金币/阶段时间等；先看 valid
   // 副作用：无（只读）
   virtual RefereeSnapshot referee() = 0;
-  // 读操作手小地图指令（0x0303 常驻指令）。默认无指令（Stub/未知实现安全降级）。
-  virtual OperatorCommand operator_command() { return {}; }
   // 终端官方四态快照；固定顺序为己方地图侧、对方地图侧，HP 与 status 独立未知。
   virtual std::array<OutpostState, 2> outpost_status() { return {}; }
 
@@ -284,28 +258,11 @@ public:
 class StubPorts : public Ports
 {
 public:
-  // 空导航下发：恒返回 false，表示没有导航能力。
-  // 参数：两个 double（x/y，单位 m）——故意不命名，表示不使用
-  // 返回值：false，永不接受目标
-  // 副作用：无
-  bool nav_set_goal(double, double) override { return false; }  // (x, y) 未使用
-  // 空取消：什么都不做。
-  // 参数：无；返回值：无；副作用：无
-  void nav_cancel() override {}
-  // 恒报空闲。
-  // 参数：无；返回值：kGoalIdle；副作用：无
+  // 空导航：不提交、不取消，恒空闲、恒无阶段。
+  void nav_submit(int, const std::vector<int>&) override {}
+  void nav_clear() override {}
   GoalState nav_state() override { return kGoalIdle; }
-
-  // 空速度下发：底盘不动。
-  // 参数：三个 double（vx/vy 单位 m/s，w 单位 rad/s）——不使用
-  // 返回值：无；副作用：无
-  void base_set_velocity(double, double, double) override {}
-  // 空模式切换：一律当成功，避免上层卡在"切不了模式"。
-  // 参数：mode（不使用）；返回值：恒 true；副作用：无
-  bool base_set_mode(int) override { return true; }
-  // 空自转：不转。
-  // 参数：w（不使用）；返回值：无；副作用：无
-  void base_spin(double) override {}
+  int nav_phase() override { return kNavPhaseIdle; }
   // 返回零位姿（valid=false 的默认值）。
   // 参数：无；返回值：BasePose{}；副作用：无
   BasePose base_pose() override { return BasePose{}; }
@@ -321,9 +278,6 @@ public:
   bool buy_hp(int) override { return false; }
 
 
-  // 折叠不可用：恒 false。
-  // 参数：fold（不使用）；返回值：false；副作用：无
-  bool fold_set(bool) override { return false; }
   // 折叠状态恒为未知。
   // 参数：无；返回值：kFoldUnknown；副作用：无
   int fold_state() override { return kFoldUnknown; }
@@ -331,8 +285,6 @@ public:
   // 返回全默认的裁判快照（valid=false）。
   // 参数：无；返回值：RefereeSnapshot{}；副作用：无
   RefereeSnapshot referee() override { return RefereeSnapshot{}; }
-  // 无操作手指点。
-  OperatorCommand operator_command() override { return {}; }
 
   // 空自瞄下发：不指定目标也不开火。
   // 参数：type/id/fire/free_fire 四个都未使用；返回值：无；副作用：无
@@ -352,7 +304,6 @@ class DebugPorts : public StubPorts
 {
 public:
   RefereeSnapshot ref;         // 裁判快照，referee() 原样返回；测试里手动填
-  OperatorCommand op_cmd;      // 操作手指点，operator_command() 原样返回；测试里手动填
   BasePose pose;               // 底盘位姿，base_pose() 返回它；x/y 单位 m，yaw 单位 rad
   TacticalState tactical;
   AimView aim;                 // 自瞄视角，aim_view() 返回它；手动填 count/targets
@@ -373,54 +324,42 @@ public:
   int region = -1;           // 供调试注入"导航给的当前区域"
   int radar = kRadarOk;      // 供 golden/调试注入
   double radar_age = 0.0;    // 雷达数据新鲜度，单位 ms；radar_age_ms() 返回它
-  double goal_x = 0.0;       // 最近一次导航目标
-  double goal_y = 0.0;       // 最近一次导航目标的 y 坐标，单位 m
-  int goal_count = 0;        // nav_set_goal 被调用的累计次数（断言"有没有发目标"）
-  double last_vx = 0.0;      // 最近一次 base_set_velocity 的 vx，单位 m/s
-  double last_vy = 0.0;      // 最近一次 base_set_velocity 的 vy，单位 m/s
-  double last_w = 0.0;       // 最近一次 base_set_velocity 的 w，单位 rad/s
+  bool submitted = false;    // 是否有未取消的提交
+  int submitted_target = -1; // 最近一次提交的目标点 ID
+  std::vector<int> submitted_route;  // 最近一次提交的有序途经点
+  int goal_count = 0;        // nav_submit 实际生效（非重复）的累计次数
+  int cancel_count = 0;      // nav_clear 被调用的累计次数
+  int phase = kNavPhaseIdle; // nav_phase() 返回它；测试里手动设
 
-  // 记录目标点并立刻进入 running，等于"假装导航收下了"。
-  // 参数：x — 目标点场地 x，单位 m
-  // 参数：y — 目标点场地 y，单位 m
-  // 返回值：恒 true（永远接受）
-  // 副作用：写 goal_x/goal_y，goal_count 自增，goal 置为 kGoalRunning
-  bool nav_set_goal(double x, double y) override
+  // 记录提交的目标并进入 running，等于"假装 B 收下了"。同一目标重复提交是空操作。
+  void nav_submit(int target_point_id, const std::vector<int>& route_point_ids) override
   {
-    goal_x = x;
-    goal_y = y;
+    if (submitted && submitted_target == target_point_id && submitted_route == route_point_ids)
+      return;
+    submitted = true;
+    submitted_target = target_point_id;
+    submitted_route = route_point_ids;
     ++goal_count;
     goal = kGoalRunning;
-    goal_set_s = time_s;   // 记下发时刻，供 auto_arrive_s 判定"到点了"
-    return true;
+    goal_set_s = time_s;   // 记提交时刻，供 auto_arrive_s 判定"到点了"
   }
-  // 取消目标：把内部状态打回空闲。
-  // 参数：无；返回值：无；副作用：goal 置为 kGoalIdle
-  void nav_cancel() override { goal = kGoalIdle; }
-  // 返回被注入/被改写的导航状态。
-  // 参数：无；返回值：goal；副作用：无（只读）
+  // 取消提交：回到空闲。
+  void nav_clear() override
+  {
+    submitted = false;
+    submitted_target = -1;
+    submitted_route.clear();
+    goal = kGoalIdle;
+    ++cancel_count;
+  }
+  // 返回被注入/被改写的导航状态；auto_arrive_s>0 时提交满这么多秒自动报到达。
   GoalState nav_state() override
   {
-    // 默认 auto_arrive_s = 0：永远 running（纯记录桩，测试自己注入 success/failure）。
-    // 设成 > 0 时：目标下发满这么多秒就自动报"到达"，方便演示/回归跑到"到达之后"的分支
-    // （巡逻换点、过洞 kWaitEntry 等都要 success 才能往下走）。
     if (auto_arrive_s > 0.0 && goal == kGoalRunning && time_s - goal_set_s >= auto_arrive_s)
-    {
       goal = kGoalSuccess;
-    }
     return goal;
   }
-
-  // 记下最后一次速度指令，供测试断言。
-  // 参数：vx — 前进速度，单位 m/s；vy — 横移速度，单位 m/s；w — 角速度，单位 rad/s
-  // 返回值：无
-  // 副作用：写 last_vx / last_vy / last_w，不会真的驱动底盘
-  void base_set_velocity(double vx, double vy, double w) override
-  {
-    last_vx = vx;
-    last_vy = vy;
-    last_w = w;
-  }
+  int nav_phase() override { return phase; }
   // 返回注入的位姿。
   // 参数：无；返回值：pose；副作用：无（只读）
   BasePose base_pose() override { return pose; }
@@ -450,16 +389,6 @@ public:
     return true;
   }
 
-  // 假装折叠/展开成功：直接跳到终态，不模拟中间过程。
-  // 参数：fold — true 折叠，false 展开
-  // 返回值：恒 true
-  // 副作用：写成员 fold（kFoldFolded / kFoldUnfolded）；注意这个参数名遮住了同名成员，
-  //         所以函数体里得用 this->fold 才能写到成员上
-  bool fold_set(bool fold) override
-  {
-    this->fold = fold ? kFoldFolded : kFoldUnfolded;
-    return true;
-  }
   // 返回注入的折叠状态。
   // 参数：无；返回值：fold（取值同 FoldState）；副作用：无（只读）
   int fold_state() override { return fold; }
@@ -477,7 +406,6 @@ public:
   // 返回注入的裁判快照。
   // 参数：无；返回值：ref；副作用：无（只读）
   RefereeSnapshot referee() override { return ref; }
-  OperatorCommand operator_command() override { return op_cmd; }
 
   // 记下最后一次自瞄指令，供测试断言。
   // 参数：type — 装甲/目标类型编码；id — 目标机器人 ID

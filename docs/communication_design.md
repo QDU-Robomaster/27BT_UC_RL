@@ -1,10 +1,14 @@
 # 01 通信约定
 
-更新日期：2026-11-14。本文是当前通信的唯一说明，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)。
+更新日期：2026-11-16。本文是当前通信的唯一说明，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)。
 
 电控提供已解析的具名业务数值；桥只做LibXR与ROS 2格式转换。上位机不接收、不解析裁判系统原始帧，不从裁判帧位宽推导购买限制。LibXR自己的封包、校验和串口传输属于桥的传输职责。电控与裁判系统之间如何解析、发送，由电控实现。
 
 本文的字段、大小及偏移是本项目LibXR业务载荷约定。实车电控是否已按本版发送、实际扣费和机构反馈是否正确，仍需联合验收。修改桥或线接口前须先给用户看具体改法并确认。
+
+## 修改边界
+
+用户于2026-11-16明确要求：非用户明确要求，不得更改转接桥与A、B执行器。长期约束见根目录 [AGENTS.md](../AGENTS.md)，包括相关接口和运行配置；本文的通信说明不构成修改授权。
 
 ## 话题名与方向
 
@@ -215,7 +219,7 @@
 | `/referee/result` | `RefereeResult` | A→应用客户端 | 按request_id关联终态 |
 | `/ref_tx` | `SentryCommand` | A→桥 | 完整四字段累计目标及姿态 |
 | `/fold_cmd` | `std_msgs/UInt8` | 当前过洞动作；未来B→桥 | 0保持/1折叠/2展开 |
-| `/fold_state` | `std_msgs/UInt8` | 桥→当前过洞动作；未来B | 0未知/1折叠中/2已折叠/3展开中/4已展开 |
+| `/fold_state` | `std_msgs/UInt8` | 桥→B（决策只读） | 0未知/1折叠中/2已折叠/3展开中/4已展开 |
 
 `RefereeIntent`字段：
 
@@ -452,3 +456,24 @@ _Static_assert(sizeof(RadarRobotWire) == 25, "radar payload must be 25 bytes");
 _Static_assert(sizeof(RefereePackWire) == 335, "sentry_ref payload must be 335 bytes");
 #endif
 ```
+
+## B导航执行器ROS接口
+
+B为独立常驻节点；执行树和完整设计见 [B计划](../src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)。本节不改变上述A或LibXR线协议。
+
+| 方向 | 名称 | 类型 | 语义 |
+|---|---|---|---|
+| 决策→B | /navigation_executor/navigate | rm2027_interfaces/action/NavigationTarget | Goal: int32 target_point_id，int32[] route_point_ids；Result为空；Feedback: uint8 phase |
+| B→决策 | /navigation_executor/phase | std_msgs/UInt8 | 0空闲、1普通导航、2过洞（含折叠/展开确认）、3人工占用；无活动决策请求时仍发布 |
+| 定位→B | /odom | nav_msgs/Odometry | header.frame_id=map，按标定换至referee_field后判区；导航不返回region |
+| 桥→B | /referee/summary | rm2027_interfaces/RefereeSummary | map_target_x/y、referee_alive、out_of_combat、game_progress |
+| 桥→B | /fold_state | std_msgs/UInt8 | 0未知/1折叠中/2已折叠/3展开中/4已展开 |
+| B→桥 | /fold_cmd | std_msgs/UInt8 | 1折叠/2展开；每次操作只发一次，等待反馈，不重试 |
+| B→Nav2 | /navigate_to_pose | nav2_msgs/action/NavigateToPose | 对正点、决策目标/途经点ID、人工坐标 |
+| B→Nav2 | /navigate_through_poses | nav2_msgs/action/NavigateThroughPoses | 一次提交[洞中心,对侧对正点]；中心不停 |
+
+B只以SUCCEEDED和CANCELED结束。非法最终点或途经点ID在接受阶段REJECT；不进执行，不产生FAILED。决策等待节点仅在最终目标成功时返回SUCCESS，其余等待均RUNNING；取消由发起方处理，没有失败分支。Result为空的原因是只有成功和取消，不需要状态字段。
+
+人工任务持续期间新决策请求保留最新，不能提前成功；洞中新目标等对侧对正点到达并展开确认后才执行。人工到点后连续脱战满10秒交还（中断清零），交还后把最新决策点交导航判到达。折叠或展开始终未确认，phase持续为2，保持当前阶段等待人工，不回退、不重试、不自行放弃。
+
+B不使用/current_region、/goal_pose、/nav_status、/nav_cancel或/cmd_vel；不发布Twist或任何速度。替换和取消只针对B自己持有的Nav2 goal handle，旧回调按generation隔离。几何真源位于src/sentry_decide/config/geometry/。

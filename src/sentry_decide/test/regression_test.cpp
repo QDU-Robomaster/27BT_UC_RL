@@ -1,3 +1,4 @@
+#include "sentry_decide/navigation_core.hpp"
 #include "sentry_decide/bt_nodes.hpp"
 #include "sentry_decide/observation_wire.hpp"
 #include <algorithm>
@@ -42,51 +43,40 @@ int main() {
 
     auto ports=std::make_shared<DebugPorts>();
     auto ctx=std::make_shared<Context>(); ctx->ports=ports;
-    ctx->cfg.nav_timeout_s=1; ctx->cfg.nav_retry_s=1;
-    ctx->cfg.points.push_back(PointDef{7,{1,2},kOwnLow,kZoneHome,0xFu,false});
     auto bb=create_blackboard();
     Decision command;command.target_point=7;bb->set("safe",command);
     Observation frame;frame.region=kOwnLow;bb->set("obs",frame);
     BT::BehaviorTreeFactory factory; register_nodes(factory,ctx);
-    auto tree=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="M"><NavAction/></BehaviorTree></root>)",bb);
-    ports->time_s=1; tree.tickOnce(); check(ports->goal_count==1,"initial navigation goal");
-    ports->time_s=2.1; tree.tickOnce(); check(ports->goal==kGoalIdle,"nav timeout cancels");
-    ports->time_s=2.2; tree.tickOnce(); check(ports->goal_count==1,"nav retry cooldown");
-    ports->time_s=3.2; tree.tickOnce(); check(ports->goal_count==2,"bounded retry resumes");
-    tree.haltTree();
-    // 操作手指点：规划器覆盖 + Guard 放行 + 超时回落 + NavAction 直发坐标
+
+    // 导航与过洞已迁到常驻执行器 B，旧的 NavAction/TunnelAction 用例随节点一并删除。
+    // 操作手指点同样归 B，这里直接测它的纯逻辑：去重、到点、连续脱战 10 秒交还。
     {
-      RuleSense rs;
-      rs.referee.valid = true; rs.referee.game_progress = 4;
-      rs.referee.hp = 100; rs.referee.hp_max = 400; rs.referee.shots = 50; rs.referee.coins = 500;
-      rs.pose_valid = true; rs.region = kOwnLow; rs.fold_ready = true;
-      PlanState lp;
-      ports->op_cmd.valid = true; ports->op_cmd.x = 12.0; ports->op_cmd.y = 6.0;
-      ports->op_cmd.since_s = 10.0;
-      rs.op = ports->op_cmd;
-      auto od = planner_fallback(rs, ctx->cfg, lp, 20.0);
-      check(od.op_goal && od.op_goal_x == 12.0 && od.op_goal_y == 6.0,
-            "operator point overrides planner");
-      auto osafe = apply_rule_guard(od, rs, ctx->cfg, lp, 20.0);
-      check(osafe.op_goal && osafe.tunnel_id == -1 && osafe.fire_allowed,
-            "guard keeps operator goal and allows fire");
-      rs.op.since_s = 0.0;
-      od = planner_fallback(rs, ctx->cfg, lp, 120.0);
-      check(!od.op_goal, "expired operator command falls back to normal planning");
-      Decision opdec; opdec.op_goal = true; opdec.op_goal_x = 12.0; opdec.op_goal_y = 6.0;
-      opdec.fire_allowed = true;
-      bb->set("safe", opdec);
-      auto optree = factory.createTreeFromText(
-          R"(<root BTCPP_format="4"><BehaviorTree ID="OP"><NavAction/></BehaviorTree></root>)", bb);
-      const int op_gc0 = ports->goal_count;
-      ports->time_s = 1; optree.tickOnce();
-      check(ports->goal_count == op_gc0 + 1 && ports->goal_x == 12.0 && ports->goal_y == 6.0,
-            "NavAction sends operator coordinates directly");
-      optree.tickOnce();
-      check(ports->goal_count == op_gc0 + 1, "same operator point is not resent");
-      optree.haltTree();
-      ports->op_cmd = OperatorCommand{};
-      bb->set("safe", command);
+      nav::OperatorState op;
+      check(nav::operator_is_new(op,true,12.0,6.0), "first operator point is a new command");
+      check(!nav::operator_is_new(op,true,12.0,6.0), "repeated identical point is not a new command");
+      check(nav::operator_is_new(op,true,12.0,7.0), "different point is a new command");
+      check(!nav::operator_is_new(op,false,13.0,7.0), "dead referee link is not a command");
+      check(!nav::operator_is_new(op,true,0.0,0.0), "zero coordinate means no command");
+
+      nav::operator_assign(op, Vec2{12.0, 6.0});
+      check(op.active && !op.arrived, "operator task starts not arrived");
+      nav::operator_observe(op, true, 100.0);
+      check(!nav::operator_clear_due(op, 105.0), "no release before reaching the point");
+      op.arrived = true;
+      nav::operator_observe(op, true, 100.0);
+      check(!nav::operator_clear_due(op, 105.0), "needs ten continuous seconds");
+      check(nav::operator_clear_due(op, 110.0), "ten continuous seconds releases control");
+      nav::operator_observe(op, false, 106.0);
+      check(!nav::operator_clear_due(op, 115.0), "combat restarts the ten second window");
+
+      // 释放只清任务、不清去重记录：服务器下一秒重发同一坐标不能被当成新点击。
+      const Vec2 last = op.last;
+      nav::operator_release(op);
+      check(!op.active, "release clears the task");
+      check(op.has_last && op.last.x == last.x && op.last.y == last.y,
+            "release keeps the dedupe record");
+      check(!nav::operator_is_new(op,true,last.x,last.y),
+            "resend after release is not a new command");
     }
     auto phase=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="P"><Sequence><ReadRuleSense/><SelectPhase/></Sequence></BehaviorTree></root>)",bb);
     ports->ref.own_outpost_hp=100; ports->ref.enemy_outpost_hp=0;
@@ -140,7 +130,7 @@ int main() {
     ctx->cfg.profile=kProfileSafe;frame.radar_state=kRadarStale;bb->set("obs",frame);
     check(choose_decision(ctx->rl,true,bb->get<Decision>("fallback"),frame,ctx->cfg).source==kSrcFallback,
           "stale radar disagreement also degrades");
-    // A pending new point cannot retain its new tunnel while executing the old point.
+    // 换点防抖仍在；洞改由 B 推导，决策侧任何 tunnel_id 都被清成 -1。
     Config gc;gc.strategy=1;gc.caps.has_fold=true;
     gc.points={PointDef{1,{1,1},kOwnLow,kZoneHome,0xFu,false},PointDef{2,{5,1},kMid,kZoneHome,0xFu,false}};
     TunnelDef gt;gt.align_region[0]=kOwnLow;gt.align_region[1]=kMid;gc.tunnels.push_back(gt);
@@ -148,10 +138,10 @@ int main() {
     PlanState gp;gp.last_point=1;gp.last_point_s=0;
     Decision gd;gd.target_point=2;gd.tunnel_id=0;
     auto gs=apply_guard(gd,go,gc,gp);
-    check(gs.target_point==1 && gs.tunnel_id==-1,"debounce preserves point/tunnel consistency");
-    gp.tunnel_lock_id=0;gp.tunnel_lock_point=2;
+    check(gs.target_point==1 && gs.tunnel_id==-1,"debounce holds the old point and clears tunnel");
+    apply_guard(gd,go,gc,gp);
     gs=apply_guard(gd,go,gc,gp);
-    check(gs.target_point==2 && gs.tunnel_id==0,"active tunnel target is not debounced back");
+    check(gs.target_point==2 && gs.tunnel_id==-1,"confirmed switch adopts the point, still no tunnel from decision");
     ports->ref.enemy_outpost_hp=0;
     const auto sourced=build_observation(*ports,cfg,plan,1,ports->time_s);
     check(sourced.outposts[1].known && !sourced.outposts[1].alive,"enemy outpost from referee summary");

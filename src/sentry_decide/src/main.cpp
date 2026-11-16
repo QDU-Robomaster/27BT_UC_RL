@@ -32,6 +32,7 @@
 #include <string>
 
 #include "sentry_decide/bt_nodes.hpp"
+#include "sentry_decide/navigation_core.hpp"
 #include "sentry_decide/observation_wire.hpp"
 #include "sentry_decide/config_loader.hpp"
 #include "sentry_decide/ports_adapter.hpp"
@@ -140,19 +141,10 @@ public:
     }
     RosPortsConfig rcfg;  // 把选中的话题表灌进适配层配置
     rcfg.own_faction = own_team == "red" ? 1 : 2;
-    rcfg.nav_goal_topic = tm.nav_goal;
-    rcfg.nav_status_topic = tm.nav_status;
-    rcfg.nav_cancel_topic = tm.nav_cancel;
-    rcfg.cmd_vel_topic = tm.cmd_vel;
-    rcfg.chassis_mode_topic = tm.chassis_mode;
-    rcfg.spin_topic = tm.spin;
     rcfg.odom_topic = tm.odom;
-    rcfg.region_topic = tm.region;
     rcfg.gimbal_angle_topic = tm.gimbal_angle;
     rcfg.gimbal_target_topic = tm.gimbal_target;
-    rcfg.fold_cmd_topic = tm.fold_cmd;
     rcfg.fold_state_topic = tm.fold_state;
-    rcfg.referee_topic = tm.referee;
     rcfg.aim_cmd_topic = tm.aim_cmd;
     rcfg.aim_view_topic = tm.aim_view;
     rcfg.aim_targets_topic = tm.aim_targets;
@@ -168,6 +160,19 @@ public:
     ros_ports_ = std::make_shared<RosPorts>(this, rcfg);
     ctx_->ports = ros_ports_;
     ros_ports_->configure_navigation_frame(ctx_->cfg.nav_to_field);
+    // 区域由决策侧按位姿自算（不再订阅 /current_region），划分文件与 B 共用同一份真源。
+    if (ctx_->cfg.geometry_dir.empty())
+    {
+      RCLCPP_WARN(get_logger(), "未配置 geometry 目录：无法自算区域，退回开局记账");
+    }
+    else
+    {
+      auto regions = std::make_shared<nav::RegionMap>();
+      std::string region_error;
+      if (!regions->load(ctx_->cfg.geometry_dir + "/rmuc2027-region-partition.yaml", region_error))
+        throw std::runtime_error("区域划分加载失败: " + region_error);
+      ros_ports_->configure_regions(regions);
+    }
     ros_ports_->configure_radar(ctx_->cfg.radar_stale_ms,
                                 ctx_->cfg.radar_lost_ms);
     if (ctx_->cfg.field_to_map.enabled)
@@ -372,10 +377,8 @@ private:
       timer_->cancel();
       tree_.haltTree();
       decision_host_->halt();
-      ctx_->ports->nav_cancel();
+      ctx_->ports->nav_clear();  // 取消自己提交的目标；不发停车，物理执行归 B
       ctx_->ports->aim_set(0, 0, false, false);
-      ctx_->ports->base_spin(0.0);
-      ctx_->ports->base_set_velocity(0.0, 0.0, 0.0);
       RCLCPP_ERROR(get_logger(), "tree stopped: %s", e.what());
     }
   }

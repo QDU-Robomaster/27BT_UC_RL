@@ -127,12 +127,10 @@ int main(int argc, char** argv)
     host->load("Probe");
     check(!client->busy(), "old unsent intent discarded on replacement");
     const auto epoch = host->epoch();
-    context->plan.tunnel_lock_id = 1;
+    // Tunnel lock state moved into the permanent B executor; decision rebuild no
+    // longer has a tunnel-lock refusal path. The following bad-tree load still
+    // checks replacement atomicity and epoch preservation.
     bool refused = false;
-    try { host->load("Probe"); } catch (const std::runtime_error&) { refused = true; }
-    check(refused && host->epoch() == epoch, "until B migration, tunnel rebuild rejected without state loss");
-    context->plan.tunnel_lock_id = -1;
-    refused = false;
     try { host->load("MissingTree"); } catch (const std::exception&) { refused = true; }
     check(refused && host->epoch() == epoch, "bad replacement leaves current tree and epoch intact");
     app.haltTree(); host->halt(); context->tick_decision = {};
