@@ -23,9 +23,6 @@ Config make_cfg(bool fold)
 {
   Config c;
   c.caps.has_fold = fold;
-  c.caps.has_fixed_frame = true;
-  c.caps.yaw_from_gimbal_frame = true;
-  c.caps.velocity_frame = 0;
   c.strategy = 1;
   c.side_choice = 0;   // 测试固定 L，避免随机选边导致断言抖动
   c.profile = kProfileAssist;

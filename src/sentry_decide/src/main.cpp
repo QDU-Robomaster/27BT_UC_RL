@@ -71,7 +71,7 @@ public:
   //   own_team               — string，必填 red/blue，开局人工指定己方；不从裁判 ID 推断
   //   profile                — int，2，仲裁档位 0 shadow / 1 assist / 2 safe，越界会被 clamp
   //   schema_hash            — string，"sentry-obs-v8-103"，观测 schema 标识，须与模型一致
-  DecideNode() : rclcpp::Node("sentry_decide")  // 节点名 sentry_decide，话题都用绝对路径
+  explicit DecideNode(std::shared_ptr<AimExecutor> aim) : rclcpp::Node("sentry_decide")
   {
     // 树文件路径：没显式给就用包安装目录里的默认树
     std::string tree_file = declare_parameter<std::string>("tree_file", "");
@@ -143,13 +143,9 @@ public:
     rcfg.own_faction = own_team == "red" ? 1 : 2;
     rcfg.odom_topic = tm.odom;
     rcfg.gimbal_angle_topic = tm.gimbal_angle;
-    rcfg.gimbal_target_topic = tm.gimbal_target;
     rcfg.fold_state_topic = tm.fold_state;
-    rcfg.aim_cmd_topic = tm.aim_cmd;
-    rcfg.aim_view_topic = tm.aim_view;
+    // C固定使用 /aim_executor/*；旧话题表 aim_cmd 不再控制命令出口。
     rcfg.aim_targets_topic = tm.aim_targets;
-    rcfg.radar_topic = tm.radar;
-    rcfg.radar_frame_id = tm.radar_frame_id;
     rcfg.data_source_topic = tm.data_source;
     rcfg.ref_stale_ms = ctx_->cfg.ref_stale_ms;
     rcfg.pose_stale_ms = ctx_->cfg.pose_stale_ms;
@@ -239,7 +235,7 @@ public:
     };
 
     register_nodes(factory_, ctx_);                    // 注册本包所有 BT 节点，共享同一 ctx_
-    register_application_nodes(factory_, ctx_, ros_ports_->referee_client());
+    register_application_nodes(factory_, ctx_, ros_ports_->referee_client(), std::move(aim));
     factory_.registerBehaviorTreeFromFile(tree_file);  // 从 xml 载入树定义
     // 每帧数据只存于 BT 原生黑板；节点端口与日志读取同一份 obs/mask/decision。
     decision_host_ = std::make_shared<DecisionTreeHost>(factory_, ctx_, ros_ports_->referee_client());
@@ -603,13 +599,16 @@ int main(int argc, char** argv)  // argv — 命令行参数
   try
   {
     // spin 会一直阻塞到 Ctrl-C 或 rclcpp::shutdown；节点构造失败会抛到这里
-    auto decision = std::make_shared<DecideNode>();
+    auto aim = std::make_shared<sentry_decide::AimExecutor>(
+        rclcpp::NodeOptions().use_global_arguments(false));
+    auto decision = std::make_shared<DecideNode>(aim);
     // 主程序的 __node 重命名不能把内部A也改成同名节点。
     auto referee = std::make_shared<sentry_decide::RefereeExecutor>(
         rclcpp::NodeOptions().use_global_arguments(false));
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(decision);
     executor.add_node(referee);
+    executor.add_node(aim);
     executor.spin();
   }
   catch (const std::exception& e)

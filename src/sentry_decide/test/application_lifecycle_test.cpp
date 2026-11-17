@@ -22,11 +22,12 @@ int main(int argc, char** argv)
   {
     auto node = std::make_shared<rclcpp::Node>("application_lifecycle_test");
     auto executor_a = std::make_shared<RefereeExecutor>();
+    auto executor_c = std::make_shared<AimExecutor>();
     auto client = std::make_shared<RefereeClient>(*node);
     auto context = std::make_shared<Context>();
     BT::BehaviorTreeFactory factory;
     register_nodes(factory, context);
-    register_application_nodes(factory, context, client);
+    register_application_nodes(factory, context, client, executor_c);
     factory.registerBehaviorTreeFromFile(SENTRY_MAIN_TREE_FILE);
     // The exact permanent production application surrounds a minimal decision
     // probe, so the test isolates lifecycle from tactical policy/physical IO.
@@ -59,6 +60,7 @@ int main(int argc, char** argv)
     rclcpp::executors::SingleThreadedExecutor ros;
     ros.add_node(node);
     ros.add_node(executor_a);
+    ros.add_node(executor_c);
     auto pump = [&](int milliseconds) {
       auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
       do {

@@ -1,23 +1,20 @@
 // ROS适配层：业务状态从A的/referee/state读取，采购排入长期RefereeClient。
 // 不直接发布/ref_tx或旧/sentry/buy_*；A是四字段裁判命令的唯一发布者。
 // 导航、过洞、折叠、操作手接管全部由常驻的B执行；这里只经action向B提交目标点ID，
-// 读取B的执行阶段，并按位姿与区域划分自算当前区域。C迁移前仍保留自瞄适配。
+// 读取B的执行阶段，并按位姿与区域划分自算当前区域。自瞄意图提交给常驻 C，重传和回执由 C 负责。
 // 所有外部输入经ROS话题进入；未知、数据权限及既有决策Guard保持现有语义。
 #pragma once
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include <std_msgs/msg/bool.hpp>
-#include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
-#include <std_msgs/msg/float32_multi_array.hpp>
-#include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/int32_multi_array.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 
 #include <rm2027_interfaces/action/navigation_target.hpp>
 #include "sentry_decide/referee_client.hpp"
+#include "sentry_decide/aim_client.hpp"
 
 #include <cstdint>
 #include <array>
@@ -46,14 +43,9 @@ struct RosPortsConfig
   std::string nav_phase_topic = "/navigation_executor/phase";     // B的执行阶段：UInt8，0空闲/1普通/2过洞/3操作手
   std::string odom_topic = "/odom";                // 里程计：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
   std::string gimbal_angle_topic = "/yawmotor_angle";   // 云台 yaw 实际角：Float32，弧度，可能含零位偏差
-  std::string gimbal_target_topic = "/target_euler";    // 云台欧拉目标：Float32MultiArray(9)，本层只建发布器不发
   std::string fold_state_topic = "/fold_state";         // 折叠状态（只读）：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   std::string referee_state_topic = "/referee/state";  // A的业务观测出口
-  std::string aim_cmd_topic = "/sentry/attack_cmd";     // 自瞄指令：Int32MultiArray(4)，[type, id, fire, free_fire]
-  std::string aim_view_topic = "/sentry/aim_view";      // 自瞄视图（当前实现未订阅，视图来自 aim_targets_topic）
   std::string aim_targets_topic = "/sentry/aim_targets"; // 自瞄跟踪列表：Float64MultiArray，变长，最多 5 组
-  std::string radar_topic = "/sentry/radar_snapshot";    // 同帧目标与健康数据
-  std::string radar_frame_id = "referee_field";            // 拒收其他坐标系
   // 数据源声明：String，"sim" / "real"（或空/未知）。
   // 干什么用：节点参数 data_source=real（实车模式）时，本层会订阅这个话题；一旦听到
   // 发送方自称 "sim"，说明**仿真数据正在驱动实车**，本层立刻把裁判快照置为无效，
@@ -67,7 +59,6 @@ struct RosPortsConfig
   double radar_lost_ms = 1000.0;
 
   double gimbal_zero_offset = 0.0;  // 如果 yawmotor_angle 未减零位，在这里补
-  int mode_independent = 1;         // 底盘模式枚举中的 INDEPENDENT
 };
 
 // ---------------------------------------------------------------------------
@@ -77,21 +68,15 @@ struct RosPortsConfig
 struct RobotHpState
 {
   uint16_t ally_1_robot_hp = 0, ally_3_robot_hp = 0, ally_4_robot_hp = 0;
-  uint16_t ally_7_robot_hp = 0;
   int16_t damage_difference = 0;
-  uint16_t outpost_r_hp = 0, ally_base_hp = 0, outpost_b_hp = 0, enemy_base_hp = 0;
+  uint16_t ally_base_hp = 0, enemy_base_hp = 0;
   uint16_t ally_control_degree = 0, enemy_control_degree = 0;
 };
 struct FieldEventState
 {
   uint8_t supply_zone_active = 0, small_energy_state = 0, big_energy_state = 0;
-  uint8_t fortress_r_state = 0, fortress_b_state = 0;
-  uint8_t base_gain_r_state = 0, base_gain_b_state = 0;
   bool own_highland_gain = false;
-  uint8_t central_highland_r_state = 0, central_highland_b_state = 0;
-  uint8_t outpost_gain_r_state = 0, outpost_gain_b_state = 0;
   uint8_t outpost_r_control = 0, outpost_b_control = 0;
-  uint8_t base_r_control = 0, base_b_control = 0;
 };
 struct RfidState
 {
@@ -109,14 +94,8 @@ struct GroundPosState
   GroundPoint heavy_engineer, standard_3, standard_4;
   bool valid = false;
 };
-struct AllowanceState
-{
-  uint16_t projectile_allowance_17mm = 0;
-  uint16_t remaining_gold_coin = 0;
-};
 struct SentryInfoState
 {
-  uint16_t exchanged_projectile_allowance = 0;
   uint16_t remote_allowance_exchange_times = 0;
   uint16_t remote_hp_exchange_times = 0;
   bool can_free_respawn = false, can_buy_respawn = false;
@@ -125,14 +104,12 @@ struct SentryInfoState
   uint16_t team_allowance_exchangeable = 0;
   uint8_t posture = 0;
   bool posture_strengthened = false;
-  bool energy_mechanism_activatable = false;
   uint8_t attack_pose_remain_s = 0, defence_pose_remain_s = 0, move_pose_remain_s = 0;
   uint8_t strengthened_attack_remain_s = 0, strengthened_defence_remain_s = 0,
            strengthened_move_remain_s = 0;
 };
 struct OutpostStatusState
 {
-  uint32_t sample_seq = 0;
   uint32_t source_age_ms = 0;
   uint16_t outpost_r_hp = 0, outpost_b_hp = 0;
   uint8_t outpost_r_status = 0, outpost_b_status = 0;
@@ -171,7 +148,7 @@ public:
   //             以及取 now()、logger；生命周期由调用方保证，本类不 delete 它；
   //       cfg — 话题名与零位/底盘模式等标定值，构造时值拷贝到成员 cfg_。
   // 返回：无。
-  // 副作用：创建 10 个 publisher、7 个 subscription（每条回调都在锁内写缓存）；
+  // 副作用：创建实际使用的 publisher、subscription 和 action 客户端（每条回调都在锁内写缓存）；
   //         最后打一条 RCLCPP_INFO 打印几个关键话题名；构造完成后外部再改 cfg 不会生效。
   RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg);
 
@@ -198,15 +175,9 @@ public:
   // 副作用：仅加锁读 gimbal_rel_。
   double gimbal_relative() override;
 
-  // 云台
-
-  // 云台归自瞄控制，决策层不下发云台指令（与 ports.hpp 的约定一致），
-  // 所以这一段只有文件前面建好的 gimbal_pub_，没有对应的方法。
-  // 折叠
-  // 说明：下面两个买弹接口夹在「折叠」段标记和折叠接口之间，是文件原有的排列，这里未作调整。
-
   // 应用长期持有的A话题客户端。
   std::shared_ptr<RefereeClient> referee_client() const { return referee_client_; }
+  std::shared_ptr<AimClient> aim_client() const { return aim_client_; }
   // 远程买弹一次（rounds须为100）；返回true仅表示新意图已入队。
   // 同槽未完成时返回false；兑换终态由/referee/result确认。
   bool buy_ammo(int rounds) override;
@@ -216,7 +187,7 @@ public:
   // 读缓存里的折叠状态。
   // 参数：无。
   // 返回：int，0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开（对应 ports.hpp 的 kFold* 枚举）。
-  // 副作用：仅加锁读 fold_state_；没收到过 /gimbal_fold_state 时是 0（kFoldUnknown），
+  // 副作用：仅加锁读 fold_state_；没收到过 /fold_state 时是 0（kFoldUnknown），
   //         所以流程里别把 0 当成「已展开」。
   int fold_state() override;
 
@@ -258,8 +229,8 @@ public:
   //       fire — 是否允许开火，true 发 1 / false 发 0；
   //       free_fire — 是否允许自由开火（不管命中率阈值），true 发 1 / false 发 0。
   // 返回：无。
-  // 副作用：publish /sentry/attack_cmd（Int32MultiArray(4)，顺序 [type, id, fire, free_fire]）；
-  //         本层不记录上次发了什么，重复调用就是重复发。
+  // 副作用：内容变化时向 /aim_executor/intent 提交 AimCommand；
+  //         长期AimClient保存去重与编号，重建Decision不重置。
   void aim_set(uint8_t type, uint16_t id, bool fire, bool free_fire) override;
 
   // 读自瞄跟踪结果的快照。
@@ -268,7 +239,7 @@ public:
   //       id、tracking、distance_m（米）、bearing_body（B 系方位角，弧度）、stamp_us（曝光微秒）；
   //       只保留已确认敌方的地面跟踪目标，紧凑排列；valid 表示至少有一个目标。
   //       自瞄过期时返回空视图；敌我按开局人工配置过滤，不依赖裁判身份。
-  // 副作用：仅加锁读缓存，数据来自 /sentry/aim_targets（不是 aim_view_topic）。
+  // 副作用：仅加锁读缓存，数据来自 /sentry/aim_targets。
   AimView aim_view() override;
   TacticalState tactical_state() override;
   double aim_age_ms() override;
@@ -288,13 +259,13 @@ public:
   void configure_regions(std::shared_ptr<const nav::RegionMap> map);
 
   // ---------------------------------------------------------------- 局面量
-  // 读己方基地血量（来源：/referee/summary 第 10 个元素，可选字段）。
+  // 读己方基地血量（来源：A 的 /referee/state）。
   // 参数：无。
   // 返回：double — 血量点数；-1 = 发送方没给这个字段（未知），绝不是"基地满血"。
   // 副作用：无，只加锁读 base_hp_。
   double own_base_hp() override;
 
-  // 读己方前哨的阵地控制度（来源：/referee/summary 第 11 个元素，可选字段）。
+  // 读己方前哨的阵地控制度（来源：A 的 /referee/state）。
   // 参数：无。
   // 返回：double — 控制度（量纲以裁判协议 0x0101 的定义为准）；-1 = 未知。
   // 副作用：无，只加锁读 control_deg_。
@@ -350,11 +321,10 @@ private:
   RosPortsConfig cfg_;  // 构造时的配置副本；改这个成员不影响已建好的 publisher
 
   // 下面 10 个 publisher 都在构造函数里按 cfg_ 建好，话题名见各自注释。
-  rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr gimbal_pub_;   // /target_euler
   using NavigationTarget = rm2027_interfaces::action::NavigationTarget;
   using NavHandle = rclcpp_action::ClientGoalHandle<NavigationTarget>;
   rclcpp_action::Client<NavigationTarget>::SharedPtr nav_client_;  // 向 B 提交目标点 ID
-  rclcpp::Publisher<std_msgs::msg::Int32MultiArray>::SharedPtr aim_pub_;        // /sentry/attack_cmd
+  std::shared_ptr<AimClient> aim_client_;  // C意图、编号去重和最新匹配回执
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
 
   // 下面全部是通过订阅回调更新的状态缓存，读写都要加 mtx_。
@@ -379,9 +349,7 @@ private:
   bool have_robot_hp_ = false;
   FieldEventState field_event_;
   OutpostStatusState outpost_status_;
-  bool have_outpost_status_ = false;
   GroundPosState ground_pos_;
-  AllowanceState allowance_;
   RfidState rfid_;
   SentryInfoState sentry_info_;
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
@@ -392,11 +360,8 @@ private:
   int radar_kills_ = -1;
   FrameTransform nav_to_field_{};
   std::chrono::steady_clock::time_point radar_received_{};
-  double radar_source_age_ms_ = 0.0;
-  uint32_t radar_epoch_ = 0;
   uint64_t radar_sequence_ = 0;
   bool radar_received_valid_ = false;
-  bool radar_typed_active_ = false;
   RadarTeamState radar_team_;
   double radar_age_locked() const;
   double input_age_locked(const char* name) const;

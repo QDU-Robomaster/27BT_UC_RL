@@ -2,7 +2,7 @@
 <!--
   B（NavigationExecutor）执行树。
   只有成功与取消两种终态：导航到点即成功，取消由决策换目标触发。
-  洞中不换任务：目标变更只暂存，当前洞走到对侧对正点、展开确认后才生效。
+  洞中不换任务：目标变更只暂存，当前洞走到对侧对正点、展开和ROTOR确认后才生效。
 -->
 <root BTCPP_format="4" main_tree_to_execute="NavigationExecutor">
   <BehaviorTree ID="NavigationExecutor">
@@ -36,6 +36,7 @@
               <PrepareTunnel name="准备过洞"/>
               <Sequence name="过洞全程">
                 <NavigateEntry name="去入口对正点"/>
+                <SetFollow name="切换FOLLOW并确认"/>
                 <ReactiveFallback name="折叠确认">
                   <Folded name="已折叠"/>
                   <RequestFold name="请求折叠"/>
@@ -45,6 +46,7 @@
                   <Unfolded name="已展开"/>
                   <RequestUnfold name="请求展开"/>
                 </ReactiveFallback>
+                <SetRotor name="切换ROTOR并确认"/>
                 <CompleteTunnel name="完成本次过洞"/>
               </Sequence>
             </ReactiveSequence>

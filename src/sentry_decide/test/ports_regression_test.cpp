@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
           goal->succeed(std::make_shared<NavigationTarget::Result>());
         });
     RosPorts ports(node.get(), cfg);
+    check(!ports.referee().referee_alive.has_value(), "startup liveness is unknown, not dead");
     RosPortsConfig blue_cfg = cfg; blue_cfg.own_faction = 2;
     RosPorts blue_ports(node.get(), blue_cfg);
     FrameTransform nav_transform; nav_transform.enabled = true;
@@ -267,9 +268,13 @@ int main(int argc, char** argv) {
     s.referee_alive = false;
     refpub->publish(s); spin(20);
     check(!ports.referee().valid, "dead referee link invalidates the snapshot");
+    check(ports.referee().referee_alive == std::optional<bool>(false) &&
+              ports.referee().game_progress == 4,
+          "explicit dead status and retained match stage survive A and ROS adaptation");
     s.referee_alive = true;
     refpub->publish(s); spin(20);
     check(ports.referee().valid, "alive link restores validity");
+    check(ports.referee().referee_alive == std::optional<bool>(true), "raw liveness recovers");
 
     // ---------------------------------------------------------------- 折叠超时
     spin(160);
@@ -282,9 +287,12 @@ int main(int argc, char** argv) {
     std_msgs::msg::String sim; sim.data = "sim";
     sourcepub->publish(sim); spin(20);
     check(!ports.referee().valid, "sim source trips guard");
+    s.referee_alive = false;
     refpub->publish(s); spin(20);
     check(!ports.referee().valid && !ports.outpost_status()[0].activation_known,
           "sticky simulation guard survives fresh summaries");
+    check(!ports.referee().referee_alive.has_value(),
+          "source guard suppresses even explicit false plus four delegation input");
     check(!ports.buy_hp(1), "guard blocks purchases");
 
     std::cout << "PASS: summary-only ingestion, radar sequences, outpost facts, "

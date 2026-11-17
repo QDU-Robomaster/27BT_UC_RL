@@ -1,20 +1,22 @@
 # B 导航执行器（NavigationExecutor）完整设计
 
-## 1. 背景
+更新日期：2026-11-18。本文保留B已确认设计，并同步当前实现状态；下一步修改决策的调用说明见[决策调用A/B/C](../../docs/decision_executor_contract.md)。本轮仅更新文档，不修改B代码、接口、执行树或运行配置。
 
-项目为 RoboMaster 2027 哨兵上位机，ROS 2 Jazzy + BehaviorTree.CPP。当前导航与过洞逻辑散落在决策树里（`src/sentry_decide/src/bt_nodes.cpp` 的 `NavAction`、`TunnelAction`），区域靠订阅 `/current_region` 得到。本方案把导航物理执行整体迁出，形成一个独立的常驻执行器 B，决策只提交目标。
+## 1. 背景与当前状态
 
-B 是导航与折叠的唯一驱动方。决策负责战术选择，A 负责裁判采购执行，C 负责自瞄。本次只做 B。
+项目为RoboMaster 2027哨兵上位机，ROS 2 Jazzy + BehaviorTree.CPP。B已从决策迁出，为独立常驻节点 `navigation_executor_node`，自行运行 `trees/navigation_executor.xml`。旧NavAction/TunnelAction、操作手60秒失效及/current_region订阅路径已移除；决策只通过action提交目标。
 
-## 2. 已验证的现状事实
+B是导航、模式切换与折叠的驱动方。决策负责战术选择，A负责裁判采购/姿态，C负责自瞄命令转发与回执。A/C随统一程序启动，B独立启动；C的独立子树由Main推进，不能据此把B的树也迁入Decision。
 
-- 点表 45 个、洞表 6 条，都在 `src/sentry_decide/config/decision.yaml`。
-- 洞的两端各有对正点，各绑定一个区域：`own_road` 与 `own_near` 连接 `own_low↔mid`，`own_far` 连接 `mid↔own_high`，`enemy_road` 与 `enemy_near` 连接 `enemy_low↔mid`，`enemy_far` 连接 `mid↔enemy_high`。
-- 现有 `route_tunnels` 已经是"洞数优先"的最少洞搜索，且 `is_free_edge` 恒为 false，所有跨区移动都必须过洞。所以 `own_low→own_high`、`enemy_low→enemy_high` 必然经 `mid` 中转，这条不需要新增逻辑。
-- 决策侧现在订阅 `/current_region` 作为当前区域（`src/sentry_decide/src/ports_adapter.cpp`）。这个来源是错的：导航只提供位姿，不提供区域。
-- 旧代码有 `operator_cmd_timeout_s: 60.0`（`decision.yaml`、`rule_planner.cpp`），含义是操作手点 60 秒后失效。本方案删除。
-- 已认可的区域划分在 `docs/field/rmuc2027-region-partition.yaml`，配套校验 `rmuc2027-region-validation.json` 与效果图。用它逐一校验现有 45 个点位的 region 标签，**45/45 全部一致**。
-- 实测该划分的一个性质：`own_road` 洞中心 (9.32, 2.15) 属于 `mid`，而入口侧 (9.32, 3.2) 属于 `own_low`。也就是说**车在洞体内部时几何判区会中途翻面**。
+## 2. 当前实现与几何事实
+
+- 45个点在 `config/geometry/points.yaml`，6条洞在 `config/geometry/tunnels.yaml`；`config/decision.yaml`引用几何真源并保留运行参数。
+- 洞两端各有对正点及区域：own_road/own_near连接own_low↔mid，own_far连接mid↔own_high；敌侧对应结构镜像。
+- `route_tunnels`按洞数优先搜索，`is_free_edge`恒false，跨区必过洞；同侧低区到高区经mid。
+- B和决策适配分别由位姿自算所需区域；不从导航订阅/current_region。
+- 区域划分、校验JSON和效果图位于 `config/geometry/`；已有45/45点标签一致的校验记录，未把文档目录当运行时真源。
+- own_road洞中心(9.32,2.15)属于mid，入口侧(9.32,3.2)属于own_low；因此洞中冻结出发区域，出口后更新。
+- 软件回归已覆盖导航、完整过洞、模式/机构持续发送、人工交还及重建；真实map标定、Nav2路径和机构联合验收仍待完成。
 
 ## 3. B 的职责边界
 
@@ -51,7 +53,7 @@ Result
 - B 只有成功和取消两种结束方式，没有 FAILED。到达决策目标成功；决策换目标、比赛结束属于取消。非法最终点或途经点 ID 在接受阶段直接拒绝，不进入执行。Result 为空，因为只有成功和取消，不需要状态字段。
 - 结果里不放 `status`、失败原因、到达点 ID、业务 `request_id`。action 自带调用身份。
 - **没有 -1 之类表示停车的哨兵值，也没有停车指令。** 决策不发停车。
-- `phase` 保留，因为决策要据此禁火：在洞中或折叠过程中不能开火。
+- `phase` 保留，正常决策据此在洞中或折叠过程中禁火。用户确认的唯一例外是下位机明确报告`referee_alive=false`且`game_progress=4`：决策待机直接向C交权，不等待B到点，也不检查B的`phase`；该例外不改变B的逻辑。
 
 ### 5.2 B 的订阅与发布
 
@@ -63,7 +65,9 @@ Result
 | 发布 | `/fold_cmd` | `std_msgs/UInt8` | 1 折叠 / 2 展开 |
 | Action 客户端 | `/navigate_to_pose` | `nav2_msgs/NavigateToPose` | 对正点、决策目标点、决策途经点、操作手点 |
 | Action 客户端 | `/navigate_through_poses` | `nav2_msgs/NavigateThroughPoses` | 穿洞，位姿数组 `[洞中心, 出侧对正点]` |
-| Action 服务端 | 见 5.1 | 自定义 action | 决策提交目标、取消、拿结果 |
+| Action 服务端 | `/navigation_executor/navigate` | `rm2027_interfaces/NavigationTarget` | 决策提交目标、取消、拿结果 |
+| 发布 | `/navigation_executor/phase` | `std_msgs/UInt8` | 决策持续读取阶段，0/1/2/3含义同feedback |
+| 发布/订阅 | `/chassis_mode_cmd` / `/chassis_mode` | `std_msgs/UInt8` | 模式请求及当前模式反馈，0 RELAX/1 INDEPENDENT/2 ROTOR/3 FOLLOW |
 
 导航只用标准 Nav2 action。旧的 `/goal_pose`、`/nav_status`、`/nav_cancel`、`/cmd_vel` 不参与 B。
 
@@ -76,7 +80,7 @@ B 是独立节点，自带执行树与 tick，不挂在决策树下；决策重�
 ### 6.1 算法
 
 ```
-odom(map 系) → 己方红: T⁻¹  /  己方蓝: T⁻¹∘S  →  referee_field 坐标
+odom(map 系) → 己方红: T  /  己方蓝: S∘T  →  referee_field 坐标
             → 查分层多边形 → region
 ```
 
@@ -90,9 +94,9 @@ odom(map 系) → 己方红: T⁻¹  /  己方蓝: T⁻¹∘S  →  referee_fiel
 
 车正在穿越时必须冻结区域：以上洞时记录的出发侧为准，导航到出口成功后再一次性改成出口侧。理由是 6.1 实测到的翻面现象——若在洞中用几何判区，"区域变了"会误触发重规划。
 
-### 6.3 旧代码要改的地方
+### 6.3 已完成的迁移
 
-删除对 `/current_region` 的订阅与使用，改为 6.1 自算。
+已删除对 `/current_region` 的订阅与使用，按6.1自算。
 
 ## 7. 跨区路由
 
@@ -102,16 +106,26 @@ odom(map 系) → 己方红: T⁻¹  /  己方蓝: T⁻¹∘S  →  referee_fiel
 
 以"去 P2，中途过两洞"为例：
 
-1. `NavigateToPose` 到第一洞**本侧**对正点，等结果。
-2. 结果 SUCCESS（已到点且已停），立刻发 `/fold_cmd=1`。
-3. 等 `/fold_state == 2`（已折叠）。
-4. 一次 `NavigateThroughPoses`，位姿数组 `[洞中心, 对侧对正点]`。中心只约束路径走向，不在中心结束、不在中心做判断、不在中心停车。
-5. 结果 SUCCESS，立刻发 `/fold_cmd=2`。
-6. 等 `/fold_state == 4`（已展开），把当前区域改成出口侧，本次穿越结束。
-7. 重复 1–6 过第二洞。
-8. `NavigateToPose` 到 P2。
+开局由电控设置 ROTOR。B 在每洞出口确认恢复 ROTOR 后，再导航到下一洞入口。
+
+1. 保持 ROTOR，`NavigateToPose` 到本侧对正点，等导航成功。
+2. 持续发 `/chassis_mode_cmd=3`，直到最近一次 `/chassis_mode=3`（FOLLOW）。
+3. 持续发 `/fold_cmd=1`，直到 `/fold_state=2`（已折叠）。
+4. 一次 `NavigateThroughPoses [洞中心, 对侧对正点]`，等导航成功。
+5. 持续发 `/fold_cmd=2`，直到 `/fold_state=4`（已展开）。
+6. 持续发 `/chassis_mode_cmd=2`，直到 `/chassis_mode=2`（ROTOR）。
+7. 完成本洞并更新出口区域。以 ROTOR 去下一洞入口，逐洞重复，最后去目标点。
 
 没有"等待停稳"、"发零速度"、"在洞中心停车"这些步骤。入口对正点必须取**绑定到当前区域的那个**，不能按距离就近选。
+
+## 8.1 底盘模式闭环
+
+过洞阶段使用电控实际模式反馈。B 在入口对正点导航成功后持续发布 `/chassis_mode_cmd=3`（FOLLOW），直到收到 `/chassis_mode=3`。随后持续发布 `/fold_cmd=1`，直到 `/fold_state=2`。穿洞成功并收到 `/fold_state=4` 后，B 持续发布 `/chassis_mode_cmd=2`（ROTOR），直到收到 `/chassis_mode=2`，然后才完成本洞。
+
+这些等待节点都是 StatefulActionNode，只返回 RUNNING 或 SUCCESS。命令在反馈确认前每个 tick 重发，没有超时失败、重试上限或失败终态。连续多个洞在每个洞之间重复完整的 FOLLOW、折叠、穿洞、展开、ROTOR 流程。
+
+反馈采用最近一次缓存值，连续状态帧和单次完成反馈均可驱动。各命令节点先检查目标状态，未达到时每 tick（20 Hz）发送，达到后返回 SUCCESS。过洞全程使用有记忆的 Sequence，使展开和恢复 ROTOR 期间不会重新执行已完成的折叠与 FOLLOW 节点。
+
 
 ## 9. 操作手接管与交还
 
@@ -140,8 +154,8 @@ odom(map 系) → 己方红: T⁻¹  /  己方蓝: T⁻¹∘S  →  referee_fiel
 | 人工任务生效中，决策提交新目标 | 记为待执行的最新决策目标，不执行；决策的 action goal 保持未完成 |
 | 人工任务生效中，决策目标恰好等于当前人工点 | 仍不释放、不提前成功 |
 | 洞外收到新的操作手坐标 | 取消当前导航，改去新点；新点同样判区、必要时过洞 |
-| 洞中收到新的操作手坐标 | 只记最新一条；当前洞照常走到对侧对正点、展开确认之后再去新点 |
-| 洞中决策换目标 | 同上，只记最新，展开后执行 |
+| 洞中收到新的操作手坐标 | 只记最新一条；当前洞照常走到对侧对正点、展开和ROTOR确认之后再去新点 |
+| 洞中决策换目标 | 同上，只记最新，展开和ROTOR确认后执行 |
 | 连续脱战满 10 秒 | 释放人工任务，取当时最新的决策目标按正常流程执行 |
 
 交还后不判断"目标是否已满足"，直接把最新决策点交给导航；已经在点上时导航会立刻成功。
@@ -158,7 +172,7 @@ odom(map 系) → 己方红: T⁻¹  /  己方蓝: T⁻¹∘S  →  referee_fiel
 
 B 没有 FAILED 终态，决策等待节点没有失败分支，不返回 FAILURE。操作手到点不代表决策到点，不报告决策成功。
 
-折叠或展开始终不确认，B 保持在当前阶段，feedback.phase 始终为 2（过洞）；这属于卡住等待人工处理，B 不自行解开、不回退、不重试。
+折叠或展开始终不确认，B 保持在当前阶段，feedback.phase 始终为 2（过洞）；这属于卡住等待人工处理，B 持续发送当前目标命令直到反馈确认。
 
 ## 11. B 的树结构与节点类型
 
@@ -180,10 +194,14 @@ ReactiveSequence(BRoot)
    │     ├─ ReactiveSequence(跨区过洞)
    │     │  ├─ NeedsTunnel        Condition       目标区 ≠ 当前区，或穿越未完成
    │     │  ├─ PrepareTunnel      SyncAction      算洞路线、定入口出口、校验折叠状态
-   │     │  └─ ReactiveFallback(过洞执行)
-   │     │     ├─ ReactiveSequence(已到出口): Unfolded → CompleteTunnel
-   │     │     ├─ ReactiveSequence(进洞): NavigateEntry → Folded → RequestFold
-   │     │     └─ TraverseTunnel  SyncAction      发 [中心, 出口] 并等待
+   │     │  └─ Sequence(过洞全程)
+   │     │     ├─ NavigateEntry          StatefulAction
+   │     │     ├─ SetFollow              StatefulAction
+   │     │     ├─ ReactiveFallback: Folded → RequestFold(StatefulAction)
+   │     │     ├─ TraverseTunnel         StatefulAction
+   │     │     ├─ ReactiveFallback: Unfolded → RequestUnfold(StatefulAction)
+   │     │     ├─ SetRotor               StatefulAction
+   │     │     └─ CompleteTunnel         SyncAction
    │     └─ ReactiveSequence(普通导航): HasTarget → SubmitOrMonitorNavigation
    └─ Standby                    常驻节点        不在比赛时取消自己的导航
 ```
@@ -192,8 +210,8 @@ ReactiveSequence(BRoot)
 
 | 类型 | 用于 | 原因 |
 |---|---|---|
-| `SyncActionNode` | `ReadInputs`、`ObserveOperator`、`PrepareTunnel`、`TraverseTunnel`、`CompleteTunnel`、`ConsumeOperator`、`Select*Target` | 单 tick 内完成，不跨帧保存状态 |
-| `StatefulActionNode` | `NavigateEntry`、`SubmitOrMonitorNavigation`、`OperatorClear10s` | 需跨帧等待 action 结果或计时，等待期返回 RUNNING |
+| `SyncActionNode` | `ReadInputs`、`ObserveOperator`、`PrepareTunnel`、`CompleteTunnel`、`ConsumeOperator`、`Select*Target` | 单 tick 内完成，不跨帧保存状态 |
+| `StatefulActionNode` | `NavigateEntry`、`TraverseTunnel`、`SetFollow`、`SetRotor`、`RequestFold`、`RequestUnfold`、`NavigateToPoint` | 需跨帧等待 action 结果或计时，等待期返回 RUNNING |
 | `Condition` | `MatchRunning`、`HasOperatorTask`、`NeedsTunnel`、`Folded`、`Unfolded` | 只判断，返回 SUCCESS/FAILURE 控制分支 |
 | 控制节点 | 各级 `ReactiveSequence` / `ReactiveFallback` / `ForceFailure` | 表达优先级与条件变化后的即时改道 |
 
@@ -232,28 +250,30 @@ B 自己持有，不放在树节点成员里，这样树被 halt 也不丢进度
 - `rmuc2027-region-partition.yaml`（区域划分，B 判区读它）
 - `rmuc2027-region-validation.json`（生成时校验结果）
 - `rmuc2027-region-map.png`、`rmuc2027-region-map.svg`（同一份数据的图）
-- 后续并入的 `points.yaml`、`tunnels.yaml`、`align_points.csv`
+- `points.yaml`、`tunnels.yaml`（已使用；对正点随洞配置保存，不依赖额外align_points.csv）
 
 文件名保持原样，因为校验 json 里记录的是这三个文件的哈希。
 
-配置迁移分两步：先搬文件并逐点核对，确认 45 个点坐标与 region 完全一致；再在实现 B 时把 `decision.yaml` 里的内联点表、洞表改成引用这份真源，`decision.yaml` 只保留战术参数（阈值、阶段、掩码等）。中间不保留两份真源。
+配置迁移已完成：点、洞、区域从geometry加载，decision.yaml保存引用、战术参数和运行标定配置，不另维护内联点/洞副本。
 
-## 15. 实施顺序
+## 15. 已完成的软件实施步骤
 
 1. 建立 `config/geometry/`，搬入区域划分与点表、洞表，逐点核对。
 2. 实现 B 节点：判区、路由、操作手处理、Nav2 action 客户端、折叠控制。
 3. 实现 B 的执行树与 11 节的节点。
 4. 实现决策 ↔ B 的 action 接口与决策侧等待节点。
 5. 决策侧删除迁移后的旧路径：`NavAction`、`TunnelAction`、`op_goal`、`/current_region` 订阅、`operator_cmd_timeout_s`、以及 `Standby` 中直接取消导航和发速度的副作用。
-6. 补回归测试并更新三份项目文档。
+6. 补回归测试并更新项目文档。
+
+上述为已完成工作记录；后续主要为实机联合验收。当前Decision叶只传最终点和空途经数组，完整路线的决策编码尚待接入，B接口能力与策略接线须区分。
 
 ## 16. 验收
 
 - 同区导航到点返回 SUCCESS，决策侧等待节点由 RUNNING 转 SUCCESS。
-- 跨区过洞走完整流程：对正点→折叠确认→`[中心, 出口]`→展开确认；洞中心不停车、不结束。
+- 跨区过洞走完整流程：对正点→FOLLOW确认→折叠确认→`[中心, 出口]`→展开确认→ROTOR确认；洞中心不停车、不结束。
 - `own_low→own_high` 实际经过两洞且中间经 `mid`。
 - 45 个点位判区与点表 region 一致；蓝方镜像后名称语义不变。
-- 洞中收到新决策点或新操作手点，当前洞照常走完、展开后才切换。
+- 洞中收到新决策点或新操作手点，当前洞照常走完、展开和ROTOR确认后才切换。
 - 操作手占用期间决策目标只暂存、不执行、不误报成功。
 - 到点后连续脱战满 10 秒交还决策；中途脱战中断则重新计时。
 - 决策树重建不影响 B 正在执行的导航或过洞。

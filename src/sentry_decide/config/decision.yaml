@@ -14,23 +14,9 @@ caps:
   # 实车默认关闭：折叠反馈闭环尚未接入时，不能宣称支持折叠过洞。
   # 仿真验收必须在生成的 sim 配置中显式覆盖为 true。
   has_fold: false
-  has_fixed_frame: true
-  has_nav_enable: false
-  nav_idle_guard: true
-  nav_idle_s: 0.5
-  has_spin: true
-  yaw_from_gimbal_frame: false  # 废弃开关；odom 是固定虚拟朝向，不据此推算底盘朝向
-  velocity_frame: 0          # 0 世界系 / 1 车体系
-  has_goal_orientation: true   # 已废弃：导航自己决定朝向
 
 safety:
-  depth_limit_m: 4.0   # 已废弃：不再按深度拦点（用户确认这批点都可用）
   gate_clear_m: 0.5
-  # 以下三项已不再使用（穿洞交给导航，决策层不手动控速/对齐），保留只为兼容旧配置
-  cross_speed_mps: 0.25
-  lateral_tol_m: 0.03
-  yaw_tol_deg: 2.0
-  vehicle_width_m: 0.592
   hp_home_ratio: 0.30      # HP < 30% → 回家补血
   ammo_supply_min: 100     # 弹 < 100 → 去补给点免费领
   rule_ammo_home_min: 50   # BBT 保底：弹 < 50 锁存回家
@@ -51,14 +37,10 @@ safety:
   buy_need_peace_s: 1.5    # 买弹/买血前必须脱战这么久
   disengage_min_enemy_m: 6.0   # 脱战点理想上离敌人这么远
   disengage_max_travel_m: 6.0  # 脱战点最远跑这么远（保留迅速回战能力）
-  region_tag_radius_m: 1.0 # 走到已标定区域的点附近 → 以该点的区域为准
-  outpost_lock_s: 120.0    # 已废弃（锁定改看"对面哨是否被推掉"），保留仅兼容
   ref_stale_ms: 2000.0
   pose_stale_ms: 500.0
   aim_stale_ms: 300.0
   fold_stale_ms: 1000.0
-  nav_timeout_s: 25.0
-  nav_retry_s: 5.0
   rl_timeout_ms: 500.0
   radar_stale_ms: 300.0
   radar_lost_ms: 1000.0
@@ -85,55 +67,30 @@ patrol_point_ids: [28, 40, 70, 101]
 geometry: geometry
 
 # ============================================================================
-# 接线表：抽象 Port → 具体话题名。
-# 节点参数 data_source 二选一：sim = 接仿真/模拟数据，real = 接实车真实数据（默认）。
-# 两种模式**消息类型完全一致**；导航在代价地图中强制过滤起伏禁区。
-# 决策只发目标、取消和停车，不规划路径；数据一律经真实 ROS 话题进出，
-# 没有任何进程内注水通道（DebugPorts 只留给单元测试）。
-#
-# 只写想改的条目即可，没写的用代码里的默认值（见 types.hpp 的 default_topic_map()）。
+# 决策侧话题表：data_source 选择 sim / real，消息类型一致。
+# 导航：决策通过 /navigation_executor/navigate 向 B 提交点 ID；
+# B 使用 /navigate_to_pose 与 /navigate_through_poses（Nav2 action）。
+# 裁判与雷达：决策统一读取 A 的 /referee/state。
+# 未指定的话题使用 types.hpp 中的默认值。
 # ============================================================================
 topics:
   sim:
     # 仿真数据源：由 ../27BT-UC-simside/tools/arena_ros_bridge.py 提供仿真模块；电控/裁判经PTY和生产串口桥。
-    # 这些名字就是当前临时契约，Arena 桥按它们收发。
-    nav_goal: /goal_pose
-    nav_status: /nav_status
-    nav_cancel: /nav_cancel
-    chassis_mode: /move_mode
-    spin: /cmd_spin
     odom: /odom
     gimbal_angle: /yawmotor_angle
-    gimbal_target: /target_euler
-    fold_cmd: /fold_cmd
     fold_state: /fold_state
-    referee: /referee/summary
     aim_cmd: /sentry/attack_cmd
-    aim_view: /sentry/aim_view
     aim_targets: /sentry/aim_targets
-    radar: /sentry/radar_snapshot
-    radar_frame_id: referee_field
     data_source: /sentry/data_source
     iface_status: /sentry/iface_status
 
   real:
     # 电控桥话题已按 docs/comm_handoff_20261105.md 固定，由接口组实现。
-    # 导航/定位/自瞄的外部发布者及实车标定仍待联调；TO_FILL标记这些未核验项。
-    nav_goal: /goal_pose                 # TO_FILL 待接口组确认（实车应为 Nav2 action 或导航话题）
-    nav_status: /nav_status              # TO_FILL 待接口组确认
-    nav_cancel: /nav_cancel              # TO_FILL 待接口组确认
-    chassis_mode: /move_mode             # 正式电控桥输入
-    spin: /cmd_spin                      # 正式电控桥输入
+    # 定位、自瞄发布者及 nav_to_field 实车标定仍需联调验证。
     odom: /odom                          # TO_FILL 待接口组确认（实车定位输出）
     gimbal_angle: /yawmotor_angle        # 正式电控桥输出
-    gimbal_target: /target_euler         # TO_FILL 待接口组确认
-    fold_cmd: /fold_cmd           # 正式电控桥输入：UInt8 1折叠/2展开
-    fold_state: /fold_state       # 正式电控桥输出：Int32真实0..4状态
-    referee: /referee/summary            # B迁移前的操作手导航点入口；业务状态经A的/referee/state
+    fold_state: /fold_state       # 正式电控桥输出：UInt8真实0..4状态
     aim_cmd: /sentry/attack_cmd          # TO_FILL 待接口组确认
-    aim_view: /sentry/aim_view           # TO_FILL 待接口组确认
     aim_targets: /sentry/aim_targets     # TO_FILL 待接口组确认
-    radar: /sentry/radar_snapshot        # 仅旧兼容源；正式源为/referee/radar_telemetry
-    radar_frame_id: referee_field        # 正式固定裁判坐标系
     data_source: /sentry/data_source     # 数据源声明话题（实车模式下用它挡住仿真数据）
     iface_status: /sentry/iface_status

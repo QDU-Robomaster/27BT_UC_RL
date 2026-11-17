@@ -38,7 +38,8 @@ class StubIo : public NavIo
   };
 
   std::vector<Call> calls;
-  std::vector<bool> folds;   // true 折叠 / false 展开
+  std::vector<bool> folds;
+  std::vector<uint8_t> chassis_modes;   // 请求的底盘模式
   int cancels = 0;
   GoalState state = kGoalIdle;
   double t = 0.0;
@@ -66,6 +67,7 @@ class StubIo : public NavIo
   }
   GoalState nav_state() override { return state; }
   void fold_set(bool fold) override { folds.push_back(fold); }
+  void chassis_mode_set(uint8_t mode) override { chassis_modes.push_back(mode); }
   double now_s() override { return t; }
 
   void arrive() { state = kGoalSuccess; }
@@ -79,6 +81,7 @@ struct Harness
   BT::BehaviorTreeFactory factory;
   BT::Tree tree;
   int finished = 0;
+  bool acknowledge_modes = true;  // 普通用例模拟电控立即回传，闭环用例手动控制反馈。
 
   explicit Harness(int start_region)
   {
@@ -106,6 +109,7 @@ struct Harness
         std::string(SENTRY_CONFIG_DIR) + "/geometry/rmuc2027-region-partition.yaml";
     check(ctx->regions.load(partition, err), ("区域划分加载失败: " + err).c_str());
     ctx->in.fold = kFoldUnfolded;
+    ctx->in.chassis_mode = kChassisRotor;
     ctx->in.match_running = true;
     ctx->in.pose_valid = false;  // 区域由用例直接给，避免依赖定位
     ctx->finish_goal = [this]() { ++finished; };
@@ -131,7 +135,14 @@ struct Harness
   {
     io->t += dt;
     ctx->in.now_s = io->t;
-    return tree.tickOnce();
+    const auto before = io->chassis_modes.size();
+    auto status = tree.tickOnce();
+    if (acknowledge_modes && io->chassis_modes.size() > before)
+    {
+      ctx->in.chassis_mode = io->chassis_modes.back();
+      status = tree.tickOnce();
+    }
+    return status;
   }
 
   void submit(int point, std::vector<int> route = {})
@@ -453,15 +464,15 @@ int main()
       check(!h.ctx->ex.have_target && h.io->calls.size()==n,"展开后结束已取消任务"); ++count;
     }
 
-    // 折叠和展开始终不确认：超过旧超时长度也只等待、不重试、不结束。
+    // 折叠和展开始终不确认：超过旧超时长度仍持续发送并等待。
     {
       Harness h(kOwnLow); h.submit(2); h.tick(); h.arrive(); h.tick();
       h.tick(120.0);
       check(h.ctx->ex.tunnel.active && h.finished==0 && h.io->calls.size()==1 &&
-            h.io->folds==std::vector<bool>{true},"折叠不确认只能继续等");
+            h.io->folds==std::vector<bool>({true,true}),"折叠不确认持续发送");
       h.ctx->in.fold=kFoldFolded; h.tick(); h.arrive(); h.tick(); h.tick(120.0);
       check(h.ctx->ex.tunnel.active && h.finished==0 && h.io->calls.size()==2 &&
-            h.io->folds==std::vector<bool>({true,false}),"展开不确认也不能自行重试或结束"); ++count;
+            h.io->folds==std::vector<bool>({true,true,false,false}),"展开不确认持续发送"); ++count;
     }
     // 出洞后先前暂存的决策不能覆盖刚到的新决策。
     {
@@ -470,6 +481,66 @@ int main()
       h.arrive(); h.tick(); h.ctx->in.fold=kFoldUnfolded; h.tick();
       h.submit(4); h.tick();
       check(h.ctx->ex.target_point==4,"出洞时最新决策优先于旧暂存决策"); ++count;
+    }
+
+    // 两个洞逐阶段手动反馈，延迟确认、中间态和长时间等待都不能跳过确认。
+    {
+      Harness h(kOwnLow);
+      h.acknowledge_modes = false;
+      h.submit(3);
+      h.tick();
+      for (int tunnel = 0; tunnel < 2; ++tunnel)
+      {
+        const auto modes = h.io->chassis_modes.size();
+        const auto folds = h.io->folds.size();
+        const auto calls = h.io->calls.size();
+        h.tick();
+        check(h.io->chassis_modes.size() == modes, "到入口途中保持ROTOR");
+        h.arrive();
+        h.tick();
+        h.tick(120.0);
+        check(h.io->chassis_modes.size() == modes + 2 &&
+              h.io->chassis_modes.back() == kChassisFollow, "未确认FOLLOW持续发送");
+        check(h.io->folds.size() == folds, "FOLLOW未确认不折叠");
+        h.ctx->in.chassis_mode = kChassisFollow;
+        h.tick();
+        h.ctx->in.fold = kFoldFolding;
+        h.tick(120.0);
+        check(h.io->chassis_modes.size() == modes + 2, "FOLLOW确认后停止发送");
+        check(h.io->folds.size() == folds + 2 && h.io->calls.size() == calls,
+              "折叠中持续发送且不穿洞");
+        h.ctx->in.fold = kFoldFolded;
+        h.tick();
+        h.tick();
+        check(h.io->folds.size() == folds + 2 && h.io->calls.size() == calls + 1,
+              "折叠确认停止发送，穿洞只提交一次");
+        h.arrive();
+        h.tick();
+        h.ctx->in.fold = kFoldUnfolding;
+        h.tick(120.0);
+        check(h.io->folds.size() == folds + 4 && !h.io->folds.back(), "展开中持续发送");
+        check(h.io->chassis_modes.size() == modes + 2, "展开前保持FOLLOW");
+        h.ctx->in.fold = kFoldUnfolded;
+        h.tick();
+        h.tick(120.0);
+        check(h.io->folds.size() == folds + 4, "展开确认后停止发送");
+        check(h.io->chassis_modes.size() == modes + 4 &&
+              h.io->chassis_modes.back() == kChassisRotor && h.ctx->ex.tunnel.active,
+              "ROTOR未确认持续发送且不完成洞");
+        h.ctx->in.chassis_mode = kChassisRotor;
+        h.tick();
+        check(!h.ctx->ex.tunnel.active, "ROTOR确认后完成本洞");
+        h.tick();
+        check(h.io->chassis_modes.size() == modes + 4, "ROTOR确认后停止发送");
+      }
+      check(h.ctx->current_region == kEnemyLow && !h.io->last().through,
+            "两洞完成后继续最终目标");
+      check(is(h.io->last().poses[0], 20.0, 5.0), "两洞后目标坐标正确");
+      h.arrive();
+      h.tick();
+      h.tick();
+      check(h.finished == 1, "两洞后最终目标到达只完成一次");
+      ++count;
     }
 
     std::cout << "PASS: " << count << " navigation-executor cases\n";

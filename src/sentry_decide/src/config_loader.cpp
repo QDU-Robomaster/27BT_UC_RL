@@ -105,25 +105,11 @@ uint32_t read_phases(const YAML::Node& n)  // n: 阶段名 sequence
 void parse_caps(const YAML::Node& caps, Capabilities& c)  // caps: yaml 节点; c: 输出
 {
   if (!caps) return;
-  // 三个小工具：key 存在才覆盖，不存在就保留默认值（避免漏写一个 key 就把能力关掉）
+  // key 存在才覆盖，不存在就保留默认值（避免漏写一个 key 就把能力关掉）
   auto getb = [&](const char* k, bool& v) {
     if (caps[k]) v = caps[k].as<bool>();
   };
-  auto getd = [&](const char* k, double& v) {
-    if (caps[k]) v = caps[k].as<double>();
-  };
-  auto geti = [&](const char* k, int& v) {
-    if (caps[k]) v = caps[k].as<int>();
-  };
   getb("has_fold", c.has_fold);                    // 折叠指令是否存在（过洞五段流程要用）
-  getb("has_fixed_frame", c.has_fixed_frame);      // 导航是否有"固定朝向 frame"
-  getb("has_nav_enable", c.has_nav_enable);        // 是否有导航使能开关
-  getb("nav_idle_guard", c.nav_idle_guard);        // 取消 Goal 后是否要等一段稳定期
-  getd("nav_idle_s", c.nav_idle_s);                // 稳定期时长（s，默认 0.5）
-  getb("has_spin", c.has_spin);                    // 是否有自旋叠加
-  getb("yaw_from_gimbal_frame", c.yaw_from_gimbal_frame);  // yaw 是否来自云台 frame
-  geti("velocity_frame", c.velocity_frame);        // 速度指令所在系：0=世界系 1=车体系
-  getb("has_goal_orientation", c.has_goal_orientation);    // 导航点是否带终点朝向
 }
 
 // 读安全 / 补给 / 时间相关的数值阈值（yaml 的 safety 节）。
@@ -141,12 +127,7 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   auto geti = [&](const char* k, int& v) {
     if (s[k]) v = s[k].as<int>();
   };
-  getd("depth_limit_m", c.depth_limit_m);          // 已废弃：不再拦点（m，仅兼容旧配置）
   getd("gate_clear_m", c.gate_clear_m);            // 打人位到闸线的最小距离（m，默认 0.5）
-  getd("cross_speed_mps", c.cross_speed_mps);      // 过洞爬行速度（m/s，默认 0.25）
-  getd("lateral_tol_m", c.lateral_tol_m);          // 过洞横向容差（m，默认 0.03）
-  getd("yaw_tol_deg", c.yaw_tol_deg);              // 对正角容差（°，默认 2）
-  getd("vehicle_width_m", c.vehicle_width_m);      // 车宽，方形车（m，默认 0.592）
   getd("hp_home_ratio", c.hp_home_ratio);          // HP 低于此比例就回家补血（0~1，默认 0.30）
   geti("ammo_supply_min", c.ammo_supply_min);      // 弹丸低于此数去补给点免费领（发，默认 100）
   geti("ammo_buy_min_shots", c.ammo_buy_min_shots);  // 弹丸低于此数且有钱就直接买
@@ -172,15 +153,12 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   getd("patrol_dwell_s", c.patrol_dwell_s);
   getd("engage_dist_m", c.engage_dist_m);
   getd("lock_hold_s", c.lock_hold_s);
-  getd("outpost_lock_s", c.outpost_lock_s);        // 已废弃：锁定改为"对面哨未被推掉"
   geti("enemy_rel_frame", c.enemy_rel_frame);      // 雷达敌人相对坐标的系：0=车体系 1=世界系
   getd("high_ground_near_m", c.high_ground_near_m);  // "在高地"附加判据的距离阈值（m）
   getd("ref_stale_ms", c.ref_stale_ms);
   getd("pose_stale_ms", c.pose_stale_ms);
   getd("aim_stale_ms", c.aim_stale_ms);
   getd("fold_stale_ms", c.fold_stale_ms);
-  getd("nav_timeout_s", c.nav_timeout_s);
-  getd("nav_retry_s", c.nav_retry_s);
   getd("rl_timeout_ms", c.rl_timeout_ms);          // RL 决策超过多久算过期（ms）
   getd("radar_stale_ms", c.radar_stale_ms);        // 雷达数据多久不更新算"陈旧"（ms）
   getd("radar_lost_ms", c.radar_lost_ms);          // 雷达数据多久不更新算"丢失"（ms）
@@ -213,22 +191,11 @@ void parse_topic_map(const YAML::Node& n, const std::string& what, TopicMap& t)
     if (v.empty()) throw std::runtime_error("topics." + what + "." + key + " 不能为空");
     dst = v;
   };
-  gets("nav_goal", t.nav_goal);
-  gets("nav_status", t.nav_status);
-  gets("nav_cancel", t.nav_cancel);
-  gets("chassis_mode", t.chassis_mode);
-  gets("spin", t.spin);
   gets("odom", t.odom);
   gets("gimbal_angle", t.gimbal_angle);
-  gets("gimbal_target", t.gimbal_target);
-  gets("fold_cmd", t.fold_cmd);
   gets("fold_state", t.fold_state);
-  gets("referee", t.referee);
   gets("aim_cmd", t.aim_cmd);
-  gets("aim_view", t.aim_view);
   gets("aim_targets", t.aim_targets);
-  gets("radar", t.radar);
-  gets("radar_frame_id", t.radar_frame_id);  // 不是话题名，是 frame_id，同样允许覆盖
   gets("data_source", t.data_source);
   gets("iface_status", t.iface_status);
 }
@@ -422,11 +389,10 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
     fail("保底回家弹量阈值不合法");
   if (!std::isfinite(cfg.supply_cooldown_s) || cfg.supply_cooldown_s <= 0.0)
     fail("supply_cooldown_s必须为有限正数");
-  if (cfg.vehicle_width_m <= 0.0) fail("vehicle_width_m 必须 > 0");  // 车宽（m）
   if (cfg.gate_clear_m < 0.0) fail("gate_clear_m 不能为负");          // 闸线净距（m）
 
   for (double timeout : {cfg.ref_stale_ms, cfg.pose_stale_ms, cfg.aim_stale_ms,
-                         cfg.fold_stale_ms, cfg.nav_timeout_s, cfg.nav_retry_s,
+                         cfg.fold_stale_ms,
                          cfg.radar_stale_ms, cfg.radar_lost_ms, cfg.rl_timeout_ms,
                          cfg.rl_cooldown_s, cfg.match_restart_confirm_s})
     if (!std::isfinite(timeout) || timeout <= 0.0) fail("超时参数必须为有限正数");

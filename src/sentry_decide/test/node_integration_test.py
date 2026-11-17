@@ -17,10 +17,14 @@ from rm2027_interfaces.action import NavigationTarget
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String, UInt8
 from std_srvs.srv import Trigger
-from rm2027_interfaces.msg import RefereeSummary, DecisionInput
+from rm2027_interfaces.msg import RefereeSummary, DecisionInput, AimCommand, AimReceipt
 
 rclpy.init();node=rclpy.create_node('decision_node_test')
 inputs=[];goals=[]
+aim_commands=[];aim_results=[]
+node.create_subscription(AimCommand,'/aim_executor/command',aim_commands.append,10)
+node.create_subscription(AimReceipt,'/aim_executor/result',aim_results.append,10)
+aim_receipts=node.create_publisher(AimReceipt,'/aim_executor/receipt',10)
 node.create_subscription(DecisionInput,'/sentry/rl/input',inputs.append,10)
 def execute_navigation(handle):
     goals.append(handle.request)
@@ -62,7 +66,8 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
                 rclpy.spin_once(node,timeout_sec=0.04)
         for team,faction,home,opposite_id in (
                 ('red',1,(2.61,1.52),107), ('blue',2,(2.61,1.52),7)):
-            inputs.clear();goals.clear();ref.robot_id=107 if team=='red' else 7
+            inputs.clear();goals.clear();aim_commands.clear();aim_results.clear()
+            ref.robot_id=107 if team=='red' else 7
             odom.pose.pose.position.x=home[0]-.6;odom.pose.pose.position.y=home[1]+.5
             proc=subprocess.Popen(base+['-p',f'own_team:={team}'],stdout=log,stderr=log)
             # DDS发现完成时间不固定，等实际首帧和B请求，不以固定1.3秒猜测就绪。
@@ -84,6 +89,11 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
                 assert goals, f'{team}: missing home target submitted to B'
                 assert all(g.target_point_id==100 and not g.route_point_ids for g in goals), (team,goals)
             check_side()  # Works before any referee id has arrived.
+            pump(.15)
+            assert aim_commands, 'unified executable must run the independent C node'
+            assert node.get_node_names().count('aim_executor')==1
+            aim_id=aim_commands[-1].request_id
+            previous_aim_count=len(aim_commands)
             reload_client=node.create_client(Trigger,'/sentry/reload_decision_tree')
             assert reload_client.wait_for_service(timeout_sec=2.)
             previous_sequence=inputs[-1].sequence
@@ -93,6 +103,14 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             assert 'decision_epoch=1' in reload_future.result().message
             assert inputs[-1].sequence>previous_sequence,'rebuild must retain application sequence'
             check_side()
+            assert len(aim_commands)>previous_aim_count
+            assert aim_commands[-1].request_id==aim_id, 'Decision rebuild must retain C pending command ID'
+            assert not aim_results, 'C must wait indefinitely for a matching receipt'
+            aim_receipts.publish(AimReceipt(request_id=aim_id))
+            pump(.2)
+            assert len(aim_results)==1 and aim_results[-1].request_id==aim_id
+            previous_aim_count=len(aim_commands);pump(.15)
+            assert len(aim_commands)==previous_aim_count, 'matching receipt must stop C retries'
             node.destroy_client(reload_client)
             for referee_id in (opposite_id,0):
                 ref.robot_id=referee_id

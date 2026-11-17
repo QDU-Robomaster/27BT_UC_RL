@@ -29,7 +29,7 @@ class ReadNavInputs : public BT::SyncActionNode
     const auto& in = c.in;
 
     if (c.goal_pending) c.decision_active = true;
-    // 对侧对正点展开确认后，立即采用洞中最后一个人工点。
+    // 对侧对正点展开和ROTOR确认后，立即采用洞中最后一个人工点。
     if (!c.ex.tunnel.active && c.op.pending)
     {
       const auto target = *c.op.pending;
@@ -195,7 +195,7 @@ class SelectDecisionTarget : public BT::SyncActionNode
     auto& c = *ctx_;
     auto& ex = c.ex;
 
-    // 洞中收到的新目标只暂存：当前洞必须走到对侧对正点并展开确认后才换。
+    // 洞中收到的新目标只暂存：当前洞必须走到对侧对正点并展开和ROTOR确认后才换。
     if (c.goal_pending && ex.tunnel.active && ex.tunnel.entry_arrived)
     {
       c.goal_pending = false;
@@ -418,7 +418,7 @@ class NavigateEntry : public BT::StatefulActionNode
   {
     auto& c = *ctx_;
     auto& t = c.ex.tunnel;
-    if (!t.active) return Status::FAILURE;
+    if (!t.active) return Status::RUNNING;
     if (t.entry_arrived) return Status::SUCCESS;
     if (c.ex.purpose != 2 || !c.ex.nav_sent)
     {
@@ -469,33 +469,61 @@ class Unfolded : public BT::ConditionNode
   std::shared_ptr<NavContext> ctx_;
 };
 
-// 发一次折叠/展开指令，然后等状态确认；已发过就不再重复发。
-// 没有超时：电控不回状态就一直保持（车停在原地，phase 仍是洞中）。
+// 使用最近一次电控反馈。未达目标时每 tick 发送，确认后停止。
+class SetChassisMode : public BT::StatefulActionNode
+{
+ public:
+  SetChassisMode(const std::string& n, const BT::NodeConfig& c,
+                 std::shared_ptr<NavContext> ctx, uint8_t mode)
+      : BT::StatefulActionNode(n, c), ctx_(std::move(ctx)), mode_(mode) {}
+  static BT::PortsList providedPorts() { return {}; }
+  Status onStart() override { return step(); }
+  Status onRunning() override { return step(); }
+  void onHalted() override {}
+
+ private:
+  Status step()
+  {
+    if (ctx_->in.chassis_mode == mode_) return Status::SUCCESS;
+    ctx_->io->chassis_mode_set(mode_);
+    return Status::RUNNING;
+  }
+  std::shared_ptr<NavContext> ctx_;
+  uint8_t mode_;
+};
+
+class SetFollow : public SetChassisMode
+{
+ public:
+  SetFollow(const std::string& n, const BT::NodeConfig& c, std::shared_ptr<NavContext> ctx)
+      : SetChassisMode(n, c, std::move(ctx), kChassisFollow) {}
+};
+
+class SetRotor : public SetChassisMode
+{
+ public:
+  SetRotor(const std::string& n, const BT::NodeConfig& c, std::shared_ptr<NavContext> ctx)
+      : SetChassisMode(n, c, std::move(ctx), kChassisRotor) {}
+};
+
+// 折叠/展开均持续发送到目标状态确认，没有等待时限。
 class RequestFold : public BT::StatefulActionNode
 {
  public:
   RequestFold(const std::string& n, const BT::NodeConfig& c, std::shared_ptr<NavContext> ctx)
       : BT::StatefulActionNode(n, c), ctx_(std::move(ctx)) {}
   static BT::PortsList providedPorts() { return {}; }
-  Status onStart() override
-  {
-    if (!ctx_->ex.tunnel.active) return Status::FAILURE;
-    if (ctx_->in.fold == kFoldFolded) return Status::SUCCESS;
-    if (!ctx_->ex.tunnel.fold_requested)
-    {
-      ctx_->io->fold_set(true);
-      ctx_->ex.tunnel.fold_requested = true;
-    }
-    return Status::RUNNING;
-  }
-  Status onRunning() override
-  {
-    if (!ctx_->ex.tunnel.active) return Status::FAILURE;
-    return ctx_->in.fold == kFoldFolded ? Status::SUCCESS : Status::RUNNING;
-  }
+  Status onStart() override { return step(); }
+  Status onRunning() override { return step(); }
   void onHalted() override {}
 
  private:
+  Status step()
+  {
+    if (ctx_->in.fold == kFoldFolded) return Status::SUCCESS;
+    ctx_->io->fold_set(true);
+    return Status::RUNNING;
+  }
   std::shared_ptr<NavContext> ctx_;
 };
 
@@ -505,25 +533,17 @@ class RequestUnfold : public BT::StatefulActionNode
   RequestUnfold(const std::string& n, const BT::NodeConfig& c, std::shared_ptr<NavContext> ctx)
       : BT::StatefulActionNode(n, c), ctx_(std::move(ctx)) {}
   static BT::PortsList providedPorts() { return {}; }
-  Status onStart() override
-  {
-    if (!ctx_->ex.tunnel.active) return Status::FAILURE;
-    if (ctx_->in.fold == kFoldUnfolded) return Status::SUCCESS;
-    if (!ctx_->ex.tunnel.unfold_requested)
-    {
-      ctx_->io->fold_set(false);
-      ctx_->ex.tunnel.unfold_requested = true;
-    }
-    return Status::RUNNING;
-  }
-  Status onRunning() override
-  {
-    if (!ctx_->ex.tunnel.active) return Status::FAILURE;
-    return ctx_->in.fold == kFoldUnfolded ? Status::SUCCESS : Status::RUNNING;
-  }
+  Status onStart() override { return step(); }
+  Status onRunning() override { return step(); }
   void onHalted() override {}
 
  private:
+  Status step()
+  {
+    if (ctx_->in.fold == kFoldUnfolded) return Status::SUCCESS;
+    ctx_->io->fold_set(false);
+    return Status::RUNNING;
+  }
   std::shared_ptr<NavContext> ctx_;
 };
 
@@ -543,7 +563,7 @@ class TraverseTunnel : public BT::StatefulActionNode
   {
     auto& c = *ctx_;
     auto& t = c.ex.tunnel;
-    if (!t.active) return Status::FAILURE;
+    if (!t.active) return Status::RUNNING;
     if (t.exit_reached) return Status::SUCCESS;
     if (c.ex.purpose != 3 || !c.ex.nav_sent)
     {
@@ -569,7 +589,7 @@ class TraverseTunnel : public BT::StatefulActionNode
   std::shared_ptr<NavContext> ctx_;
 };
 
-// 展开确认后完成本次过洞：区域切到出口侧。
+// 展开和ROTOR确认后完成本次过洞：区域切到出口侧。
 class CompleteTunnel : public BT::SyncActionNode
 {
  public:
@@ -670,6 +690,8 @@ void register_navigation_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr
   factory.registerNodeType<NavigateEntry>("NavigateEntry", ctx);
   factory.registerNodeType<Folded>("Folded", ctx);
   factory.registerNodeType<Unfolded>("Unfolded", ctx);
+  factory.registerNodeType<SetFollow>("SetFollow", ctx);
+  factory.registerNodeType<SetRotor>("SetRotor", ctx);
   factory.registerNodeType<RequestFold>("RequestFold", ctx);
   factory.registerNodeType<RequestUnfold>("RequestUnfold", ctx);
   factory.registerNodeType<TraverseTunnel>("TraverseTunnel", ctx);

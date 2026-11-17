@@ -14,6 +14,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/RefereeIntent.msg"
   "msg/RefereeState.msg"
   "msg/RefereeResult.msg"
+  "msg/AimCommand.msg"
+  "msg/AimReceipt.msg"
   "action/NavigationTarget.action"
   DEPENDENCIES std_msgs geometry_msgs action_msgs
 )

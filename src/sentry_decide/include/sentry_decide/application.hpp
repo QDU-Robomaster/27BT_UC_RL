@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sentry_decide/bt_nodes.hpp"
+#include "sentry_decide/aim_executor.hpp"
 #include "sentry_decide/referee_client.hpp"
 
 namespace sentry_decide
@@ -31,5 +32,6 @@ class DecisionTreeHost
 // 节点注册也用于编辑器模型生成；nullptr客户端只允许导出模型，不能执行。
 void register_application_nodes(BT::BehaviorTreeFactory& factory,
                                 std::shared_ptr<Context> context,
-                                std::shared_ptr<RefereeClient> referee);
+                                std::shared_ptr<RefereeClient> referee,
+                                std::shared_ptr<AimExecutor> aim = nullptr);
 }  // namespace sentry_decide

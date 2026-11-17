@@ -161,7 +161,7 @@ void fallback_guard_ignores_rl_inputs()
                  raw="{request}" safe="{executed}"/>
   <Parallel success_count="-1" failure_count="1">
     <NavigateToTarget safe="{executed}"/>
-    <AimAction safe="{executed}"/>
+    <SubmitAimIntent safe="{executed}"/>
   </Parallel>
 </ReactiveSequence></BehaviorTree></root>)", h.bb);
   tree.tickOnce();
@@ -211,7 +211,12 @@ void stateful_actions_read_current_ports()
   command.fire_allowed = true;
   h.bb->set("executed", command);
   auto aim = h.factory.createTreeFromText(R"(
-<root BTCPP_format="4"><BehaviorTree ID="A"><AimAction safe="{executed}"/></BehaviorTree></root>)", h.bb);
+<root BTCPP_format="4"><BehaviorTree ID="A">
+  <Parallel success_count="-1" failure_count="1">
+    <KeepRunningUntilFailure><NavigateToTarget safe="{executed}"/></KeepRunningUntilFailure>
+    <SubmitAimIntent safe="{executed}"/>
+  </Parallel>
+</BehaviorTree></root>)", h.bb);
   aim.tickOnce();
   check(h.ports->last_aim_id == 101 && h.ports->last_aim_fire,
         "aim action reads its connected decision");
@@ -220,7 +225,12 @@ void stateful_actions_read_current_ports()
   h.bb->set("executed", command);
   aim.tickOnce();
   check(h.ports->last_aim_id == 103 && !h.ports->last_aim_fire,
-        "running aim action must not cache the previous decision");
+        "Parallel must continue reading new aim decisions on subsequent ticks");
+  command.fire_allowed = true;
+  h.bb->set("executed", command);
+  aim.tickOnce();
+  aim.haltTree();
+  check(h.ports->last_aim_fire, "halting decision submission must not replace C's pending command");
 }
 
 void standby_writes_connected_output_ports()
@@ -242,6 +252,42 @@ void standby_writes_connected_output_ports()
         h.bb->get<Decision>("idle_safe").target_point == -1 &&
         !h.bb->get<Decision>("idle_safe").fire_allowed && h.ctx->seq == 0,
         "standby resets connected outputs without depending on an earlier observation node");
+
+  // 明确的 false + 4 立即交权：不依赖到点、过洞、折叠、HP 或弹量。
+  h.ports->nav_submit(7, {});
+  const int goals = h.ports->goal_count;
+  const int cancels = h.ports->cancel_count;
+  h.ports->phase = kNavPhaseTunnel;
+  h.ports->ref.hp = 0;
+  h.ports->ref.shots = 0;
+  h.ports->ref.referee_alive = false;
+  standby.tickOnce();
+  check(h.ports->last_aim_type == 0 && h.ports->last_aim_id == 0 &&
+        h.ports->last_aim_fire && h.ports->last_aim_free,
+        "explicit dead referee during match immediately delegates firing to autoaim");
+  check(h.bb->get<Decision>("idle_raw").fire_allowed &&
+        h.bb->get<Decision>("idle_safe").free_fire && h.ctx->seq == 0,
+        "standby blackboard records the actual autonomous command without advancing policy");
+  check(h.ports->goal_count == goals && h.ports->cancel_count == cancels &&
+        h.ports->goal == kGoalRunning,
+        "dead-referee standby neither replaces nor cancels the current navigation");
+  for (int progress : {0, 1, 2, 3, 5}) {
+    h.ports->ref.game_progress = progress;
+    standby.tickOnce();
+    check(!h.ports->last_aim_fire && !h.ports->last_aim_free,
+          "dead referee outside stage four must remain disarmed");
+  }
+  h.ports->ref.game_progress = 4;
+  standby.tickOnce();
+  check(h.ports->last_aim_fire, "stage four re-enables explicit dead-referee delegation");
+  h.ports->ref.referee_alive = true;
+  standby.tickOnce();
+  check(!h.ports->last_aim_fire && !h.ports->last_aim_free,
+        "other invalid snapshots with an alive referee do not enable firing");
+  h.ports->ref.referee_alive.reset();
+  standby.tickOnce();
+  check(!h.ports->last_aim_fire && !h.ports->last_aim_free,
+        "missing or source-blocked liveness is not an explicit dead report");
 }
 
 // The old navigation_tunnel_handoff case exercised NavAction/TunnelAction and
@@ -296,7 +342,7 @@ void production_names_and_model()
   check(manifests.count("PrepareDecision") == 0 && manifests.count("PickSupply") == 0 &&
         manifests.count("PickTaskPoint") == 0 && manifests.count("PickAim") == 0,
         "retired observation-based fallback leaves must not remain selectable in XML");
-  for (const auto* executor : {"NavigateToTarget", "AimAction", "BuySupply"})
+  for (const auto* executor : {"NavigateToTarget", "SubmitAimIntent", "BuySupply"})
     check(manifests.at(executor).ports.count("obs") == 0 &&
           manifests.at(executor).ports.count("mask") == 0,
           "executors must not expose RL observation or mask ports");

@@ -42,6 +42,7 @@ class RosNavIo : public NavIo
     to_pose_ = rclcpp_action::create_client<ToPose>(&node_, "/navigate_to_pose");
     through_ = rclcpp_action::create_client<Through>(&node_, "/navigate_through_poses");
     fold_pub_ = node_.create_publisher<std_msgs::msg::UInt8>("/fold_cmd", 10);
+    chassis_mode_pub_ = node_.create_publisher<std_msgs::msg::UInt8>("/chassis_mode_cmd", 10);
   }
 
   void submit_to_pose(const Vec2& field) override
@@ -152,6 +153,13 @@ class RosNavIo : public NavIo
     fold_pub_->publish(msg);
   }
 
+  void chassis_mode_set(uint8_t mode) override
+  {
+    std_msgs::msg::UInt8 msg;
+    msg.data = mode;
+    chassis_mode_pub_->publish(msg);
+  }
+
   double now_s() override { return node_.now().seconds(); }
 
  private:
@@ -177,6 +185,7 @@ class RosNavIo : public NavIo
   rclcpp_action::ClientGoalHandle<ToPose>::SharedPtr to_handle_;
   rclcpp_action::ClientGoalHandle<Through>::SharedPtr through_handle_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr fold_pub_;
+  rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr chassis_mode_pub_;
   uint64_t generation_ = 0;
   std::vector<Vec2> pending_;
   bool pending_through_ = false;
@@ -239,6 +248,10 @@ class NavigationExecutor : public rclcpp::Node
           in.has_operator =
               m->referee_alive != 0 && (m->map_target_x != 0.0f || m->map_target_y != 0.0f);
           in.operator_field = Vec2{m->map_target_x, m->map_target_y};
+        });
+    chassis_mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
+        "/chassis_mode", 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
+          ctx_->in.chassis_mode = m->data;
         });
     fold_sub_ = create_subscription<std_msgs::msg::UInt8>(
         "/fold_state", 10, [this](std_msgs::msg::UInt8::SharedPtr m) { ctx_->in.fold = m->data; });
@@ -339,6 +352,7 @@ class NavigationExecutor : public rclcpp::Node
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<rm2027_interfaces::msg::RefereeSummary>::SharedPtr ref_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr fold_sub_;
+  rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr chassis_mode_sub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr phase_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };

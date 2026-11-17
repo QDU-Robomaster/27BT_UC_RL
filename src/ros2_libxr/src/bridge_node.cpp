@@ -3,7 +3,8 @@
 //   下行: sentry_ref → /referee/summary ； fold_state → /fold_state
 //   上行: /ref_tx   → sentry_buy_bullet_num / sentry_remote_buy_bullet_times /
 //                     sentry_remote_buy_hp_times / sentry_state
-//         /fold_cmd → fold_cmd
+//         /fold_cmd → fold_cmd；/chassis_mode_cmd → chassis_mode
+//   电控模式反馈: chassis_mode → /chassis_mode
 // 桥不做协议解析、不做裁判编码、不做策略、不管时间；收什么转发什么。
 
 #include <atomic>
@@ -92,6 +93,7 @@ public:
 
     summary_pub_ = create_publisher<RefereeSummary>("/referee/summary", rclcpp::QoS(1));
     fold_state_pub_ = create_publisher<std_msgs::msg::UInt8>("/fold_state", rclcpp::QoS(1));
+    chassis_mode_pub_ = create_publisher<std_msgs::msg::UInt8>("/chassis_mode", rclcpp::QoS(1));
 
     // 收到一条 /ref_tx，把 4 个字段各自打包成一帧串口话题，无缓存无重发
     ref_tx_sub_ = create_subscription<SentryCommand>(
@@ -111,6 +113,13 @@ public:
           if (msg->data > 2) return;  // 0 保持 / 1 折叠 / 2 展开
           const FoldCmdWire v = msg->data;
           send_topic("fold_cmd", &v, sizeof(v));
+        });
+
+    chassis_mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
+        "/chassis_mode_cmd", 10, [this](const std_msgs::msg::UInt8::SharedPtr msg) {
+          if (msg->data > 3) return;
+          const std::uint8_t mode = msg->data;
+          send_topic("chassis_mode", &mode, sizeof(mode));
         });
 
     serial_thread_ = std::thread([this]() { serial_loop(); });
@@ -207,6 +216,14 @@ private:
       RefereePackWire wire{};
       std::memcpy(&wire, f.payload, sizeof(wire));
       publish_summary(wire);
+    }
+    else if (f.topic_crc32 == chassis_mode_crc_)
+    {
+      if (f.payload_len != sizeof(std::uint8_t)) return;
+      std_msgs::msg::UInt8 msg;
+      msg.data = f.payload[0];
+      if (msg.data > 3) return;
+      chassis_mode_pub_->publish(msg);
     }
     else if (f.topic_crc32 == fold_state_crc_)
     {
@@ -434,8 +451,10 @@ private:
 
   rclcpp::Publisher<RefereeSummary>::SharedPtr summary_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr fold_state_pub_;
+  rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr chassis_mode_pub_;
   rclcpp::Subscription<SentryCommand>::SharedPtr ref_tx_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr fold_cmd_sub_;
+  rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr chassis_mode_sub_;
 
   std::unordered_map<std::string, std::uint32_t> tx_crc_ = {
       {"sentry_buy_bullet_num", TopicNameCrc32("sentry_buy_bullet_num")},
@@ -443,9 +462,11 @@ private:
       {"sentry_remote_buy_hp_times", TopicNameCrc32("sentry_remote_buy_hp_times")},
       {"sentry_state", TopicNameCrc32("sentry_state")},
       {"fold_cmd", TopicNameCrc32("fold_cmd")},
+      {"chassis_mode", TopicNameCrc32("chassis_mode")},
   };
   std::uint32_t sentry_ref_crc_{TopicNameCrc32("sentry_ref")};
   std::uint32_t fold_state_crc_{TopicNameCrc32("fold_state")};
+  std::uint32_t chassis_mode_crc_{TopicNameCrc32("chassis_mode")};
 };
 
 }  // namespace ros2_libxr

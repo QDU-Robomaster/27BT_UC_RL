@@ -69,7 +69,7 @@ enum Zone : int
 // Phase — 战术阶段编号，同时就是位掩码的位序号（子集用 bit(phase) 表示，见 PointDef::phases）。
 enum Phase : int
 {
-  kPhaseOutpost = 1,  // 前哨站（0 - outpost_lock_s，对方前哨未掉则继续）
+  kPhaseOutpost = 1,  // 前哨站（对方前哨未掉则继续）
   kPhasePost = 2,     // 前哨之后（巡逻/守洞口/回防）
   kPhaseLate = 3,     // 终局
   kPhaseCount = 4     // 阶段总数（kPhaseLate + 1），用来开数组 / 校验下标
@@ -170,19 +170,6 @@ struct Decision
 struct Capabilities
 {
   bool has_fold = false;            // 折叠指令是否存在
-  // 【已验证 · 死配置】下面 5 个开关**解析了但全工程没有一行逻辑读它们**，
-  // 只在 config_loader 里存进 Config、在 core_test 里被赋值。
-  // 保留原因：它们是给接口组填的"能力问卷答案"，等 NAV-03/04/06 书面确认后
-  // 才会真正接线（例如 has_nav_enable 一旦为真，过洞段要先关导航再接管速度）。
-  // 在那之前它们不影响任何行为，别以为改了会有效果。
-  bool has_fixed_frame = true;      // 导航是否有"固定朝向 frame"（NAV-04，未接线）
-  bool has_nav_enable = false;      // 是否有导航使能开关（NAV-06，未接线）
-  bool nav_idle_guard = false;      // 取消 Goal 后是否要等一段稳定期
-  double nav_idle_s = 0.5;          // 上面那段稳定期多长，单位 s
-  bool has_spin = false;            // 是否有自旋叠加
-  bool yaw_from_gimbal_frame = true;  // yaw 是否来自云台 frame
-  int velocity_frame = 0;           // 0 = 世界系, 1 = 车体系
-  bool has_goal_orientation = true; // 导航 Goal 是否支持指定朝向
 };
 
 // 场地系（STL/图纸，单位 m）→ 导航地图系
@@ -198,7 +185,7 @@ struct FrameTransform
 };
 
 // Config — 决策层的全部可调参数 + 配置表（一份 yaml 大致对应这个结构）。
-// 加载后当常量用，运行期不改；标"已废弃"的字段只为兼容旧配置保留，别再依赖。
+// 加载后当常量用，运行期不改。
 // 话题表：抽象 Port → 具体话题名。
 // 为什么单独抽出来：**仿真数据和实车数据走不同的话题名**，由节点参数 data_source 二选一
 // （见 Config::topics_sim / topics_real）。这样"接仿真"和"接实车"是同一个决策层、
@@ -207,40 +194,28 @@ struct FrameTransform
 // 填进适配层在 main.cpp，所以本文件仍然不依赖 ROS。
 struct TopicMap
 {
-  std::string nav_goal;       // 导航目标点（发布）：PoseStamped，map 系
-  std::string nav_status;     // 导航状态（订阅）：Int32 0 idle/1 running/2 success/3 failure
-  std::string nav_cancel;     // 取消导航（发布）：Empty
-  std::string chassis_mode;   // 底盘模式（发布）：Int32
-  std::string spin;           // 小陀螺自转（发布）：Float32
   std::string odom;           // 位姿（订阅）：Odometry
   std::string gimbal_angle;   // 云台 yaw 实际角（订阅）：Float32，rad
-  std::string gimbal_target;  // 云台欧拉目标（发布，当前不发）：Float32MultiArray(9)
-  std::string fold_cmd;       // 折叠指令（发布）：UInt8 1 折叠 / 2 展开
-  std::string fold_state;     // 折叠状态（订阅）：Int32 0–4
-  std::string referee;        // B迁移前人工导航点兼容入口：RefereeSummary；业务状态使用A的/referee/state
+  std::string fold_state;     // 折叠状态（订阅）：UInt8 0–4
   std::string aim_cmd;        // 自瞄指令（发布）：Int32MultiArray(4)
-  std::string aim_view;       // 自瞄视图（当前未订阅）：Int32MultiArray(4)
   std::string aim_targets;    // 自瞄跟踪列表（订阅）：Float64MultiArray 变长
-  std::string radar;          // 雷达快照（订阅）：SentryRadarSnapshot
-  std::string radar_frame_id; // 雷达快照要求的 header.frame_id，不匹配整帧丢弃
   std::string data_source;    // 数据源声明（订阅）：String，"sim" / "real"
   std::string iface_status;   // 接口数据流统计（发布）：String，JSON，1 Hz
 
   // 做什么：把本表里所有**必填**话题名做一遍非空检查。
   // 参数：err — 输出，第一个空字段的名字；成功时不改。
-  // 返回：true = 全部非空；false = 有空字段（err 里是字段名，比如 "referee"）。
+  // 返回：true = 全部非空；false = 有空字段（err 里是字段名，比如 "odom"）。
   // 副作用：失败时写 err。
   bool all_named(std::string& err) const
   {
     struct Item { const char* n; const std::string* v; };  // 名字 + 值，便于报错定位
     const Item items[] = {
-        {"nav_goal", &nav_goal}, {"nav_status", &nav_status}, {"nav_cancel", &nav_cancel},
-        {"chassis_mode", &chassis_mode}, {"spin", &spin},
-        {"odom", &odom}, {"gimbal_angle", &gimbal_angle},
-        {"fold_cmd", &fold_cmd}, {"fold_state", &fold_state}, {"referee", &referee},
-        {"aim_cmd", &aim_cmd}, {"aim_targets", &aim_targets},
-        {"radar", &radar},
-        {"radar_frame_id", &radar_frame_id}, {"data_source", &data_source},
+        {"odom", &odom},
+        {"gimbal_angle", &gimbal_angle},
+        {"fold_state", &fold_state},
+        {"aim_cmd", &aim_cmd},
+        {"aim_targets", &aim_targets},
+        {"data_source", &data_source},
         {"iface_status", &iface_status}};
     for (const auto& it : items)
     {
@@ -254,28 +229,17 @@ struct TopicMap
   }
 };
 
-// 做什么：给出"仿真/实车"两套话题表的出厂默认值（与当前临时契约一致）。
+// 做什么：给出"仿真/实车"两套话题表的出厂默认值（仅包含决策实际收发的话题）。
 // 返回：TopicMap，字段全部填好、可直接用。
 // 副作用：无。
 inline TopicMap default_topic_map()
 {
   TopicMap t;
-  t.nav_goal = "/goal_pose";
-  t.nav_status = "/nav_status";
-  t.nav_cancel = "/nav_cancel";
-  t.chassis_mode = "/move_mode";
-  t.spin = "/cmd_spin";
   t.odom = "/odom";
   t.gimbal_angle = "/yawmotor_angle";
-  t.gimbal_target = "/target_euler";
-  t.fold_cmd = "/gimbal_fold_cmd";
-  t.fold_state = "/gimbal_fold_state";
-  t.referee = "/referee/summary";
+  t.fold_state = "/fold_state";
   t.aim_cmd = "/sentry/attack_cmd";
-  t.aim_view = "/sentry/aim_view";
   t.aim_targets = "/sentry/aim_targets";
-  t.radar = "/sentry/radar_snapshot";
-  t.radar_frame_id = "referee_field";
   t.data_source = "/sentry/data_source";
   t.iface_status = "/sentry/iface_status";
   return t;
@@ -288,19 +252,7 @@ struct Config
   FrameTransform field_to_map;  // 仅兼容旧配置的离线点表迁移；新部署必须关闭
 
   // 安全阈值
-  double depth_limit_m = 4.0;      // 已废弃：不再拦点（仅兼容旧配置）
   double gate_clear_m = 0.5;       // 打人位到闸线的最小距离
-  // 【已验证 · 你判断正确】下面 4 个**全是死配置**：只在 config_loader 解析 + 校验、
-  // 在 tunnel_test 里被赋值，没有任何一行逻辑读它们。实测 grep 结果就是"2 处引用"，
-  // 且两处都不是消费者。车速闭环、横向容差、对正容差、车宽膨胀都属于导航侧
-  // （执行器职责见根目录README.md：决策层不直接发速度、不做路径规划）。
-  // 留着只为兼容旧配置不报错；不要指望改它们能改变过洞行为。
-  // 注：真正的过洞几何约束在 decision.yaml 的隧道表里（洞宽/洞高由对正点与区域绑定体现）。
-  double cross_speed_mps = 0.25;   // 过洞爬行速度（已废弃，导航侧决定）
-  double lateral_tol_m = 0.03;     // 过洞横向容差（已废弃）
-  double yaw_tol_deg = 2.0;        // 对正容差（已废弃）
-  double vehicle_width_m = 0.592;  // 车宽（已废弃，导航自己知道）
-
   // 补给 / 回血 / 买弹
   double hp_home_ratio = 0.30;    // HP 低于此比例 → 回家补血
   int ammo_supply_min = 100;      // 弹丸低于此数 → 去补给点免费领
@@ -323,7 +275,6 @@ struct Config
   double disengage_min_enemy_m = 6.0;   // 脱战点理想上离敌人这么远（不够远会降权）
   double disengage_max_travel_m = 6.0;  // 脱战点最远跑这么远（为了能迅速回战）
   double disengage_keep_region_m = 0.8; // 同区域优先的权重（相对"远离敌人"）
-  double region_tag_radius_m = 1.0;     // 已废弃：B按map位姿转换和区域多边形自算，不再订阅区域
 
   // 交战
   double engage_dist_m = 8.0;      // 敌人进这个距离就算"贴上来了"：停打前哨先打人
@@ -333,8 +284,6 @@ struct Config
   double pose_stale_ms = 500.0;
   double aim_stale_ms = 300.0;
   double fold_stale_ms = 1000.0;
-  double nav_timeout_s = 25.0;
-  double nav_retry_s = 5.0;
   double ref_stale_ms = 2000.0;    // 裁判数据超过这么久没更新 → 降级（停车/停火）
   double battery_home_ratio = 0.20; // 电量低于此比例 → 强制回家（阈值待确认）
   double battery_stop_ratio = 0.10; // 电量低于此比例 → 原地停车（阈值待确认）
@@ -342,7 +291,6 @@ struct Config
   int ammo_resume_min = 200;       // 回家后弹量回到这里才解除锁存
   int rule_ammo_home_min = 50;     // BBT 保底低弹回家阈值
   int rule_ammo_resume_min = 150;  // 保底回家锁存解除的弹量阈值
-  double outpost_lock_s = 120.0;   // 已废弃：锁定改为"对面哨未被推掉"，保留仅兼容旧配置
   double rl_timeout_ms = 500.0;    // RL 决策过期
   double radar_stale_ms = 300.0;   // 雷达超这么久没更新 → 判"陈旧"（kRadarStale），单位 ms
   double radar_lost_ms = 1000.0;   // 雷达超这么久没更新 → 判"丢失"（kRadarLost），单位 ms
@@ -379,7 +327,7 @@ struct Config
   int enemy_rel_frame = 0;
 
   // 接线表：data_source=sim 用 topics_sim，=real 用 topics_real。
-  // 两套默认值相同（都等于当前临时契约的话题名）；实车真名一旦确认，只改 yaml 的 topics.real。
+  // 两套默认值相同；导航经 B 的 NavigationTarget action，裁判与雷达经 A 的 /referee/state。
   TopicMap topics_sim = default_topic_map();   // 仿真/模拟数据源的话题表
   TopicMap topics_real = default_topic_map();  // 实车真实数据源的话题表
 };
@@ -554,7 +502,6 @@ struct Observation
 // 术语：BT — BehaviorTree，行为树（这里的哨兵行为树）；Mask 就是行为树算出来交给 RL 的"可选项"。
 // allowed_targets **只装机器人 id**（雷达 id，直接可用）。
 // **前哨不进掩码列表**：用 Decision.target_type=2 + target_id=0(己方)/1(对方) 选择。
-constexpr int kMaskTargetOutpostBase = 65536;   // 已废弃：旧 outpost token，保留仅为兼容编译
 // Mask — 一帧动作掩码：把 RL 的输出限制在当前确实可选的范围内（白名单 + 布尔许可）。
 // RL 只在这套范围里挑，Guard 事后还会再校验一遍，两层都不放行的动作会被改写。
 struct Mask
@@ -575,7 +522,6 @@ struct Mask
 struct PlanState
 {
   int phase = kPhaseOutpost;   // 当前战术阶段，取值见 Phase
-  bool outpost_down = false;   // 兼容旧回放字段；保底不再写入或依赖该单向锁存
   bool home_latched = false;   // 回家/补给任务锁存（低阈值触发，高阈值才解除）
   bool opening_high_reached = false;  // 定位/过洞证实已从出生低地登上高地
   int rule_committed_point = -1;

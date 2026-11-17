@@ -112,8 +112,10 @@ class WaitRefereeResult : public BT::StatefulActionNode
 
 void register_application_nodes(BT::BehaviorTreeFactory& factory,
                                 std::shared_ptr<Context> context,
-                                std::shared_ptr<RefereeClient> referee)
+                                std::shared_ptr<RefereeClient> referee,
+                                std::shared_ptr<AimExecutor> aim)
 {
+  register_aim_executor_nodes(factory, std::move(aim));
   factory.registerNodeType<TickDecisionSubTree>("TickDecisionSubTree", context);
   factory.registerSimpleAction("ReadRefereeState", [referee](BT::TreeNode& node) {
     if (!referee) throw std::logic_error("A client missing");

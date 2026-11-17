@@ -36,6 +36,16 @@ add_library(sentry_navigation_core src/navigation_core.cpp)
 target_link_libraries(sentry_navigation_core PUBLIC sentry_decide_config sentry_decide_core yaml-cpp)
 
 # 行为树节点
+add_library(sentry_aim_executor src/aim_executor.cpp src/aim_bt_nodes.cpp src/aim_client.cpp)
+target_include_directories(sentry_aim_executor PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(sentry_aim_executor PUBLIC behaviortree_cpp::behaviortree_cpp)
+ament_target_dependencies(sentry_aim_executor PUBLIC rclcpp rm2027_interfaces)
+add_executable(aim_executor_node src/aim_executor_main.cpp)
+target_link_libraries(aim_executor_node sentry_aim_executor)
+ament_target_dependencies(aim_executor_node ament_index_cpp)
+
 add_library(sentry_referee_client src/referee_client.cpp)
 target_include_directories(sentry_referee_client PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -43,13 +53,14 @@ target_include_directories(sentry_referee_client PUBLIC
 ament_target_dependencies(sentry_referee_client rclcpp rm2027_interfaces)
 add_library(sentry_decide_bt src/bt_nodes.cpp src/application.cpp)
 target_link_libraries(sentry_decide_bt PUBLIC
+  sentry_aim_executor
   sentry_referee_client
   sentry_decide_core
   behaviortree_cpp::behaviortree_cpp)
 
 # ROS 适配层（占位接口，契约见 ports_adapter.hpp 顶部）
 add_library(sentry_decide_ros src/ports_adapter.cpp)
-target_link_libraries(sentry_decide_ros sentry_decide_core sentry_referee_client sentry_navigation_core)
+target_link_libraries(sentry_decide_ros sentry_decide_core sentry_referee_client sentry_navigation_core sentry_aim_executor)
 ament_target_dependencies(sentry_decide_ros rclcpp rclcpp_action std_msgs geometry_msgs nav_msgs rm2027_interfaces)
 
 # A 常驻执行器：由统一程序长期持有，另提供独立调试入口。
@@ -86,13 +97,14 @@ target_link_libraries(sentry_decide_node
 ament_target_dependencies(sentry_decide_node rclcpp std_msgs std_srvs ament_index_cpp rm2027_interfaces)
 
 install(TARGETS sentry_decide_core sentry_decide_config sentry_navigation_core sentry_navigation_executor
+  sentry_aim_executor
   sentry_decide_bt sentry_decide_ros
   sentry_referee_executor
   sentry_referee_client
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME})
-install(TARGETS sentry_decide_node referee_executor_node navigation_executor_node RUNTIME DESTINATION lib/${PROJECT_NAME})
+install(TARGETS sentry_decide_node referee_executor_node navigation_executor_node aim_executor_node RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY trees config DESTINATION share/${PROJECT_NAME})
 install(FILES NAVIGATION_EXECUTOR_PLAN.md DESTINATION share/${PROJECT_NAME})
@@ -116,6 +128,13 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/nodes_model.xml DESTINATION share/${PR
 if(BUILD_TESTING)
   enable_testing()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(sentry_aim_executor_tests test/aim_executor_test.cpp)
+  target_link_libraries(sentry_aim_executor_tests sentry_decide_bt sentry_decide_ros)
+  target_compile_definitions(sentry_aim_executor_tests PRIVATE
+    SENTRY_MAIN_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/main.xml")
+  add_test(NAME aim_executor_test COMMAND sentry_aim_executor_tests)
+  set_tests_properties(aim_executor_test PROPERTIES TIMEOUT 20
+    ENVIRONMENT "ROS_DOMAIN_ID=195;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
   add_executable(sentry_application_lifecycle_test test/application_lifecycle_test.cpp)
   target_link_libraries(sentry_application_lifecycle_test sentry_decide_bt sentry_referee_executor)
   target_compile_definitions(sentry_application_lifecycle_test PRIVATE

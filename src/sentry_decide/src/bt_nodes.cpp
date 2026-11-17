@@ -68,66 +68,33 @@ private:
   std::shared_ptr<Context> ctx_;
 };
 
-// ------------------------------------------------------------ 攻击动作
-// AimAction：把决策里的开火意图转发给自瞄，自己不负责瞄准。
-// 有状态动作：onStart/onRunning 都只是把最新意图重发一次。
-class AimAction : public BT::StatefulActionNode
+// ------------------------------------------------------------ 自瞄意图提交
+// 只提交当前决策；去重和编号由长期端口保存，重传及回执归独立 C。
+class SubmitAimIntent : public BT::StatefulActionNode
 {
 public:
-  // 构造：绑定节点名、BT 配置和共享上下文。
-  // 参数 name — 节点实例名，由行为树 XML 指定。
-  // 参数 config — BT 的端口/黑板映射配置。
-  // 参数 ctx — 共享上下文。
-  // 副作用：把 ctx 存进成员 ctx_。
-  AimAction(const std::string& name, const BT::NodeConfig& config,
-            std::shared_ptr<Context> ctx)
-    : BT::StatefulActionNode(name, config), ctx_(std::move(ctx))
-  {
-  }
-  // 声明本节点使用的强类型黑板端口。
+  SubmitAimIntent(const std::string& name, const BT::NodeConfig& config,
+                  std::shared_ptr<Context> ctx)
+    : BT::StatefulActionNode(name, config), ctx_(std::move(ctx)) {}
   static BT::PortsList providedPorts()
   {
     return {BT::InputPort<Decision>("safe", "{safe}", "过滤后的攻击许可")};
   }
-
 private:
-  // 节点首次进入：发一次意图，然后保持 RUNNING。
-  // 返回：恒为 RUNNING（开火是持续行为，由上层 halt 结束）。
-  // 副作用：调用 step()，进而下发自瞄意图。
-  NodeStatus onStart() override
+  NodeStatus onStart() override { return submit(); }
+  NodeStatus onRunning() override { return submit(); }
+  void onHalted() override {}  // 重建不改变 C 的在途命令；待机显式提交禁火意图。
+  NodeStatus submit()
   {
-    step();
-    return NodeStatus::RUNNING;
-  }
-  // 每个 tick 重发一次意图（自瞄侧按最新值执行）。
-  // 返回：恒为 RUNNING。
-  // 副作用：调用 step()。
-  NodeStatus onRunning() override
-  {
-    step();
-    return NodeStatus::RUNNING;
-  }
-  // 被 halt 时清空自瞄意图：不打目标、不开火、不自由开火。
-  // 副作用：调用 aim_set(0, 0, false, false)。
-  void onHalted() override { ctx_->ports->aim_set(0, 0, false, false); }
-
-  // 把当前决策里的开火意图下发给自瞄。
-  // 参数：无（数据取自 safe）。
-  // 返回：无。
-  // 副作用：调用 aim_set(target_type, target_id, fire_allowed, free_fire)。
-  void step()
-  {
-    const Decision d = input<Decision>(*this, "safe");  // Guard 过滤后的最终决策
-    // 只发意图：打谁、能不能开火、允不允许自选目标。
-    // 瞄准/跟踪/开火时序都在自瞄内部完成。
+    const auto d = input<Decision>(*this, "safe");
     ctx_->ports->aim_set(d.target_type, d.target_id, d.fire_allowed, d.free_fire);
+    // Parallel 会跳过已经 SUCCESS 的孩子；保持 RUNNING 才能逐帧提交新意图。
+    return NodeStatus::RUNNING;
   }
-
-  std::shared_ptr<Context> ctx_;  // 共享上下文
+  std::shared_ptr<Context> ctx_;
 };
 
-// ------------------------------------------------------------ 买弹 / 买血
-// 决策层给标志就下单；两类各带冷却，避免每 tick 重复买
+// ------------------------------------------------------------ 裁判意图
 // PrepareRefereeIntent：按决策标志排入A客户端，节拍保留在长期Context。
 // 同步动作：一个 tick 内完成，恒返回 SUCCESS。
 class BuySupply : public BT::SyncActionNode
@@ -173,7 +140,8 @@ private:
 };
 
 // ------------------------------------------------------------ 待机
-// Standby：待机节点，清空决策输出与自瞄意图。不取消导航、不发速度：物理执行归 B，B 自己按比赛状态待机。
+// Standby：通常禁火；下位机明确报告裁判死亡且阶段仍为4时交给自瞄自主开火。
+// 不取消导航、不发速度；不等待到点、不附加过洞或折叠门控。
 // 有状态动作：只要还在 RUNNING 就每 tick 重复执行 stop()。
 class Standby : public BT::StatefulActionNode
 {
@@ -215,20 +183,24 @@ private:
   // 被 halt 时不做额外清理（stop() 已经在持续执行）。
   // 参数：无；返回：无；副作用：无。
   void onHalted() override {}
-  // 让整车进入静止待机：停车、取消导航、清空自瞄意图、停自旋。
+  // 输出待机意图；仅明确的 false + 4 允许自瞄自主开火。
   // 参数：无。
   // 返回：无。
-  // 副作用：aim_set(0,0,false,false)；
-  //         若配置了 has_spin 还会 base_spin(0.0)。
+  // 副作用：提交自瞄意图，不取消导航。
   void stop()
   {
     Decision safe;
     safe.source = kSrcFallback;
+    const auto ref = ctx_->ports->referee();
+    const bool autonomous = ref.referee_alive.has_value() && !*ref.referee_alive &&
+                            ref.game_progress == 4;
+    safe.fire_allowed = autonomous;
+    safe.free_fire = autonomous;
     output(*this, "safe", safe);
     output(*this, "raw", safe);
     ctx_->rl_recovering = true;
     ctx_->rl_good_samples = 0;
-    ctx_->ports->aim_set(0, 0, false, false);
+    ctx_->ports->aim_set(0, 0, safe.fire_allowed, safe.free_fire);
   }
   std::shared_ptr<Context> ctx_;  // 共享上下文
 };
@@ -521,7 +493,7 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
 
   // 把上面几个自定义节点类型注册进工厂（XML 里按名字引用）。
   factory.registerNodeType<NavigateToTarget>("NavigateToTarget", ctx);
-  factory.registerNodeType<AimAction>("AimAction", ctx);
+  factory.registerNodeType<SubmitAimIntent>("SubmitAimIntent", ctx);
   factory.registerNodeType<BuySupply>("BuySupply", ctx);  // 兼容已有测试XML
   factory.registerNodeType<BuySupply>("PrepareRefereeIntent", ctx);
   factory.registerNodeType<Standby>("Standby", ctx);

@@ -18,6 +18,9 @@ namespace sentry_decide
 namespace nav
 {
 
+constexpr uint8_t kChassisRotor = 2;
+constexpr uint8_t kChassisFollow = 3;
+
 // B 对外部世界的动作接口。真车由 RosNavIo 实现，测试用桩替换。
 // 所有坐标均为 referee_field 系，单位 m；实现负责换算到导航地图系。
 class NavIo
@@ -34,6 +37,7 @@ class NavIo
   virtual GoalState nav_state() = 0;
   // 折叠（true）或展开（false）。
   virtual void fold_set(bool fold) = 0;
+  virtual void chassis_mode_set(uint8_t mode) = 0;
   virtual double now_s() = 0;
 };
 
@@ -47,6 +51,7 @@ struct NavInputs
   bool has_operator = false;    // 操作手坐标非零且链路正常
   Vec2 operator_field{};        // 操作手坐标，referee_field 系
   int fold = kFoldUnknown;      // 折叠状态
+  int chassis_mode = -1;       // 最近一次模式反馈，-1 表示尚未收到
   bool pose_valid = false;      // 定位有效
   Vec2 pose_field{};            // 自身位置，referee_field 系
   double now_s = 0.0;
@@ -63,10 +68,8 @@ struct TunnelProgress
   Vec2 exit{};
   Vec2 center{};
   bool entry_arrived = false;
-  bool fold_requested = false;
   bool crossing_started = false;
   bool exit_reached = false;
-  bool unfold_requested = false;
 };
 
 // 执行状态：当前目标、当前导航用途、过洞进度。
@@ -109,7 +112,7 @@ struct NavContext
   bool goal_pending = false;
   int goal_point = -1;
   std::vector<int> goal_route;
-  // 洞中收到的新目标先暂存，等当前洞展开完成后再生效。
+  // 洞中收到的新目标先暂存，等当前洞展开及ROTOR确认后再生效。
   bool held = false;
   int held_point = -1;
   std::vector<int> held_route;

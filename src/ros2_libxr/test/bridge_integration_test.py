@@ -158,9 +158,11 @@ def main():
     exe = sys.argv[1]
     rclpy.init()
     node = Node('bridge_integration_test')
-    summaries, folds = [], []
+    summaries, folds, modes = [], [], []
     node.create_subscription(RefereeSummary, '/referee/summary', summaries.append, 10)
     node.create_subscription(UInt8, '/fold_state', folds.append, 10)
+    node.create_subscription(UInt8, '/chassis_mode', modes.append, 10)
+    mode_pub = node.create_publisher(UInt8, '/chassis_mode_cmd', 10)
     ref_tx_pub = node.create_publisher(SentryCommand, '/ref_tx', 10)
     fold_cmd_pub = node.create_publisher(UInt8, '/fold_cmd', 10)
 
@@ -252,6 +254,25 @@ def main():
         fold_cmd_pub.publish(UInt8(data=3))
         spin(0.3)
         assert not parser.frames, 'fold_cmd=3 must be rejected'
+
+        # 模式双向同名LibXR话题，ROS命令与实际反馈各自独立。
+        for mode in range(4):
+            parser.frames.clear()
+            mode_pub.publish(UInt8(data=mode))
+            spin(0.15)
+            assert parser.frames == [(topic_crc('chassis_mode'), bytes([mode]))]
+            previous = len(modes)
+            os.write(master, encode('chassis_mode', bytes([mode])))
+            spin(0.15)
+            assert len(modes) == previous + 1 and modes[-1].data == mode
+        parser.frames.clear()
+        previous = len(modes)
+        mode_pub.publish(UInt8(data=4))
+        os.write(master, encode('chassis_mode', bytes([4])))
+        os.write(master, encode('chassis_mode', b''))
+        os.write(master, encode('chassis_mode', bytes([2, 3])))
+        spin(0.2)
+        assert not parser.frames and len(modes) == previous
 
         print('PASS: bridge pure mapping (sentry_ref/fold_state downlink, '
               'ref_tx/fold_cmd uplink)')

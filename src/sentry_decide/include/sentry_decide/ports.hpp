@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "sentry_decide/types.hpp"
@@ -17,7 +18,7 @@ namespace sentry_decide
 // 只在"是否有目标、是否还在跑"这个粒度上用，不关心导航内部怎么绕障。
 enum GoalState : int
 {
-  kGoalIdle = 0,     // 空闲：没有目标，或目标刚被 nav_cancel 取消
+  kGoalIdle = 0,     // 空闲：没有目标，或自己的 action 目标已取消
   kGoalRunning = 1,  // 运行中：目标已下发，还没到（底盘正在走）
   kGoalSuccess = 2,  // 成功：已到达目标点，是否算到由导航侧容差判定
   kGoalFailure = 3   // 失败：不可达/超时/被障碍卡死，需要决策层换点或降级
@@ -72,6 +73,8 @@ struct RefereeSnapshot
   // 发送方原始采样时刻，单位 ms，仅用于对账/排查延迟，**不参与新鲜度判定**。
   uint32_t source_stamp_ms = 0;
   bool valid = false;         // 整份快照是否有效；false 时上层应退化成保底（规则）决策
+  // 下位机原始链路状态，与 valid 分开；未收到或被数据源守卫拦截时为 nullopt。
+  std::optional<bool> referee_alive;
 };
 
 // 自瞄跟踪输出（对应 target_frame 的 ArmorTrackerTarget 子集）

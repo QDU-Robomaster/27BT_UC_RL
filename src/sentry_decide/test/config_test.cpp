@@ -20,11 +20,10 @@ points:
   - {id: 1, x: 1.0, y: 2.0, region: own_low, zone: home, phases: [outpost]}
 topics:
   sim:
-    nav_goal: /sim/goal
-    referee: /sim/referee
-    radar_frame_id: sim_frame
+    aim_cmd: /sim/attack
+    aim_targets: /sim/aim_targets
   real:
-    nav_goal: /real/goal
+    aim_cmd: /real/attack
     odom: /real/odom
     data_source: /real/source
 )YAML";
@@ -37,7 +36,7 @@ points:
   - {id: 1, x: 1.0, y: 2.0, region: own_low, zone: home, phases: [outpost]}
 topics:
   sim:
-    nav_goal: /sim/goal
+    aim_cmd: /sim/attack
 )YAML";
 
 // topics.sim 里某个键是空串 → 必须报错
@@ -48,7 +47,7 @@ points:
   - {id: 1, x: 1.0, y: 2.0, region: own_low, zone: home, phases: [outpost]}
 topics:
   sim:
-    nav_goal: ""
+    aim_cmd: ""
 )YAML";
 
 void check(bool ok, const char* why)
@@ -59,8 +58,8 @@ void check(bool ok, const char* why)
 const char* kGood = R"(
 strategy: 1
 profile: 2
-caps: {has_fold: false, nav_idle_guard: true}
-safety: {depth_limit_m: 4.0, gate_clear_m: 0.5}
+caps: {has_fold: false}
+safety: {gate_clear_m: 0.5}
 points:
   - {id: 10, x: 4.8, y: 12.3, region: enemy_high, zone: outpost, phases: [outpost]}
   - {id: 13, x: -1.0, y: 2.0, region: own_low, zone: home}
@@ -347,16 +346,15 @@ int main()
       Config cfg;
       const LoadResult r = load_config(path, cfg);
       check(r.ok, "topics section loads");
-      check(cfg.topics_sim.nav_goal == "/sim/goal", "sim.nav_goal overridden");
-      check(cfg.topics_sim.referee == "/sim/referee", "sim.referee overridden");
-      check(cfg.topics_sim.radar_frame_id == "sim_frame", "sim.radar_frame_id overridden");
+      check(cfg.topics_sim.aim_cmd == "/sim/attack", "sim.aim_cmd overridden");
+      check(cfg.topics_sim.aim_targets == "/sim/aim_targets", "sim.aim_targets overridden");
       check(cfg.topics_sim.odom == default_topic_map().odom, "sim.odom keeps default");
-      check(cfg.topics_real.nav_goal == "/real/goal", "real.nav_goal overridden");
+      check(cfg.topics_real.aim_cmd == "/real/attack", "real.aim_cmd overridden");
       check(cfg.topics_real.odom == "/real/odom", "real.odom overridden");
       check(cfg.topics_real.data_source == "/real/source", "real.data_source overridden");
-      check(cfg.topics_real.referee == default_topic_map().referee, "real.referee keeps default");
+      check(cfg.topics_real.aim_targets == default_topic_map().aim_targets, "real.aim_targets keeps default");
       // 两张表互不干扰：sim 改过的键不能影响 real
-      check(cfg.topics_real.nav_goal != cfg.topics_sim.nav_goal, "sim/real are independent");
+      check(cfg.topics_real.aim_cmd != cfg.topics_sim.aim_cmd, "sim/real are independent");
       ++count;
     }
 

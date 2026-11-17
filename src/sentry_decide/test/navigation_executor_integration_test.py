@@ -21,14 +21,17 @@ from rm2027_interfaces.msg import RefereeSummary
 
 rclpy.init()
 node=rclpy.create_node('b_contract_test')
-records=[]; folds=[]; phases=[]; feedback=[]
+records=[]; folds=[]; modes=[]; phases=[]; feedback=[]
 ref=RefereeSummary(); ref.referee_alive=True; ref.game_progress=4
 odom=Odometry(); odom.header.frame_id='map'; odom.pose.pose.orientation.w=1.
 odom.pose.pose.position.x=3.; odom.pose.pose.position.y=3.
 fold=4
+mode=2
 refpub=node.create_publisher(RefereeSummary,'/referee/summary',10)
 odompub=node.create_publisher(Odometry,'/odom',10)
 foldpub=node.create_publisher(UInt8,'/fold_state',10)
+modepub=node.create_publisher(UInt8,'/chassis_mode',10)
+node.create_subscription(UInt8,'/chassis_mode_cmd',lambda m:modes.append(m.data),10)
 node.create_subscription(UInt8,'/fold_cmd',lambda m:folds.append(m.data),10)
 node.create_subscription(UInt8,'/navigation_executor/phase',lambda m:phases.append(m.data),10)
 async def execute_nav(h,kind,result_type):
@@ -46,10 +49,21 @@ def cancel_nav(h):
 servers=[ActionServer(node,NavigateToPose,'/navigate_to_pose',execute_pose,cancel_callback=cancel_nav),
          ActionServer(node,NavigateThroughPoses,'/navigate_through_poses',execute_through,cancel_callback=cancel_nav)]
 client=ActionClient(node,NavigationTarget,'/navigation_executor/navigate')
+sent_fold = None
+sent_mode = None
+
 def pump(seconds):
+    global sent_fold, sent_mode
     end=time.monotonic()+seconds
     while time.monotonic()<end:
-        refpub.publish(ref); odompub.publish(odom); foldpub.publish(UInt8(data=fold))
+        refpub.publish(ref); odompub.publish(odom)
+        # 每种状态变化只上传一帧，确认后继续使用缓存，不依赖连续状态流。
+        if sent_fold != fold and foldpub.get_subscription_count() > 0:
+            foldpub.publish(UInt8(data=fold))
+            sent_fold = fold
+        if sent_mode != mode and modepub.get_subscription_count() > 0:
+            modepub.publish(UInt8(data=mode))
+            sent_mode = mode
         rclpy.spin_once(node,timeout_sec=.01)
 def until(predicate,seconds=4.):
     end=time.monotonic()+seconds
@@ -99,13 +113,21 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             assert not future.done(), '交还但未到最新决策点仍应运行'
             arrive(); until(future.done)
             assert future.result().status==GoalStatus.STATUS_SUCCEEDED
-            # 洞口收到成功立即折叠；不确认就等，不重试、不失败。
+            # 到入口后先确认FOLLOW，模式与机构命令在确认前持续发送。
             ref.out_of_combat=False
             h=submit(3); until(lambda:len(records)==5)
             assert records[-1][0]=='pose'
-            arrive(); until(lambda:folds==[1])
-            pump(.4); assert folds==[1] and len(records)==5 and phases[-1]==2
+            assert not modes and not folds
+            arrive(); until(lambda:len(modes)>=3)
+            assert set(modes)=={3} and not folds and len(records)==5
+            mode=3; until(lambda:len(folds)>=3)
+            pump(.2); mode_count=len(modes)
+            fold=1; pump(.3)
+            assert len(modes)==mode_count and set(folds)=={1}
+            assert len(records)==5 and phases[-1]==2
             fold=2; until(lambda:len(records)==6)
+            pump(.2); fold_count=len(folds)
+            pump(.2); assert len(folds)==fold_count
             kind,through_handle,_=records[-1]
             assert kind=='through' and len(through_handle.request.poses)==2
             poses=through_handle.request.poses
@@ -115,9 +137,17 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             ref.map_target_x=12.; ref.map_target_y=6.
             cancel=h.cancel_goal_async(); until(cancel.done); assert result(h)==GoalStatus.STATUS_CANCELED
             pump(.2); assert len(records)==6 and not through_handle.is_cancel_requested
-            arrive(); until(lambda:folds==[1,2]); pump(.4)
-            assert len(records)==6 and folds==[1,2] and phases[-1]==2
-            fold=4; until(lambda:len(records)==7)
+            arrive(); until(lambda:folds.count(2)>=3)
+            fold=3; before=len(folds); pump(.3)
+            assert len(folds)>before and len(modes)==mode_count
+            assert len(records)==6 and phases[-1]==2
+            fold=4; until(lambda:modes.count(2)>=3)
+            pump(.2); fold_count=len(folds)
+            pump(.2)
+            assert len(folds)==fold_count and len(records)==6 and phases[-1]==2
+            mode=2; until(lambda:len(records)==7)
+            pump(.2); mode_count=len(modes)
+            pump(.2); assert len(modes)==mode_count
             assert records[-1][0]=='pose'
             p=records[-1][1].request.pose.pose.position
             assert abs(p.x-12.)<1e-6 and abs(p.y-6.)<1e-6
@@ -125,7 +155,7 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             end_goal=submit(100); ref.game_progress=5
             assert result(end_goal)==GoalStatus.STATUS_CANCELED
             assert proc.poll() is None
-            print('PASS: B ROS action 接受/成功/取消/人工占用/十秒交还/过洞/不重试/比赛结束')
+            print('PASS: B ROS action 接受/成功/取消/人工占用/十秒交还/过洞/模式与机构持续发送闭环/比赛结束')
         except BaseException:
             log.flush(); log.seek(0); print(log.read(),file=sys.stderr); raise
         finally:

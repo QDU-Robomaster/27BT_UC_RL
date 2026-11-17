@@ -15,12 +15,8 @@
 // 多数端口仍用临时的标准消息；雷达端口改用带类型的快照消息。
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
-#include <std_msgs/msg/bool.hpp>
-#include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
-#include <std_msgs/msg/float32_multi_array.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
-#include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/int32_multi_array.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 
@@ -60,7 +56,7 @@ double yaw_from_quaternion(double x, double y, double z, double w)  // x,y,z,w �
 //         配置，接口组换话题名时只改它
 // 返回：无（构造函数，构造完成即完成注册）
 // 副作用：
-//   - 在 node 上创建 10 个 publisher、7 个 subscription；
+//   - 在 node 上创建实际使用的 publisher、subscription 和 action 客户端；
 //   - 数据到达时回调会整段加锁写：pose_ / nav_state_ / gimbal_rel_ / fold_state_ /
 //     ref_ / aim_ / 雷达目标快照；
 //   - 末尾打一条 INFO 日志，把四个关键话题名打印出来，方便现场核对接线。
@@ -68,19 +64,14 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
 {
   if (cfg_.own_faction != 1 && cfg_.own_faction != 2)
     throw std::invalid_argument("RosPorts requires manually configured own_faction: 1 red / 2 blue");
-  // ROS 回调占位符 _1；本文件回调都写成 lambda，这里保留不影响编译
-  using std::placeholders::_1;
 
   // ---------------- publisher 一览（队列深度统一 10） ----------------
-  //   gimbal_pub_    Float32MultiArray(9) 云台目标角 rol,pit,yaw + 一二阶导（当前决策层不主动发）
-  //   aim_pub_       Int32MultiArray(4) 自瞄指令 [type, id, fire, free_fire]
+  //   aim_client_    AimCommand 自瞄意图，独立C负责重传
   //
   // 先按顺序登记所有链路（出 → 入），这样 /sentry/iface_status 里的表格顺序是固定的，
   // 现场看表时不需要每次都重新找位置。
   register_link("nav_target", cfg_.nav_action_name, "rm2027_interfaces/action/NavigationTarget", true);
-  register_link("gimbal_target", cfg_.gimbal_target_topic,
-                "std_msgs/msg/Float32MultiArray", true);
-  register_link("aim_cmd", cfg_.aim_cmd_topic, "std_msgs/msg/Int32MultiArray", true);
+  register_link("aim_cmd", "/aim_executor/intent", "rm2027_interfaces/msg/AimCommand", true);
   register_link("nav_phase", cfg_.nav_phase_topic, "std_msgs/msg/UInt8", false);
   register_link("odom", cfg_.odom_topic, "nav_msgs/msg/Odometry", false);
   register_link("gimbal_angle", cfg_.gimbal_angle_topic, "std_msgs/msg/Float32", false);
@@ -118,10 +109,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
       });
 
   nav_client_ = rclcpp_action::create_client<NavigationTarget>(node_, cfg_.nav_action_name);
-  gimbal_pub_ =
-      node_->create_publisher<std_msgs::msg::Float32MultiArray>(cfg_.gimbal_target_topic, 10);
   referee_client_ = std::make_shared<RefereeClient>(*node_);
-  aim_pub_ = node_->create_publisher<std_msgs::msg::Int32MultiArray>(cfg_.aim_cmd_topic, 10);
+  aim_client_ = std::make_shared<AimClient>(*node_);
 
   // 订阅 B 的执行阶段。取消目标后仍有效：洞中取消不会让决策误以为已出洞而开火。
   subscriptions_.push_back(node_->create_subscription<std_msgs::msg::UInt8>(
@@ -178,7 +167,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         fold_state_ = m->data;
       }));
 
-  // 业务观测经A的/referee/state；人工点兼容入口另订阅桥总话题。
+  // 裁判与雷达业务观测统一经 A 的 /referee/state。
   // 本回调从A的/referee/state读取裁判/雷达/前哨业务数据，把总话题字段灌进 ref_ 快照与各本地镜像
   // （镜像字段名沿用旧 typed 消息，下游读取零改动）。桥不做任何新鲜度/合法性判断，
   // referee_alive=false 时本层把 ref_.valid 压 false，由决策侧 Guard 降级。
@@ -189,6 +178,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("referee");
         const bool alive = m->referee_alive;
+        ref_.referee_alive = alive;
         const bool red = cfg_.own_faction == 1;
 
         // ---- 裁判快照 ----
@@ -213,11 +203,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         robot_hp_.ally_1_robot_hp = m->ally_1_hp;
         robot_hp_.ally_3_robot_hp = m->ally_3_hp;
         robot_hp_.ally_4_robot_hp = m->ally_4_hp;
-        robot_hp_.ally_7_robot_hp = m->remain_hp;
         robot_hp_.damage_difference = m->damage_difference;
-        robot_hp_.outpost_r_hp = m->outpost_r_hp;
         robot_hp_.ally_base_hp = m->red_base;
-        robot_hp_.outpost_b_hp = m->outpost_b_hp;
         robot_hp_.enemy_base_hp = m->enemy_base;
         robot_hp_.ally_control_degree = m->ally_control_degree;
         robot_hp_.enemy_control_degree = m->enemy_control_degree;
@@ -227,19 +214,9 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         field_event_.supply_zone_active = m->supply_zone_active;
         field_event_.small_energy_state = m->small_energy_state;
         field_event_.big_energy_state = m->big_energy_state;
-        field_event_.fortress_r_state = m->fortress_r_state;
-        field_event_.fortress_b_state = m->fortress_b_state;
-        field_event_.base_gain_r_state = m->base_gain_r_state;
-        field_event_.base_gain_b_state = m->base_gain_b_state;
         field_event_.own_highland_gain = m->own_highland_gain;
-        field_event_.central_highland_r_state = m->central_highland_r_state;
-        field_event_.central_highland_b_state = m->central_highland_b_state;
-        field_event_.outpost_gain_r_state = m->outpost_gain_r_state;
-        field_event_.outpost_gain_b_state = m->outpost_gain_b_state;
         field_event_.outpost_r_control = m->outpost_r_control;
         field_event_.outpost_b_control = m->outpost_b_control;
-        field_event_.base_r_control = m->base_r_control;
-        field_event_.base_b_control = m->base_b_control;
 
         // ---- RFID 镜像 ----
         rfid_.supply_zone_own = m->own_blood_supply_unoverlapping || m->own_blood_supply_overlapping;
@@ -259,12 +236,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         ground_pos_.standard_4.y = m->standard_4_y;
         ground_pos_.valid = alive;
 
-        // ---- 弹量与金币镜像 ----
-        allowance_.projectile_allowance_17mm = m->bullet_17_remain;
-        allowance_.remaining_gold_coin = m->remaining_gold_coin;
-
         // ---- 哨兵信息镜像 ----
-        sentry_info_.exchanged_projectile_allowance = m->exchanged_bullet_num;
         sentry_info_.remote_allowance_exchange_times = m->exchanged_bullet_times;
         sentry_info_.remote_hp_exchange_times = m->exchanged_blood_times;
         sentry_info_.can_free_respawn = m->could_risen_free;
@@ -274,7 +246,6 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.team_allowance_exchangeable = m->team_allowance_left;
         sentry_info_.posture = m->current_state;
         sentry_info_.posture_strengthened = m->posture_strengthened;
-        sentry_info_.energy_mechanism_activatable = m->own_mech_state;
         sentry_info_.attack_pose_remain_s = m->attack_pose_remain_s;
         sentry_info_.defence_pose_remain_s = m->defence_pose_remain_s;
         sentry_info_.move_pose_remain_s = m->move_pose_remain_s;
@@ -283,7 +254,6 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.strengthened_move_remain_s = m->strengthened_move_remain_s;
 
         // ---- 前哨状态镜像（HP、四态及激活计时均来自A具名业务字段） ----
-        have_outpost_status_ = alive;
         outpost_status_.source_age_ms = 0;
         outpost_status_.activation_source_age_ms = m->cc_age_ms;
         outpost_status_.outpost_r_hp_valid = alive;
@@ -354,7 +324,6 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
           radar_sequence_ = m->radar_sequence;
           radar_received_valid_ = true;
         }
-        radar_typed_active_ = true;
       }));
 
   // 自瞄跟踪列表（方案 A：由自瞄进程把 target_frame 序列化到 ROS）
@@ -402,9 +371,9 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
 
   // 启动日志：把 B 的接口、里程计、折叠状态、雷达四个关键名字打出来，现场排查接线用
   RCLCPP_INFO(node_->get_logger(),
-              "RosPorts: nav_action=%s nav_phase=%s odom=%s fold_state=%s radar=%s",
+              "RosPorts: nav_action=%s nav_phase=%s odom=%s fold_state=%s referee_state=%s",
               cfg_.nav_action_name.c_str(), cfg_.nav_phase_topic.c_str(),
-              cfg_.odom_topic.c_str(), cfg_.fold_state_topic.c_str(), cfg_.radar_topic.c_str());
+              cfg_.odom_topic.c_str(), cfg_.fold_state_topic.c_str(), cfg_.referee_state_topic.c_str());
 }
 
 // ------------------------------------------------------------------ 导航
@@ -532,8 +501,7 @@ double RosPorts::gimbal_relative()
   return gimbal_rel_;
 }
 
-// ------------------------------------------------------------------ 云台
-// 云台由自瞄进程控制，决策层不下发云台指令；这里只建了 gimbal_pub_，没有对外接口。
+// ------------------------------------------------------------------ 采购
 // 购买只排入应用持有的A客户端，实际发布由常驻A接口子树驱动。
 bool RosPorts::buy_ammo(int rounds)
 {
@@ -580,6 +548,7 @@ RefereeSnapshot RosPorts::referee()
   auto result = ref_;
   // BBT 规则保留最后收到的比赛/资源快照；关键购买操作另查新鲜度。
   result.valid &= !(guard_enabled_ && sim_source_seen_);
+  if (guard_enabled_ && sim_source_seen_) result.referee_alive.reset();
   if (!result.valid ||
       input_age_locked("referee") + ref_.source_age_ms > cfg_.ref_stale_ms)
   {
@@ -742,14 +711,10 @@ std::array<Observation::Outpost, 2> RosPorts::radar_outposts()
 //   fire — 本次是否开火（1 = 打，0 = 只跟不打）
 //   free_fire — 是否允许自瞄自由开火（1 = 允许，0 = 必须由决策/Guard 放行）
 // 返回：无
-// 副作用：发布 Int32MultiArray(4) 到 cfg_.aim_cmd_topic，顺序 [type, id, fire, free_fire]
+// 副作用：内容变化时生成新编号并发布 /aim_executor/intent，不等待自瞄回执
 void RosPorts::aim_set(uint8_t type, uint16_t id, bool fire, bool free_fire)  // 目标/开火参数
 {
-  std_msgs::msg::Int32MultiArray msg;
-  // 布尔量按 1/0 转成 int，顺序必须和协议一致
-  msg.data = {static_cast<int>(type), static_cast<int>(id), fire ? 1 : 0, free_fire ? 1 : 0};
-  aim_pub_->publish(msg);
-  note_tx("aim_cmd");
+  if (aim_client_->submit(type, id, fire, free_fire)) note_tx("aim_cmd");
 }
 
 // 读自瞄跟踪视图（最近一包跟踪结果）。
