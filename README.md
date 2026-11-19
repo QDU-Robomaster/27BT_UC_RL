@@ -1,5 +1,7 @@
 # 02 A / B / C执行器与完成状态
 
+> **版本说明（2026-11-19）**：本文同时记录提交 `12cea0a` 的软件基线和下一版开发快照。当前分支的代码仍使用 335 字节裁判载荷和旧导航接线；下文的 302 字节载荷、A/B 坐标职责和 `/sentry_pose` 属于下一版。本次仅同步文档，按当前分支运行时以仓库内的代码和配置为准。
+
 更新日期：2026-11-18。三份项目总览文档为：[通信约定](docs/communication_design.md)、本文、[实施规划](docs/roadmap.md)。本文区分已实现代码与待实现目标；下一步转向决策本身，调用入口详见[决策调用A/B/C](docs/decision_executor_contract.md)。后续安排以实施规划为准。
 
 ## 后续修改边界
@@ -38,7 +40,7 @@ Main（常驻，trees/main.xml）
 
 | 模块 | 已完成 | 尚未完成 |
 |---|---|---|
-| 桥 | 具名字段转发、335字节快照、两项远程uint16次数、折叠转发 | 电控配套与实机联合验收 |
+| 桥 | 具名字段转发、302字节快照、两项远程uint16次数、折叠转发 | 电控配套与实机联合验收 |
 | A | 消息、三槽FIFO、去重、常驻发送、结果判定、树接线、旧采购迁移 | 结果驱动的策略消费、主动姿态/增益点购买的业务接线及实机收尾 |
 | B | 独立节点和执行树、Nav2 action、判区与过洞、操作手接管、成功/取消终态 | 实车定位标定、导航与机构联合验收 |
 | 半RL | 保留旧观测、模型及规则基础 | 独立权限、互斥模式与生命周期基本框架 |
@@ -121,7 +123,7 @@ ros2 service call /sentry/reload_decision_tree std_srvs/srv/Trigger '{}'
 
 B已实现为独立常驻节点 `navigation_executor_node`，执行树为 [navigation_executor.xml](src/sentry_decide/trees/navigation_executor.xml)。已确认的完整设计放在包内 [NAVIGATION_EXECUTOR_PLAN.md](src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)，几何数据的唯一真源位于 [config/geometry](src/sentry_decide/config/geometry/)，不放docs。
 
-B接口通过 `/navigation_executor/navigate` 接受最终点ID与有序途经点ID；当前 `NavigateToTarget` 只提交最终点，途经点数组为空。途经点ID逐个作为普通导航目标；洞中心只用于Nav2的 `NavigateThroughPoses` 中间位。B订阅map系位姿，红蓝转换后自行判区；所有跨区路线都走洞，同侧低区到高区必须经mid。
+B接口通过 `/navigation_executor/navigate` 接受最终点ID与有序途经点ID；当前 `NavigateToTarget` 只提交最终点，途经点数组为空。途经点ID逐个作为普通导航目标；洞中心只用于Nav2的 `NavigateThroughPoses` 中间位。A将官方红蓝数据转换到己方决策系；B订阅map系位姿，标定后自行判区并发布`/sentry_pose`给决策；所有跨区路线都走洞，同侧低区到高区必须经mid。
 
 开局由电控设置 ROTOR。过洞顺序由行为树表达：ROTOR到本侧对正点→导航成功→FOLLOW确认→折叠确认→一次提交[中心,对侧对正点]→导航成功→展开确认→ROTOR确认。导航成功就代表到点且停住，B不另等停稳、不发速度。模式和折叠/展开未确认时每个tick（20 Hz）持续发送对应命令，phase=2，直到最近一次反馈达到目标状态。
 
@@ -129,7 +131,7 @@ B接口通过 `/navigation_executor/navigate` 接受最终点ID与有序途经�
 
 B只有成功和取消两个action终态，Result为空；非法最终点或途经点ID在接受阶段拒绝。决策等待节点只返回RUNNING或SUCCESS，没有失败分支。决策换点或比赛结束是取消。B发布phase（0空闲/1普通/2过洞/3人工），供决策在洞中禁火。
 
-独立启动（与决策指定同一阵营和配置；实车标定前保留nav_to_field.enabled=false）：
+以下是代码基线 `12cea0a` 的 B 启动命令（与决策指定同一阵营和配置；实车标定前保留 `nav_to_field.enabled=false`）。下一版的启动参数见[坐标处理约定](docs/coordinate_pipeline.md)：
 
 ```bash
 ros2 run sentry_decide navigation_executor_node --ros-args -p own_team:=red -p config:=/home/chengdong/27BT-UC/src/sentry_decide/config/decision.yaml
@@ -192,3 +194,5 @@ ros2 run sentry_decide sentry_decide_node --ros-args -p own_team:=red -p config_
 独立`referee_executor_node`只用于单独调试，不能与统一程序同时启动A。桥按[bridge.launch.py](src/ros2_libxr/launch/bridge.launch.py)及[bridge.yaml](src/ros2_libxr/config/bridge.yaml)启动。
 
 最近一次C代码交付中，rm2027_interfaces与sentry_decide依赖构建成功，sentry_decide包14项测试全部通过，包括A/B既有回归、C的20 ms重传/回执/去重/重建和统一程序接线；安装后的独立C命令/回执/结果闭环也通过。几何已有45点/6洞核验记录；软件桩不代表实车导航、机构、电控或自瞄已验收。本轮只更新文档，验证链接、代码事实与差异，不将上次测试表述为本轮重跑。正式训练保持暂停。
+
+坐标职责、一次六洞标定和启动参数见 [坐标处理约定](docs/coordinate_pipeline.md)。决策不再自行转换 `/odom`；B 从 A 读取操作手目标。
