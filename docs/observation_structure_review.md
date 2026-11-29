@@ -12,7 +12,7 @@
 
 ### 1.1 当前实际链路
 
-1. **当前稳定状态**：桥接收 310 字节、116 个数据字段的 `sentry_ref` 快照并发布给 A；A 的 `/referee/state` 提供己方视角业务状态，含己方 17mm 热量、热量上限、基础冷却率和冷却增益。当前模型 schema 仍是 `sentry-obs-v9-103`。见 `src/ros2_libxr/include/ros2_libxr/referee_pack.hpp`、`src/rm2027_interfaces/msg/RefereeState.msg` 和 `src/sentry_decide/config/observation_schema.json`。
+1. **当前稳定状态**：桥接收 310 字节、116 个数据字段的 `sentry_ref` 快照并发布给 A；A 的 `/referee/state` 提供己方视角业务状态，含己方 17mm 热量、热量上限、基础冷却率和冷却增益。当前观测 schema 为 `sentry-obs-v10-105`（105 维）。见 `src/ros2_libxr/include/ros2_libxr/referee_pack.hpp`、`src/rm2027_interfaces/msg/RefereeState.msg` 和 `src/sentry_decide/config/observation_schema.json`。
 2. **最近事件**：payload 末尾只有 latest_event_id、param_1、param_2，表示最近一次全局事件；没有事件序号、来源时间、到达时间或待处理队列。见 docs/communication_design.md:48-49、:167-169 和 src/rm2027_interfaces/msg/RefereeState.msg:543-552。
 3. **命令回执**：A 按 request_id 返回业务终态；B 的 action feedback/result 表示导航阶段和最终到达/取消；C 的 receipt 只表示收到命令。见 docs/communication_design.md:184、:203、:219-226、:442。
 4. **奖励与评估真值**：RL I/O v1 明确不定义奖励；奖励必须由真实事件归因，不能用到点、靠近或重复发意图代替。见 docs/rl_io_contract.md:3、docs/roadmap.md:135。

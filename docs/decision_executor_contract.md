@@ -1,8 +1,8 @@
 # 决策如何调用 A、B、C
 
-> 2026-11-26 最新指令：只保留完整RL，不保存保底、半RL或多模式仲裁；桥及A/B/C不改。决策侧第一批实现与验收范围见[纯RL迁移记录](pure_rl_migration_20261126.md)。下文旧模式、旧树和旧采购路径描述保留为历史材料，不作为继续实现这些路径的要求。完整HRL、观测与训练仍须按总方案验收，不能把动作接线当作RL已完成。
+> 2026-11-26 最新指令：只保留完整RL，不保存保底、半RL或多模式仲裁；桥及A/B/C不改。决策侧第一批实现与验收范围见[纯RL迁移记录](pure_rl_migration_20261126.md)。旧模式、旧树和旧采购路径的过期描述已于2026-11-29删除。完整HRL、观测与训练仍须按总方案验收，不能把动作接线当作RL已完成。
 
-更新日期：2026-11-18。本文按当前代码说明决策层调用入口、返回含义与状态归属，作为下一轮修改决策的接入基线；消息字段以[通信约定](communication_design.md)为准，执行器实现状态见[README](../README.md)，后续业务见[实施规划](roadmap.md)。
+更新日期：2026-11-29。本文按当前代码说明决策层调用入口、返回含义与状态归属，作为下一轮修改决策的接入基线；消息字段以[通信约定](communication_design.md)为准，执行器实现状态见[README](../README.md)，后续业务见[实施规划](roadmap.md)。
 
 ## 1. 进程、树与调用层次
 
@@ -12,11 +12,10 @@
 Main（常驻；默认20 Hz）
 └─ Parallel
    ├─ TickDecisionSubTree → DecisionTreeHost中的Decision（可替换）
-   │  ├─ 比赛门控、规则事实、候选生成、仲裁、Guard → safe
-   │  ├─ PrepareRefereeIntent → 长期RefereeClient排队
-   │  └─ Parallel
-   │     ├─ KeepRunningUntilFailure → NavigateToTarget → B action
-   │     └─ SubmitAimIntent → 长期AimClient → C intent
+   │  └─ ReactiveFallback「纯RL决策主树」
+   │     ├─ ReactiveSequence：IsMatchRunning → BuildObservation → BuildMask
+   │     │  → ReadRlDecision → GuardDecision → SubmitRlDecision（输出safe并统一提交）
+   │     └─ PausePolicy：无新鲜合法动作时暂停新提交，不替换在途命令
    ├─ KeepRunningUntilFailure → ForceSuccess → RefereeExecutorSubTree
    │  └─ ReadRefereeState → SubmitRefereeIntent → WaitRefereeResult
    └─ KeepRunningUntilFailure → ForceSuccess → AimExecutorSubTree
@@ -31,11 +30,11 @@ A接口树负责客户端读写；C子树通过C节点的缓存与方法推进�
 
 | 执行器 | 决策提交什么 | 决策侧入口 | 对外接口 | 返回信息实际表示什么 |
 |---|---|---|---|---|
-| A | 一次采购或姿态请求 | 当前为`PrepareRefereeIntent`；完整能力为`RefereeClient::enqueue` | `/referee/intent`、`/referee/state`、`/referee/result` | 业务回读达到目标，或A窗口/参数失败 |
-| B | 最终点ID及有序途经点ID | `NavigateToTarget` → `Ports::nav_submit` | `/navigation_executor/navigate` action；`/navigation_executor/phase` | 已到最终决策点；取消由action表示 |
-| C | 目标类型、目标编号、fire、free_fire | `SubmitAimIntent` → `Ports::aim_set` → `AimClient` | `/aim_executor/intent`、`/aim_executor/result` | 自瞄收到了当前编号，不能据此认定命中、击杀或任务完成 |
+| A | 一次采购或姿态请求 | `SubmitRlDecision`的safe字段；完整能力为`RefereeClient::enqueue` | `/referee/intent`、`/referee/state`、`/referee/result` | 业务回读达到目标，或A窗口/参数失败 |
+| B | 最终点ID及有序途经点ID | `SubmitRlDecision` → `Ports::nav_submit` | `/navigation_executor/navigate` action；`/navigation_executor/phase` | 已到最终决策点；取消由action表示 |
+| C | 目标类型、目标编号、fire、free_fire | `SubmitRlDecision` → `Ports::aim_set` → `AimClient` | `/aim_executor/intent`、`/aim_executor/result` | 自瞄收到了当前编号，不能据此认定命中、击杀或任务完成 |
 
-模型和规则均应先生成自己的候选，再由当前决策链输出`safe`，由统一出口调用执行器。当前仍为旧profile仲裁；三种模式互斥的新版决策尚未实现。
+完整RL是唯一候选来源：`ReadRlDecision`读取联合动作，`GuardDecision`按观测与掩码校验后输出`safe`，由`SubmitRlDecision`统一调用执行器；保底、半RL及旧profile仲裁已删除，无新鲜合法动作时暂停新提交。
 
 ## 2. 调用 A：采购与姿态
 
@@ -43,7 +42,7 @@ A接口树负责客户端读写；C子树通过C节点的缓存与方法推进�
 
 ```text
 safe.buy_ammo / safe.buy_hp
-→ PrepareRefereeIntent（当前C++类名BuySupply）
+→ SubmitRlDecision
 → Ports::buy_ammo / buy_hp
 → RosPorts::request_purchase
 → RefereeClient::enqueue（分配request_id并记录decision_epoch）
@@ -54,7 +53,7 @@ safe.buy_ammo / safe.buy_hp
 → WaitRefereeResult写根黑板referee_results
 ```
 
-当前端口仅接受远程买弹参数100、远程买血参数1，分别映射`REMOTE_AMMO`、`REMOTE_HP`；这两个参数是当前适配调用约定，不是让决策计算裁判累计目标。两类采购各有10秒节拍，时间保存在长期Context；成功入队才更新时间。`PrepareRefereeIntent`返回SUCCESS仅表示本帧检查完成，入队失败也不阻塞决策，不能把它作为购买成功条件。
+当前端口仅接受远程买弹参数100、远程买血参数1，分别映射`REMOTE_AMMO`、`REMOTE_HP`；这两个参数是当前适配调用约定，不是让决策计算裁判累计目标。两类采购各有10秒节拍，时间保存在长期Context；成功入队才更新时间。`SubmitRlDecision`提交失败不阻塞决策tick，不能把它作为购买成功条件。
 
 ### 已具备但当前Decision尚未自动调用的能力
 
@@ -73,13 +72,13 @@ A有ammo/hp/posture三槽FIFO；长期客户端每槽最多保留一笔，不能
 
 `RefereeClient::state()`提供A最新业务观测；主树同时写入根黑板`referee_state`。`RefereeClient::results()`及根黑板`referee_results`提供当前代请求终态。等待时为RUNNING；本代仍有在途请求时`WaitRefereeResult`继续RUNNING，等待结束后有FAILED则返回FAILURE，外层ForceSuccess保证Main继续运行。
 
-SUCCEEDED是回读目标达到：采购指成功累计已达到，不是“仅受理”，也不等待实际HP/弹量到账。FAILED含参数不可表达或首次发送后的1.1秒未达到目标；窗口外仍可能兑换成功。结果会保留到换代，不是读一次就消费的事件队列；后续决策须按`request_id + operation`记录已处理项，明确何时允许新请求。当前规则尚未按这些终态驱动任务策略。
+SUCCEEDED是回读目标达到：采购指成功累计已达到，不是“仅受理”，也不等待实际HP/弹量到账。FAILED含参数不可表达或首次发送后的1.1秒未达到目标；窗口外仍可能兑换成功。结果会保留到换代，不是读一次就消费的事件队列；后续决策须按`request_id + operation`记录已处理项，明确何时允许新请求。当前决策尚未按这些终态驱动任务策略。
 
 ## 3. 调用 B：目标点与路线
 
 ```text
 safe.target_point
-→ NavigateToTarget
+→ SubmitRlDecision
 → Ports::nav_submit(target_point_id, route_point_ids)
 → /navigation_executor/navigate（NavigationTarget action）
 → B自行查点、判区、选洞、驱动Nav2/模式/折叠、处理人工任务
@@ -87,13 +86,13 @@ safe.target_point
 → Ports::nav_state / nav_phase
 ```
 
-现有`NavigateToTarget`传入的是`nav_submit(safe.target_point, {})`，所以当前Decision只提交最终点，途经点数组为空。B的action和端口已支持有序`route_point_ids`，将来完整路线如何编码为这些点仍需在决策层明确，不能把支持数组等同于已经实现0～4次有向过洞动作合同。
+当前`SubmitRlDecision`以`nav_submit(safe.target_point, {})`提交，所以Decision只提交最终点，途经点数组为空。B的action和端口已支持有序`route_point_ids`，将来完整路线如何编码为这些点仍需在决策层明确，不能把支持数组等同于已经实现0～4次有向过洞动作合同。
 
 | 决策操作或输入 | 当前行为 |
 |---|---|
 | 相同最终点和相同途经点数组 | 长期RosPorts去重，不逐帧创建action；已成功目标也不自动重发 |
 | 更换点或途经点数组 | 取消自己的旧goal，提交新goal；旧回调用内部代数隔离 |
-| `safe.target_point < 0` | `NavigateToTarget`调用`nav_clear()`，取消自己提交的目标；不向B发负点ID，不发停车 |
+| `safe.target_point < 0` | `SubmitRlDecision`调用`nav_clear()`，取消自己提交的目标；不向B发负点ID，不发停车 |
 | B action服务尚未就绪 | 本地保留目标，下一次`nav_submit`继续尝试 |
 | 非法点ID | B在接受阶段拒绝，当前适配置Idle且不重发；不是B接受任务后的第三种终态，等待叶仍不返回FAILURE |
 | 人工占用或当前洞尚未完成 | B保留最新决策目标；等待叶继续RUNNING，不把人工到点当决策成功 |
@@ -120,7 +119,7 @@ safe.target_type / target_id / fire_allowed / free_fire
 
 C收到新编号后替换当前命令；重复当前编号不重启已完成流程；不匹配的receipt忽略。收到匹配receipt即停止定时发送，结果发布需等C子树下一次tick。没有匹配receipt就一直重传，不产生失败、超时或置信度分支。
 
-结果读取入口是`ros_ports->aim_client()->result()`，返回`optional<AimReceipt>`；新内容提交会清空旧缓存，旧编号结果不能完成新命令。`/result`与客户端缓存是同一条反馈链的发布端和接收端，当前没有根黑板`aim_results`键，也没有把该回执用于规则任务完成判定。
+结果读取入口是`ros_ports->aim_client()->result()`，返回`optional<AimReceipt>`；新内容提交会清空旧缓存，旧编号结果不能完成新命令。`/result`与客户端缓存是同一条反馈链的发布端和接收端，当前没有根黑板`aim_results`键，也没有把该回执用于任务完成判定。
 
 四个话题全部采用KeepLast(10)、reliable、volatile。旧`topics.*.aim_cmd`仍参加配置非空校验，但不控制C出口；旧`/sentry/attack_cmd`不再发布。`/sentry/aim_targets`仍是独立跟踪观测，与收件回执用途不同。
 
@@ -144,19 +143,17 @@ Standby的裁判死亡例外直接交出目标选择和开火权，不等待导�
 
 | 想改的内容 | 当前入口 | 应保持的边界 |
 |---|---|---|
-| 比赛门控、规则优先级和任务组合 | `trees/decision.xml`、`src/bt_nodes.cpp`、`src/rule_planner.cpp` | 只输出意图，执行器进度留在长期对象 |
+| 比赛门控、观测构建与RL动作读取 | `trees/decision.xml`、`src/bt_nodes.cpp` | 只输出意图，执行器进度留在长期对象 |
 | 最终动作及Guard | `Decision`类型、`src/core.cpp`、`GuardDecision` | 区分战略偏好与实际不可执行约束，保持洞中禁火等反馈 |
-| 模式互斥、观测权限及RL失效恢复 | `Context`、仲裁节点、`src/main.cpp`、`DecisionTreeHost` | 现有profile不是三模式，不能直接改名宣称完成 |
-| A采购/姿态触发与结果消费 | `PrepareRefereeIntent`、既有`RefereeClient`入口 | 交易成功与发出请求分开，明确结果只处理一次与新ID条件 |
-| B任务保持、结束和完整路线 | `NavigateToTarget`及既有nav端口 | 使用点ID/途经点ID，显式取消，不接管洞内流程 |
-| C目标、自由选择和许可开火 | `SubmitAimIntent`及既有aim端口 | 命令送达与战斗结果分开，重传继续归C |
+| RL动作时效、合法性Guard与暂停策略 | `ReadRlDecision`、`GuardDecision`、`PausePolicy`、`DecisionTreeHost` | 只有完整RL；无新鲜合法动作时暂停新提交，不替换在途命令 |
+| A采购/姿态触发与结果消费 | `SubmitRlDecision`的A字段、既有`RefereeClient`入口 | 交易成功与发出请求分开，明确结果只处理一次与新ID条件 |
+| B任务保持、结束和完整路线 | `SubmitRlDecision`的B字段及既有nav端口 | 使用点ID/途经点ID，显式取消，不接管洞内流程 |
+| C目标、自由选择和许可开火 | `SubmitRlDecision`的C字段及既有aim端口 | 命令送达与战斗结果分开，重传继续归C |
 
-先确定任务输入、输出、保持/结束/抢占、结果消费和模式交接，再修改规则或模型接线。主动姿态、LOCAL_AMMO、完整路线与任务反馈仍属于决策待接入业务；三模式的权限和切换应按用户后续确认推进，算法研究不自动构成实现或训练授权。转接桥与A/B代码、接口、执行树、运行配置继续受根目录AGENTS约束。
+先确定任务输入、输出、保持/结束/抢占、结果消费，再修改模型接线。主动姿态、LOCAL_AMMO、完整路线与任务反馈仍属于决策待接入业务；只保留完整RL，保底、半RL及多模式仲裁不再实现，算法研究不自动构成实现或训练授权。转接桥与A/B代码、接口、执行树、运行配置继续受根目录AGENTS约束。
 
 代码定位：上述相对源码入口均位于`src/sentry_decide/`；消息位于`src/rm2027_interfaces/`。本次说明据代码核对，没有修改执行器。
 
-## 下一版坐标接口（2026-11-19 开发快照）
-
-下文记录本地开发实现，未随本文档提交。当前分支的代码仍按 `12cea0a` 的坐标接口运行。
+## 坐标接口（当前实现）
 
 A发布己方语义及己方坐标的 `/referee/state`；操作手目标也经A交给B。B独占map标定转换，发布 `/sentry_pose` 给决策。决策只使用固定战略ID与己方模板，不转换红蓝或map坐标。详见 [坐标处理约定](coordinate_pipeline.md)。

@@ -81,7 +81,7 @@ ros2 run sentry_decide navigation_executor_node --ros-args -p config:=/absolute/
 
 `RefereeState` 中原先 `_r_/_b_` 的字段更名为 `_own_/_enemy_`，原先 `r_mechanism_*/b_mechanism_*` 更名为 `own_mechanism_*/enemy_mechanism_*`；原始 `RefereeSummary` 不变。消息消费者需要随接口一起重编译。
 
-模型输入维度仍为 103，坐标语义版本改为 `sentry-obs-v9-103`，预处理为 `own-side-v4`。模型预处理不再旋转蓝方位置或位移；沿用既有机器人 ID 归一化处理。旧官方坐标数据/模型不能仅改版本标签冒充新坐标数据。
+观测 schema 已升级为 `sentry-obs-v10-105`（105 维）。模型预处理不再旋转蓝方位置或位移；沿用既有机器人 ID 归一化处理。旧官方坐标数据/模型不能仅改版本标签冒充新坐标数据。
 
 ## 本轮验证
 

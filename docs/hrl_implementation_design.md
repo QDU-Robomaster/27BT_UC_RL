@@ -1,6 +1,6 @@
 # 完整 RL Manager/Worker 实现设计
 
-> 2026-11-26 最新指令：只保留完整RL，不保存保底、半RL或多模式仲裁；桥及A/B/C不改。决策侧第一批实现与验收范围见[纯RL迁移记录](pure_rl_migration_20261126.md)。下文旧模式、旧树和旧采购路径描述保留为历史材料，不作为继续实现这些路径的要求。完整HRL、观测与训练仍须按总方案验收，不能把动作接线当作RL已完成。
+> 2026-11-26 最新指令：只保留完整RL，不保存保底、半RL或多模式仲裁；桥及A/B/C不改。决策侧第一批实现与验收范围见[纯RL迁移记录](pure_rl_migration_20261126.md)。旧模式、旧树和旧采购路径的过期描述已于2026-11-29删除。完整HRL、观测与训练仍须按总方案验收，不能把动作接线当作RL已完成。
 
 > 实现收口：2026-11-25 用户要求一次性完成设计。当前实现默认值与训练预算统一以 [完整 HRL 首版总方案](rl_training_implementation_spec.md) 及其配套 JSON 为准；本文保留先前讨论和来源记录，若有“待定”或旧值冲突，以总方案为准。设计收口不表示代码、运行验收或正式训练已经完成。
 2026-11-25 最新决定：连续数值直接保留观测合同定义的原值和原单位，坐标保留原坐标；不做额外缩放、归一化、标准化或数值裁剪。此前的固定尺度、区间和尺度常数提案全部取消。枚举 one-hot、二值/有效位、未知值识别继续保留；现有合同已单独定义的热量比例字段保持其定义，不额外缩放。此决定不授权改变既有坐标转换、外部观测合同或受保护执行器。
@@ -137,7 +137,7 @@ Manager 接收当前 Goal，并输出这段要做什么、目标对象/区域是
 | 段计时、结束原因、请求关联 | 调度与日志 | 不自动变成模型输入 |
 | 仿真真实战果 | 可选训练奖励依据 | 与策略输入分开；使用范围待确认 |
 
-跨周期 Goal 是显式的策略运行状态；除此之外，首版 Manager 和 Worker 都不使用循环网络隐状态。新局时清空 Goal、段计时及其他策略运行态；比赛中 HRL 进程重启时不持久化恢复旧 Goal，依据当前观测重新选择。Manager 常规每 20 个 Worker 步（2 秒）重评；活动 Goal 无合法终点时按前述例外提前重选。若 `referee_alive=false` 导致整帧无效，则跳过本步策略决策、不发新 A/B/C 动作、不记策略动作样本；已提交命令按现有执行器行为继续，收到有效观测后恢复策略。当前并无半 RL 或与其互斥的保底/多模式切换合同。决策进程通过 `RosPorts` 订阅 B 发布的 `/navigation_executor/phase`（`std_msgs/UInt8`；3 表示操作手占用），并提供 `Ports::nav_phase()`；冻结的 RL I/O v1 也定义了 `BObservation.navigation_phase`。当前旧版 103 维 `observation_wire` 未序列化 `nav_phase`，未来 Manager 应从 v1 适配后的字段读取。操作手接管期间暂停策略输出；接管结束后基于最新观测强制重选 Goal，不恢复旧 Goal。人工执行期间的动作不记作策略采样。缺失数据不自动记为策略任务失败。
+跨周期 Goal 是显式的策略运行状态；除此之外，首版 Manager 和 Worker 都不使用循环网络隐状态。新局时清空 Goal、段计时及其他策略运行态；比赛中 HRL 进程重启时不持久化恢复旧 Goal，依据当前观测重新选择。Manager 常规每 20 个 Worker 步（2 秒）重评；活动 Goal 无合法终点时按前述例外提前重选。若 `referee_alive=false` 导致整帧无效，则跳过本步策略决策、不发新 A/B/C 动作、不记策略动作样本；已提交命令按现有执行器行为继续，收到有效观测后恢复策略。当前并无半 RL 或与其互斥的保底/多模式切换合同。决策进程通过 `RosPorts` 订阅 B 发布的 `/navigation_executor/phase`（`std_msgs/UInt8`；3 表示操作手占用），并提供 `Ports::nav_phase()`；冻结的 RL I/O v1 也定义了 `BObservation.navigation_phase`。当前 `sentry-obs-v10-105` 的 `observation_wire` 仍未序列化 `nav_phase`，Manager 应从 v1 适配后的字段读取。操作手接管期间暂停策略输出；接管结束后基于最新观测强制重选 Goal，不恢复旧 Goal。人工执行期间的动作不记作策略采样。缺失数据不自动记为策略任务失败。
 
 战术区域或实体的固定目录与动态真值不同：选择固定区域 ID 不会自动泄漏区域内隐藏状态；但从仿真真值构造动态实体候选、合法掩码或持久身份并传给部署策略，可能突破五帧信息边界。目录、候选与运行状态的来源须分别说明。
 
@@ -322,7 +322,7 @@ GAE 的 λ 是估计器的迹衰减，不改变奖励定义或 γ。跨 k 步转
 
 **Manager 和 Worker 不需要变成两个行为树节点。**候选接法是在现有 Python RL 推理进程内组成一个策略 Module，由 Manager 选择/保持 Goal，Worker 生成动作候选；行为树只在已有 RL 候选读取位置接收 Worker 的最终动作。Goal 留在策略进程的 runtime state 中，不交给 B 或 C 执行器。
 
-行为树 XML 仍规定固定控制流：Main 并行推进决策子树与 A/C 接口子树；Decision 子树按固定顺序构建状态、计算规则保底、读取并仲裁 RL 候选、Guard，再将最终动作交给既有节点。`DecisionTreeHost` 能重载 Decision 子树，但“可重载”不表示每轮自动变化，也不表示可不改代码就插入 Manager/Worker。当前运行时的 RL 返回结构仍是旧版 13 个整数；覆盖 v1 的完整联合动作需要更新决策层数据与解析接口。本候选不把 Manager/Worker 描述成已有 BT 插件，也不修改执行器树。
+行为树 XML 已是纯RL固定控制流：Main 并行推进决策子树与 A/C 接口子树；Decision 子树按固定顺序构建观测与掩码、读取完整RL联合动作、合法性Guard，再由 `SubmitRlDecision` 统一提交。`DecisionTreeHost` 能重载 Decision 子树，但“可重载”不表示每轮自动变化，也不表示可不改代码就插入 Manager/Worker。当前运行时的 RL 返回结构已是 v1 的 18 个 int32 完整联合动作。本候选不把 Manager/Worker 描述成已有 BT 插件，也不修改执行器树。
 
 建议对策略调用方暴露一个策略 Module，Interface 仅表达“一次决策”和“生命周期重置”，将两层网络、目标保持和采样细节留在 Implementation 内部。概念形式：
 
@@ -335,7 +335,7 @@ policy.reset(reason) -> initial_runtime_state
 
 实际编码需分步完成：先把 v1 的五帧编码和联合动作表示接好，再实现 Goal 及调度，随后接入两层策略、分层样本收集和训练。最后在实际调用链核对，训练内循环可以直接调用兼容 Adapter，无须每一步真实经过 ROS 收发。
 
-当前 [rl_inference_node.py](../src/sentry_decide/tools/rl_inference_node.py) 仍是六个动作头与 13 个线整数的旧实现，尚未覆盖 v1 的完整动作；[observation_wire.hpp](../src/sentry_decide/include/sentry_decide/observation_wire.hpp) 仍声明旧的 103 维观测。它们不能仅加一个上层网络就视为完成 HRL 或符合 v1。这些是未来决策层接入项，本轮未修改。
+旧 [rl_inference_node.py](../src/sentry_decide/tools/rl_inference_node.py)（六头/13整数）已不被任何树、测试或工具引用，属遗留文件；当前推理入口为 [hrl_inference_node.py](../src/sentry_decide/tools/hrl_inference_node.py)，动作合同为 v1 完整联合动作；[observation_wire.hpp](../src/sentry_decide/include/sentry_decide/observation_wire.hpp) 已声明 `sentry-obs-v10-105`（105 维）。不能仅加一个上层网络就视为完成 HRL 或符合 v1。
 
 ## 9. 开始编码前仍需收敛的决定
 

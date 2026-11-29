@@ -22,10 +22,8 @@
 Main（常驻，trees/main.xml）
 └── Parallel
     ├── TickDecisionSubTree → DecisionTreeHost持有的Decision
-    │   ├── 比赛门控、规则任务、旧RL仲裁与Guard
-    │   ├── PrepareRefereeIntent → A客户端
-    │   ├── NavigateToTarget → B 的 NavigationTarget action
-    │   └── SubmitAimIntent → /aim_executor/intent
+    │   ├── 比赛门控、观测与掩码构建、完整RL动作读取、合法性Guard与提交（无新鲜合法动作则暂停）
+    │   └── SubmitRlDecision 统一提交：A采购/姿态、B导航点、C自瞄意图
     ├── KeepRunningUntilFailure
     │   └── ForceSuccess
     │       └── RefereeExecutorSubTree
@@ -124,13 +122,13 @@ A使用独立`RefereeExecutor` ROS Node，订阅`/referee/summary`和`/referee/i
 ros2 service call /sentry/reload_decision_tree std_srvs/srv/Trigger '{}'
 ```
 
-这是当前Decision重建验证入口，返回decision_epoch，不是完整/半RL模式选择服务。B独立持有过洞进度；重建决策不会取消B目标，也不再因过洞拒绝重建。
+这是当前Decision重建验证入口，返回decision_epoch，不是模式选择服务。B独立持有过洞进度；重建决策不会取消B目标，也不再因过洞拒绝重建。
 
 ## B：导航与完整过洞
 
 B已实现为独立常驻节点 `navigation_executor_node`，执行树为 [navigation_executor.xml](src/sentry_decide/trees/navigation_executor.xml)。已确认的完整设计放在包内 [NAVIGATION_EXECUTOR_PLAN.md](src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)，几何数据的唯一真源位于 [config/geometry](src/sentry_decide/config/geometry/)，不放docs。
 
-B接口通过 `/navigation_executor/navigate` 接受最终点ID与有序途经点ID；当前 `NavigateToTarget` 只提交最终点，途经点数组为空。途经点ID逐个作为普通导航目标；洞中心只用于Nav2的 `NavigateThroughPoses` 中间位。A将官方红蓝数据转换到己方决策系；B订阅map系位姿，标定后自行判区并发布`/sentry_pose`给决策；所有跨区路线都走洞，同侧低区到高区必须经mid。
+B接口通过 `/navigation_executor/navigate` 接受最终点ID与有序途经点ID；当前决策只提交最终点，途经点数组为空。途经点ID逐个作为普通导航目标；洞中心只用于Nav2的 `NavigateThroughPoses` 中间位。A将官方红蓝数据转换到己方决策系；B订阅map系位姿，标定后自行判区并发布`/sentry_pose`给决策；所有跨区路线都走洞，同侧低区到高区必须经mid。
 
 开局由电控设置 ROTOR。过洞顺序由行为树表达：ROTOR到本侧对正点→导航成功→FOLLOW确认→折叠确认→一次提交[中心,对侧对正点]→导航成功→展开确认→ROTOR确认。导航成功就代表到点且停住，B不另等停稳、不发速度。模式和折叠/展开未确认时每个tick（20 Hz）持续发送对应命令，phase=2，直到最近一次反馈达到目标状态。
 

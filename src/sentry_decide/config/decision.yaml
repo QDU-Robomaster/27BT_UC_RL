@@ -8,7 +8,6 @@ nav_to_field: {enabled: false, dx: 0.0, dy: 0.0, dyaw_deg: 0.0, scale: 1.0}
 strategy: 1          # 0 = S1（不过洞）, 1 = S2（过洞）
 side_choice: 0       # 进攻侧：0 = 开局走左（到前哨旁，默认）, 1 = 走右
 start_region: own_low    # 开局一定在我方家旁边的低处；复活是原地复活，区域不变
-profile: 0           # 默认影子验收；1 RL优先 / 2 雷达降级且分歧时保底，均不代表安全认证
 
 caps:
   # 实车默认关闭：折叠反馈闭环尚未接入时，不能宣称支持折叠过洞。
