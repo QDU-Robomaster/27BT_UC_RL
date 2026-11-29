@@ -1,0 +1,26 @@
+[  7%] Built target sentry_decide_core
+[ 12%] Built target sentry_referee_executor
+[ 23%] Built target sentry_aim_executor
+[ 16%] Built target sentry_referee_client
+[ 27%] Built target sentry_decide_config
+[ 30%] Built target referee_executor_node
+[ 34%] Built target aim_executor_node
+[ 40%] Built target sentry_decide_bt
+[ 47%] Built target sentry_decide_config_tests
+[ 47%] Built target sentry_navigation_core
+[ 52%] Built target sentry_decide_bt_models
+[ 54%] Built target sentry_application_lifecycle_test
+[ 58%] Built target sentry_decide_regression_tests
+[ 65%] Built target sentry_navigation_core_tests
+[ 65%] Built target sentry_decide_tests
+[ 67%] Building CXX object CMakeFiles/sentry_decide_blackboard_tests.dir/test/blackboard_test.cpp.o
+[ 69%] Built target sentry_decide_bt_model
+[ 80%] Built target sentry_navigation_executor
+[ 80%] Built target sentry_decide_ros
+[ 87%] Built target sentry_aim_executor_tests
+[ 85%] Built target sentry_decide_ports_tests
+[ 90%] Built target sentry_decide_node
+[ 94%] Built target sentry_navigation_executor_tests
+[ 98%] Built target navigation_executor_node
+[100%] Linking CXX executable sentry_decide_blackboard_tests
+[100%] Built target sentry_decide_blackboard_tests

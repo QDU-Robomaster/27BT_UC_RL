@@ -8,6 +8,7 @@
   /fold_cmd → fold_cmd；非法值（>2）不下发
 """
 import os
+import math
 import pty
 import struct
 import subprocess
@@ -95,63 +96,151 @@ class Parser:
 
 
 # ---------------------------------------------------------------- sentry_ref 载荷
-PACK_FMT = (
-    '<'
-    'B' 'B'                    # robot_id, robot_level
-    'H' 'H' 'H' 'H' 'H'        # remain_hp, max_hp, cooling, heat, power_limit
-    '3B'                       # 三项电源输出，逐项0/1
-    'BB' 'H' 'Q'               # game_type, game_progress, stage_remain, sync
-    '3H2BH2B'                  # 弹量/远程次数/复活资格/费用/基础姿态/机关标志
-    '34B'                      # RFID 独立字段，逐项0/1
-    'H' 'H' 'H'                # bullet_17_remain, our_outpose, red_base
-    '13f'                      # 己方地面位置(10: 重装+3+4+保留4) + robot_pos(3)
-    'B'                        # referee_alive
-    '6H' 'h' '3H'               # 全量血量+R/B前哨 / 伤害差 / 控制度+金币
-    '16B' 'H' 'B' '6B'         # field_event
-    'B' 'H' '7B'               # sentry_info 扩展
-    'I'                        # radar_sequence
-    + 'HBBffBHBBHBBHBB' * 4    # radar robots
-    + 'HHBBBHHH'               # 金币 / 敌哨兵姿态 / 装甲
-    + 'ff'                     # map（操作手指点坐标）
-    + 'BBHBBiiBHhi'            # custom control
+# Explicit wire fixture: one entry per field, in the agreed 310-byte order.
+# Kept independent of the C++ header so a wire layout change cannot silently update the sender.
+WIRE_FIELDS = (
+    ('referee_alive', 'B', False),
+    ('game_progress', 'B', 4),
+    ('stage_remain_time', 'H', 502),
+    ('robot_level', 'B', 4),
+    ('remain_hp', 'H', 250),
+    ('max_hp', 'H', 505),
+    ('exchanged_bullet_num', 'H', 3000),
+    ('exchanged_bullet_times', 'H', 300),
+    ('exchanged_blood_times', 'H', 513),
+    ('current_state', 'B', 2),
+    ('own_mech_state', 'B', False),
+    ('out_of_combat', 'B', True),
+    ('team_allowance_left', 'H', 512),
+    ('posture_strengthened', 'B', True),
+    ('attack_pose_remain_s', 'B', 15),
+    ('defence_pose_remain_s', 'B', 16),
+    ('move_pose_remain_s', 'B', 17),
+    ('strengthened_attack_remain_s', 'B', 18),
+    ('strengthened_defence_remain_s', 'B', 19),
+    ('strengthened_move_remain_s', 'B', 20),
+    ('bullet_17_remain', 'H', 520),
+    ('ally_base_hp', 'H', 521),
+    ('ally_1_hp', 'H', 522),
+    ('ally_3_hp', 'H', 523),
+    ('ally_4_hp', 'H', 524),
+    ('ally_7_hp', 'H', 249),
+    ('enemy_base_hp', 'H', 526),
+    ('outpost_r_hp', 'H', 527),
+    ('outpost_b_hp', 'H', 528),
+    ('damage_difference', 'h', -1234),
+    ('remaining_gold_coin', 'H', 530),
+    ('ally_control_degree', 'H', 531),
+    ('enemy_control_degree', 'H', 532),
+    ('supply_zone_active', 'B', 1),
+    ('small_energy_state', 'B', 2),
+    ('big_energy_state', 'B', 1),
+    ('fortress_r_state', 'B', 4),
+    ('fortress_b_state', 'B', 3),
+    ('base_gain_r_state', 'B', 2),
+    ('base_gain_b_state', 'B', 1),
+    ('own_highland_gain', 'B', False),
+    ('central_highland_r_state', 'B', 3),
+    ('central_highland_b_state', 'B', 2),
+    ('outpost_gain_r_state', 'B', 1),
+    ('outpost_gain_b_state', 'B', 2),
+    ('outpost_r_control', 'B', 0),
+    ('outpost_b_control', 'B', 1),
+    ('base_r_control', 'B', 2),
+    ('base_b_control', 'B', 0),
+    ('heavy_x', 'f', 12.25),
+    ('heavy_y', 'f', 12.5),
+    ('standard_3_x', 'f', 12.75),
+    ('standard_3_y', 'f', 13.0),
+    ('standard_4_x', 'f', 13.25),
+    ('standard_4_y', 'f', 13.5),
+    ('map_target_x', 'f', 13.75),
+    ('map_target_y', 'f', 14.0),
+    ('enemy_x', '4f', (0.0, 2.5, 15.25, 27.0)),
+    ('enemy_y', '4f', (1.0, 0.0, 8.5, 14.0)),
+    ('enemy_hp', '4H', (400, 65535, 0, 700)),
+    ('enemy_bullet_17_remain', '4H', (65535, 123, 0, 400)),
+    ('enemy_healing_buff', '4B', (71, 72, 73, 74)),
+    ('enemy_cooling_buff', '4H', (72, 73, 74, 75)),
+    ('enemy_defence_buff', '4B', (73, 74, 75, 76)),
+    ('enemy_neg_defence', '4B', (74, 75, 76, 77)),
+    ('enemy_attack_buff', '4H', (75, 76, 77, 78)),
+    ('enemy_major_status', '4B', (0, 1, 3, 255)),
+    ('enemy_sentry_posture', 'B', 255),
+    ('enemy_coins_remaining', 'H', 568),
+    ('enemy_coins_cumulative', 'H', 569),
+    ('total_damage_ally', 'I', 70070),
+    ('total_damage_enemy', 'I', 70071),
+    ('ally_1_bullet_remaining', 'i', -70072),
+    ('ally_3_bullet_remaining', 'i', -70073),
+    ('ally_4_bullet_remaining', 'i', -70074),
+    ('ally_base_status', 'B', 2),
+    ('ally_base_shield', 'B', 1),
+    ('enemy_base_status', 'B', 1),
+    ('enemy_base_shield', 'B', 2),
+    ('ally_fortress_mechanism_active', 'B', True),
+    ('ally_fortress_mechanism_time', 'i', -70080),
+    ('enemy_fortress_mechanism_active', 'B', True),
+    ('enemy_fortress_mechanism_time', 'i', -70082),
+    ('outpost_r_mechanism_active', 'B', True),
+    ('outpost_r_mechanism_time', 'i', -70084),
+    ('outpost_b_mechanism_active', 'B', True),
+    ('outpost_b_mechanism_time', 'i', -70086),
+    ('r_mechanism_active', 'B', False),
+    ('r_mechanism_time', 'i', -60),
+    ('b_mechanism_active', 'B', True),
+    ('b_mechanism_time', 'i', 0),
+    ('injury_total_damage', 'I', 70091),
+    ('injury_killer_robot_id', 'H', 103),
+    ('out_of_combat_countdown', 'I', 70093),
+    ('can_remote_heal', 'B', False),
+    ('can_remote_ammo', 'B', True),
+    ('buff_robot_id', 'H', 107),
+    ('buff_type', 'B', 2),
+    ('buff_level', 'i', -70098),
+    ('buff_max_time', 'I', 70099),
+    ('buff_left_time', 'I', 70100),
+    ('tech_core_max_difficulty', 'I', 4),
+    ('tech_core_basic_state', 'I', 3),
+    ('tech_core_putin_state', 'I', 1),
+    ('tech_core_move_state', 'I', 0),
+    ('tech_core_rotate_state', 'I', 1),
+    ('enemy_tech_core_status', 'I', 2),
+    ('tech_core_remain_time_all', 'I', 70107),
+    ('tech_core_remain_time_step', 'I', 70108),
+    ('latest_event_id', 'B', 7),
+    ('latest_event_param_1', 'B', 2),
+    ('latest_event_param_2', 'B', 0),
+    ('self_17mm_barrel_heat', 'H', 0),
+    ('self_shooter_barrel_heat_limit', 'H', 320),
+    ('self_shooter_barrel_cooling_value', 'H', 50),
+    ('self_cooling_buff', 'H', 120),
 )
-
-ROBOT0 = (101, 1, 1, 2.5, 3.5, 1, 400, 1, 10, 20, 30, 5, 200, 1, 0)
-ROBOT1 = (102, 1, 0, 0.0, 0.0, 1, 65535, 0, 0, 0, 0, 0, 0, 1, 1)
-ROBOT2 = (103,) + ROBOT1[1:]
-ROBOT3 = (107,) + ROBOT1[1:]
+PACK_FMT = '<' + ''.join(fmt for _, fmt, _ in WIRE_FIELDS)
+assert struct.calcsize(PACK_FMT) == 310
 
 
-def build_pack():
-    return struct.pack(
-        PACK_FMT,
-        7, 3,                      # robot_id, level
-        250, 400, 45, 240, 60,     # hp/max/cooling/heat/power
-        1, 0, 1,                  # 云台/底盘/发射输出
-        1, 4, 300, 0x1122334455667788,  # 比赛类型、阶段、剩时、时间戳
-        3000, 300, 513, 1, 0, 777, 2, 1,  # 具名购买/复活/姿态状态
-        1, 0, 1, *([0] * 30), 1,   # RFID 首/第3/末字段为true
-        80, 1100, 500,            # 弹量 / 己方前哨 / 基地
-        1.0, 2.0, 5.0, 6.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0,  # 重装/3/4 + 保留
-        9.0, 8.0, 90.0,           # robot_pos
-        1,                        # referee_alive
-        300, 280, 260, 800, 1150, 850,  # ally hp + 敌基地 + R/B 前哨
-        -15, 120, 100,            # 伤害差 / 控制度
-        500,                      # 金币
-        1, 2, 0, 1, 2, 0, 1,      # field_event 状态们
-        1, 0, 1, 2, 0, 1, 2, 0, 1,
-        120, 3,                   # dart time/target
-        1, 0, 2, 1, 0, 2,         # rmul
-        1, 1000, 1,               # out_of_combat / team / strengthened
-        10, 20, 30, 40, 50, 60,   # 姿态剩余时间
-        77,                       # radar_sequence
-        *ROBOT0, *ROBOT1, *ROBOT2, *ROBOT3,
-        55, 66, 1, 4,             # 敌金币 / 敌哨兵姿态
-        1, 12, 34, 56,            # 装甲
-        6.5, 7.5,                 # map 指点坐标
-        1, 1, 42,                 # cc version/type/seq
-        2, 4, -60, 45, 0x0F, 20, 5, 99,   # 前哨/激活/mask/age/event
-    )
+def build_pack(overrides=None):
+    expected = {name: value for name, _, value in WIRE_FIELDS}
+    expected.update(overrides or {})
+    values = []
+    for name, _, _ in WIRE_FIELDS:
+        value = expected[name]
+        values.extend(value if isinstance(value, tuple) else (value,))
+    return struct.pack(PACK_FMT, *values), expected
+
+
+def assert_summary(message, expected):
+    # Constants do not appear among serialized ROS fields.
+    assert set(message.get_fields_and_field_types()) == set(expected)
+    for name, value in expected.items():
+        actual = getattr(message, name)
+        if isinstance(value, tuple):
+            assert list(actual) == list(value), (name, actual, value)
+        elif isinstance(value, float):
+            assert math.isclose(actual, value, abs_tol=1e-6), (name, actual, value)
+        else:
+            assert actual == value, (name, actual, value)
 
 
 def main():
@@ -189,45 +278,53 @@ def main():
         spin(0.5)
         assert proc.poll() is None, 'bridge died'
 
-        os.write(master, encode('sentry_ref', build_pack()))
+        payload, expected = build_pack()
+        # The event fields precede the appended weapon telemetry extension.
+        assert payload[-11:-8] == bytes([7, 2, 0])
+        os.write(master, encode('sentry_ref', payload))
         os.write(master, encode('fold_state', bytes([3])))
         spin(0.5)
-
         assert summaries, 'no /referee/summary received'
-        m = summaries[-1]
-        assert m.referee_alive is True
-        assert m.robot_id == 7 and m.robot_level == 3
-        assert m.remain_hp == 250 and m.max_hp == 400
-        assert m.power_gimbal_output and not m.power_chassis_output and m.power_launcher_output
-        assert m.game_type == 1 and m.game_progress == 4
-        assert m.stage_remain_time == 300
-        assert m.exchanged_bullet_num == 3000
-        assert m.exchanged_bullet_times == 300
-        assert m.exchanged_blood_times == 513
-        assert m.could_risen_free is True
-        assert m.risen_cost == 777
-        assert m.current_state == 2 and m.own_mech_state is True
-        assert m.out_of_combat is True and m.team_allowance_left == 1000
-        assert m.posture_strengthened is True and m.attack_pose_remain_s == 10
-        assert m.own_base is True and m.own_highland_center is False
-        assert m.enemy_highland_center is True
-        assert m.enemy_tunnel_zrapezium_up is True
-        assert m.enemy_tunnel_zrapezium_down is False
-        assert m.bullet_17_remain == 80 and m.our_outpose == 1100 and m.red_base == 500
-        assert m.ally_1_hp == 300 and m.enemy_base == 800 and m.damage_difference == -15
-        assert m.remaining_gold_coin == 500
-        assert m.fortress_r_state == 1 and m.outpost_r_control == 1 and m.outpost_b_control == 2
-        assert abs(m.heavy_x - 1.0) < 1e-6 and abs(m.standard_4_y - 8.0) < 1e-6
-        assert abs(m.x - 9.0) < 1e-6 and abs(m.angle - 90.0) < 1e-6
-        assert m.radar_sequence == 77
-        assert m.radar_robot_id[0] == 101 and abs(m.radar_x[0] - 2.5) < 1e-6
-        assert m.radar_hp[0] == 400 and m.radar_hp[1] == 65535
-        assert m.radar_major_status[1] == 1
-        assert m.enemy_coins_remaining == 55 and m.enemy_sentry_posture == 4
-        assert m.armor_x_mm == 12 and m.armor_radius_mm == 56
-        assert abs(m.map_target_x - 6.5) < 1e-6 and m.map_target_y == 7.5
-        assert m.cc_sequence == 42 and m.r_outpost_status == 2
-        assert m.r_mechanism_time == -60 and m.cc_event_param == 99
+        assert_summary(summaries[-1], expected)
+
+        # A second snapshot must overwrite every boolean and preserve sentinels,
+        # signed extrema, both event parameters and array slot order verbatim.
+        overrides = {name: not value for name, value in expected.items()
+                     if isinstance(value, bool)}
+        overrides.update({
+            'damage_difference': -32768,
+            'ally_1_bullet_remaining': -2147483648,
+            'total_damage_ally': 4294967295,
+            'enemy_hp': (65535, 0, 600, 500),
+            'enemy_bullet_17_remain': (0, 65535, 20, 30),
+            'enemy_major_status': (255, 3, 2, 1),
+            'enemy_sentry_posture': 6,
+            'r_mechanism_time': 2147483647,
+            'b_mechanism_time': -2147483648,
+            'latest_event_id': 1,
+            'latest_event_param_1': 7,
+            'latest_event_param_2': 103,
+        })
+        payload, expected = build_pack(overrides)
+        previous = len(summaries)
+        os.write(master, encode('sentry_ref', payload))
+        spin(0.3)
+        assert len(summaries) == previous + 1
+        assert_summary(summaries[-1], expected)
+
+        # Old wire format, truncation and trailing bytes must not publish a summary.
+        previous = len(summaries)
+        for invalid in (bytes(302), bytes(335), payload[:-1], payload + b'\x00'):
+            os.write(master, encode('sentry_ref', invalid))
+        spin(0.3)
+        assert len(summaries) == previous, 'invalid sentry_ref length accepted'
+        # No event is an explicit snapshot value, not an instruction to keep the last event.
+        payload, expected = build_pack({
+            'latest_event_id': 0, 'latest_event_param_1': 0, 'latest_event_param_2': 0})
+        os.write(master, encode('sentry_ref', payload))
+        spin(0.3)
+        assert len(summaries) == previous + 1
+        assert_summary(summaries[-1], expected)
 
         assert folds and folds[-1].data == 3, 'no /fold_state'
 

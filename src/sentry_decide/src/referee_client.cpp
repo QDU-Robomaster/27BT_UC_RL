@@ -20,6 +20,11 @@ RefereeClient::RefereeClient(rclcpp::Node& node)
       [this](State::ConstSharedPtr value) {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = *value;
+        if (value->game_progress != 4)
+        {
+          entries_.clear();
+          active_ = {};
+        }
       });
   result_sub_ = node.create_subscription<Result>("/referee/result", 10,
       [this](Result::ConstSharedPtr value) {
@@ -43,6 +48,7 @@ std::size_t RefereeClient::slot(std::uint8_t operation)
 std::optional<std::uint64_t> RefereeClient::enqueue(Intent intent)
 {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ && state_->game_progress != 4) return std::nullopt;
   if (intent.operation < Intent::REMOTE_AMMO || intent.operation > Intent::POSTURE)
     return std::nullopt;
   auto& active = active_[slot(intent.operation)];
@@ -56,6 +62,7 @@ std::optional<std::uint64_t> RefereeClient::enqueue(Intent intent)
 void RefereeClient::submit_pending()
 {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (state_ && state_->game_progress != 4) return;
   // DDS尚未匹配A时保留本地新意图，不把没有接收者的发布当作已提交。
   if (intent_pub_->get_subscription_count() == 0) return;
   for (auto& item : entries_)

@@ -1,0 +1,50 @@
+{
+  "scope": "physical fixed opening only, SDK Nav2/auto-aim substitutes; not training",
+  "team": "red",
+  "run": "/home/chengdong/27BT-UC-simside/runs/fixed_opening_red_20261126_04",
+  "error": null,
+  "source_mismatch": [],
+  "physics_frames": 2400,
+  "physics_continuous": true,
+  "physical_distances_m": {
+    "point136": 0.0256119275645012,
+    "folded_center": 0.021003772901302377,
+    "exit": 0.01620600236792268,
+    "point153": 0.07085965455066338
+  },
+  "navigation_passed": true,
+  "schema_v10_shape": true,
+  "designated_fire_commanded": true,
+  "enemy_outpost_initial_hp": 1000,
+  "enemy_outpost_min_hp": 0,
+  "enemy_outpost_damage_observed": true,
+  "engine_destruction_events": [
+    {
+      "by": "red",
+      "id": "1213:1",
+      "team": "blue",
+      "tick": 1213,
+      "time": 60.666666667,
+      "type": "outpost_destroyed"
+    }
+  ],
+  "mapped_destruction_events": [
+    {
+      "engine_event": {
+        "by": "red",
+        "id": "1213:1",
+        "team": "blue",
+        "tick": 1213,
+        "time": 60.666666667,
+        "type": "outpost_destroyed"
+      },
+      "wire": [
+        2,
+        111,
+        0
+      ]
+    }
+  ],
+  "post_opening_reason_observed": true,
+  "full_opening_passed": true
+}

@@ -1,5 +1,5 @@
 // ros2_libxr 转接桥：libxr 串口话题 ↔ ROS2 话题的纯字段映射。
-// 接口唯一事实源：docs/communication_design.md（v3.x）
+// 裁判字段事实源：rm2027_interfaces/msg/RefereeSummary.msg；线布局见 docs/communication_design.md。
 //   下行: sentry_ref → /referee/summary ； fold_state → /fold_state
 //   上行: /ref_tx   → sentry_buy_bullet_num / sentry_remote_buy_bullet_times /
 //                     sentry_remote_buy_hp_times / sentry_state
@@ -241,32 +241,15 @@ private:
   void publish_summary(const RefereePackWire & w)
   {
     RefereeSummary m;
-    m.header.stamp = now();
-
     m.referee_alive = w.referee_alive != 0;
-
-    m.game_type = w.game_type;
     m.game_progress = w.game_progress;
     m.stage_remain_time = w.stage_remain_time;
-    m.sync_time_stamp = w.sync_time_stamp;
-
-    m.robot_id = w.robot_id;
     m.robot_level = w.robot_level;
     m.remain_hp = w.remain_hp;
     m.max_hp = w.max_hp;
-    m.shooter_cooling_value = w.shooter_cooling_value;
-    m.shooter_heat_limit = w.shooter_heat_limit;
-    m.chassis_power_limit = w.chassis_power_limit;
-    m.power_gimbal_output = w.power_gimbal_output != 0;
-    m.power_chassis_output = w.power_chassis_output != 0;
-    m.power_launcher_output = w.power_launcher_output != 0;
-
     m.exchanged_bullet_num = w.exchanged_bullet_num;
     m.exchanged_bullet_times = w.exchanged_bullet_times;
     m.exchanged_blood_times = w.exchanged_blood_times;
-    m.could_risen_free = w.could_risen_free != 0;
-    m.could_risen_exchanged = w.could_risen_exchanged != 0;
-    m.risen_cost = w.risen_cost;
     m.current_state = w.current_state;
     m.own_mech_state = w.own_mech_state != 0;
     m.out_of_combat = w.out_of_combat != 0;
@@ -278,56 +261,19 @@ private:
     m.strengthened_attack_remain_s = w.strengthened_attack_remain_s;
     m.strengthened_defence_remain_s = w.strengthened_defence_remain_s;
     m.strengthened_move_remain_s = w.strengthened_move_remain_s;
-
-    m.own_base = w.own_base != 0;
-    m.own_highland_center = w.own_highland_center != 0;
-    m.enemy_highland_center = w.enemy_highland_center != 0;
-    m.own_trapezium = w.own_trapezium != 0;
-    m.enemy_trapezium = w.enemy_trapezium != 0;
-    m.own_slope_before_r1b1 = w.own_slope_before_r1b1 != 0;
-    m.own_slope_after_r1b1 = w.own_slope_after_r1b1 != 0;
-    m.enemy_slope_before_r4b4 = w.enemy_slope_before_r4b4 != 0;
-    m.enemy_slope_after_r4b4 = w.enemy_slope_after_r4b4 != 0;
-    m.own_terrain_crossing_up_r2b2 = w.own_terrain_crossing_up_r2b2 != 0;
-    m.own_terrain_crossing_down_r2b2 = w.own_terrain_crossing_down_r2b2 != 0;
-    m.enemy_terrain_corrssing_up_r2b2 = w.enemy_terrain_corrssing_up_r2b2 != 0;
-    m.enemy_terrain_corrssing_down_r2b2 = w.enemy_terrain_corrssing_down_r2b2 != 0;
-    m.own_terrain_crossing_up_r3b3 = w.own_terrain_crossing_up_r3b3 != 0;
-    m.own_terrain_crossing_down_r3b3 = w.own_terrain_crossing_down_r3b3 != 0;
-    m.enemy_terrain_corrssing_up_r3b5 = w.enemy_terrain_corrssing_up_r3b5 != 0;
-    m.enemy_terrain_corrssing_down_r3b3 = w.enemy_terrain_corrssing_down_r3b3 != 0;
-    m.own_fortress = w.own_fortress != 0;
-    m.own_outpost = w.own_outpost != 0;
-    m.own_blood_supply_unoverlapping = w.own_blood_supply_unoverlapping != 0;
-    m.own_blood_supply_overlapping = w.own_blood_supply_overlapping != 0;
-    m.own_assemble = w.own_assemble != 0;
-    m.enemy_assemble = w.enemy_assemble != 0;
-    m.center_resource_rmul = w.center_resource_rmul != 0;
-    m.enemy_fortress = w.enemy_fortress != 0;
-    m.enemy_outpost = w.enemy_outpost != 0;
-    m.own_tunnel_cross_down = w.own_tunnel_cross_down != 0;
-    m.own_tunnel_cross_up = w.own_tunnel_cross_up != 0;
-    m.own_tunnel_zrapezium_down = w.own_tunnel_zrapezium_down != 0;
-    m.own_tunnel_zrapezium_up = w.own_tunnel_zrapezium_up != 0;
-    m.enemy_tunnel_cross_down = w.enemy_tunnel_cross_down != 0;
-    m.enemy_tunnel_cross_up = w.enemy_tunnel_cross_up != 0;
-    m.enemy_tunnel_zrapezium_down = w.enemy_tunnel_zrapezium_down != 0;
-    m.enemy_tunnel_zrapezium_up = w.enemy_tunnel_zrapezium_up != 0;
-
     m.bullet_17_remain = w.bullet_17_remain;
-    m.our_outpose = w.our_outpose;
-    m.red_base = w.red_base;
+    m.ally_base_hp = w.ally_base_hp;
     m.ally_1_hp = w.ally_1_hp;
     m.ally_3_hp = w.ally_3_hp;
     m.ally_4_hp = w.ally_4_hp;
-    m.enemy_base = w.enemy_base;
+    m.ally_7_hp = w.ally_7_hp;
+    m.enemy_base_hp = w.enemy_base_hp;
     m.outpost_r_hp = w.outpost_r_hp;
     m.outpost_b_hp = w.outpost_b_hp;
     m.damage_difference = w.damage_difference;
+    m.remaining_gold_coin = w.remaining_gold_coin;
     m.ally_control_degree = w.ally_control_degree;
     m.enemy_control_degree = w.enemy_control_degree;
-    m.remaining_gold_coin = w.remaining_gold_coin;
-
     m.supply_zone_active = w.supply_zone_active;
     m.small_energy_state = w.small_energy_state;
     m.big_energy_state = w.big_energy_state;
@@ -344,67 +290,103 @@ private:
     m.outpost_b_control = w.outpost_b_control;
     m.base_r_control = w.base_r_control;
     m.base_b_control = w.base_b_control;
-    m.enemy_dart_hit_time_s = w.enemy_dart_hit_time_s;
-    m.enemy_dart_hit_target = w.enemy_dart_hit_target;
-    m.rmul_r_highland_activate = w.rmul_r_highland_activate;
-    m.rmul_r_highland_control = w.rmul_r_highland_control;
-    m.rmul_b_highland_activate = w.rmul_b_highland_activate;
-    m.rmul_b_highland_control = w.rmul_b_highland_control;
-    m.rmul_center_activate = w.rmul_center_activate;
-    m.rmul_center_control = w.rmul_center_control;
-
     m.heavy_x = w.heavy_x;
     m.heavy_y = w.heavy_y;
     m.standard_3_x = w.standard_3_x;
     m.standard_3_y = w.standard_3_y;
     m.standard_4_x = w.standard_4_x;
     m.standard_4_y = w.standard_4_y;
-    m.x = w.x;
-    m.y = w.y;
-    m.angle = w.angle;
-
-    m.radar_sequence = w.radar_sequence;
-    for (std::size_t i = 0; i < 4; ++i)
-    {
-      m.radar_robot_id[i] = w.radar[i].robot_id;
-      m.radar_position_known[i] = w.radar[i].position_known != 0;
-      m.radar_visible[i] = w.radar[i].visible != 0;
-      m.radar_x[i] = w.radar[i].x;
-      m.radar_y[i] = w.radar[i].y;
-      m.radar_hp_known[i] = w.radar[i].hp_known != 0;
-      m.radar_hp[i] = w.radar[i].hp;
-      m.radar_buff_known[i] = w.radar[i].buff_known != 0;
-      m.radar_healing_buff[i] = w.radar[i].healing_buff;
-      m.radar_cooling_buff[i] = w.radar[i].cooling_buff;
-      m.radar_defence_buff[i] = w.radar[i].defence_buff;
-      m.radar_neg_defence[i] = w.radar[i].neg_defence;
-      m.radar_attack_buff[i] = w.radar[i].attack_buff;
-      m.radar_major_known[i] = w.radar[i].major_known != 0;
-      m.radar_major_status[i] = w.radar[i].major_status;
-    }
-    m.enemy_coins_remaining = w.enemy_coins_remaining;
-    m.enemy_coins_cumulative = w.enemy_coins_cumulative;
-    m.enemy_sentry_posture_known = w.enemy_sentry_posture_known != 0;
-    m.enemy_sentry_posture = w.enemy_sentry_posture;
-    m.armor_known = w.armor_known != 0;
-    m.armor_x_mm = w.armor_x_mm;
-    m.armor_y_mm = w.armor_y_mm;
-    m.armor_radius_mm = w.armor_radius_mm;
-
     m.map_target_x = w.map_target_x;
     m.map_target_y = w.map_target_y;
-
-    m.cc_version = w.cc_version;
-    m.cc_message_type = w.cc_message_type;
-    m.cc_sequence = w.cc_sequence;
-    m.r_outpost_status = w.r_outpost_status;
-    m.b_outpost_status = w.b_outpost_status;
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_x[i] = w.enemy_x[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_y[i] = w.enemy_y[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_hp[i] = w.enemy_hp[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_bullet_17_remain[i] = w.enemy_bullet_17_remain[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_healing_buff[i] = w.enemy_healing_buff[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_cooling_buff[i] = w.enemy_cooling_buff[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_defence_buff[i] = w.enemy_defence_buff[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_neg_defence[i] = w.enemy_neg_defence[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_attack_buff[i] = w.enemy_attack_buff[i];
+    }
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+      m.enemy_major_status[i] = w.enemy_major_status[i];
+    }
+    m.enemy_sentry_posture = w.enemy_sentry_posture;
+    m.enemy_coins_remaining = w.enemy_coins_remaining;
+    m.enemy_coins_cumulative = w.enemy_coins_cumulative;
+    m.total_damage_ally = w.total_damage_ally;
+    m.total_damage_enemy = w.total_damage_enemy;
+    m.ally_1_bullet_remaining = w.ally_1_bullet_remaining;
+    m.ally_3_bullet_remaining = w.ally_3_bullet_remaining;
+    m.ally_4_bullet_remaining = w.ally_4_bullet_remaining;
+    m.ally_base_status = w.ally_base_status;
+    m.ally_base_shield = w.ally_base_shield;
+    m.enemy_base_status = w.enemy_base_status;
+    m.enemy_base_shield = w.enemy_base_shield;
+    m.ally_fortress_mechanism_active = w.ally_fortress_mechanism_active != 0;
+    m.ally_fortress_mechanism_time = w.ally_fortress_mechanism_time;
+    m.enemy_fortress_mechanism_active = w.enemy_fortress_mechanism_active != 0;
+    m.enemy_fortress_mechanism_time = w.enemy_fortress_mechanism_time;
+    m.outpost_r_mechanism_active = w.outpost_r_mechanism_active != 0;
+    m.outpost_r_mechanism_time = w.outpost_r_mechanism_time;
+    m.outpost_b_mechanism_active = w.outpost_b_mechanism_active != 0;
+    m.outpost_b_mechanism_time = w.outpost_b_mechanism_time;
+    m.r_mechanism_active = w.r_mechanism_active != 0;
     m.r_mechanism_time = w.r_mechanism_time;
+    m.b_mechanism_active = w.b_mechanism_active != 0;
     m.b_mechanism_time = w.b_mechanism_time;
-    m.cc_valid_mask = w.cc_valid_mask;
-    m.cc_age_ms = w.cc_age_ms;
-    m.cc_event_id = w.cc_event_id;
-    m.cc_event_param = w.cc_event_param;
+    m.injury_total_damage = w.injury_total_damage;
+    m.injury_killer_robot_id = w.injury_killer_robot_id;
+    m.out_of_combat_countdown = w.out_of_combat_countdown;
+    m.can_remote_heal = w.can_remote_heal != 0;
+    m.can_remote_ammo = w.can_remote_ammo != 0;
+    m.buff_robot_id = w.buff_robot_id;
+    m.buff_type = w.buff_type;
+    m.buff_level = w.buff_level;
+    m.buff_max_time = w.buff_max_time;
+    m.buff_left_time = w.buff_left_time;
+    m.tech_core_max_difficulty = w.tech_core_max_difficulty;
+    m.tech_core_basic_state = w.tech_core_basic_state;
+    m.tech_core_putin_state = w.tech_core_putin_state;
+    m.tech_core_move_state = w.tech_core_move_state;
+    m.tech_core_rotate_state = w.tech_core_rotate_state;
+    m.enemy_tech_core_status = w.enemy_tech_core_status;
+    m.tech_core_remain_time_all = w.tech_core_remain_time_all;
+    m.tech_core_remain_time_step = w.tech_core_remain_time_step;
+    m.latest_event_id = w.latest_event_id;
+    m.latest_event_param_1 = w.latest_event_param_1;
+    m.latest_event_param_2 = w.latest_event_param_2;
+    m.self_17mm_barrel_heat = w.self_17mm_barrel_heat;
+    m.self_shooter_barrel_heat_limit = w.self_shooter_barrel_heat_limit;
+    m.self_shooter_barrel_cooling_value = w.self_shooter_barrel_cooling_value;
+    m.self_cooling_buff = w.self_cooling_buff;
 
     summary_pub_->publish(m);
   }

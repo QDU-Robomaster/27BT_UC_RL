@@ -1,26 +1,49 @@
-"""Shared train/deploy preprocessing. ROS wire remains referee-field v8-103.
+"""Shared v10 train/deploy input encoding. Raw float64; no normalization.
 
-Model input is own-side canonical: rotate blue positions/displacements by pi,
-normalize robot IDs to roles, zero metadata and faction. Unknown values stay unknown.
+Only deployment-visible fields in the pinned manifest enter the model. Transport
+identity, clocks, source ages and control ownership stay outside model features.
 """
+from collections import deque
+from copy import deepcopy
 import hashlib
 import json
+import math
 from pathlib import Path
 import numpy as np
 
-SPEC = json.loads((Path(__file__).resolve().parent.parent/'config/observation_schema.json').read_text())
+_SCHEMA_PATH = Path(__file__).resolve().parent.parent/'config/observation_schema.json'
+SPEC = json.loads(_SCHEMA_PATH.read_text())
 SCHEMA_HASH = SPEC['schema_hash']
 OBS_DIM = SPEC['dimension']
-FEATURE = {name: i for i,name in enumerate(SPEC['features'])}
-PREPROCESSING = 'referee-to-own-v3'
+FEATURE = {name: i for i, name in enumerate(SPEC['features'])}
+PREPROCESSING = SPEC['preprocessing']
+MANIFEST_HASH = hashlib.sha256(_SCHEMA_PATH.read_bytes()).hexdigest()
+PREPROCESSING_FINGERPRINT = hashlib.sha256(Path(__file__).read_bytes()+_SCHEMA_PATH.read_bytes()).hexdigest()
 ENEMY_ROLES = (1, 3, 4, 7)
+FIELDS = SPEC['field_manifest']
 
 
-# Pin preprocessing semantics and feature order, not merely a manually assigned label.
-PREPROCESSING_FINGERPRINT = hashlib.sha256(
-    Path(__file__).read_bytes() +
-    (Path(__file__).resolve().parent.parent/'config/observation_schema.json').read_bytes()
-).hexdigest()
+def _validate_manifest():
+    if len(FIELDS) != OBS_DIM or len(FEATURE) != OBS_DIM:
+        raise ValueError('manifest dimension/duplicate field mismatch')
+    for i, field in enumerate(FIELDS):
+        required = ('index', 'name', 'kind', 'unit', 'reference_frame', 'source',
+                    'missing', 'valid_if', 'production_availability')
+        if any(key not in field for key in required) or field['index'] != i or field['name'] != SPEC['features'][i]:
+            raise ValueError('incomplete or unordered feature manifest')
+        if field['kind'] not in ('metadata', 'continuous', 'binary', 'categorical'):
+            raise ValueError('unknown field kind')
+        if any(gate not in FEATURE or FIELDS[FEATURE[gate]]['kind'] != 'binary' for gate in field['valid_if']):
+            raise ValueError('invalid validity dependency')
+        if field['kind'] == 'categorical':
+            vocabulary = field.get('vocabulary', [])
+            if not vocabulary or vocabulary[0] != 'UNKNOWN' or len(set(vocabulary)) != len(vocabulary):
+                raise ValueError('categorical vocabulary must explicitly include UNKNOWN')
+        if not field['missing'] or not field['source']:
+            raise ValueError('field has no reliable missing/source contract')
+
+
+_validate_manifest()
 
 
 def _integer(value, label):
@@ -32,117 +55,320 @@ def _integer(value, label):
 def _faction(value):
     faction = _integer(value, 'faction')
     if faction not in (1, 2):
-        raise ValueError('unknown faction: cannot resolve own-side coordinates')
+        raise ValueError('unknown faction')
     return faction
 
 
-def _enemy_role(robot_id, faction):
-    robot = _integer(robot_id, 'robot ID')
-    role = robot-(100 if faction == 1 else 0)
+def _enemy_role(robot, faction):
+    role = _integer(robot, 'robot ID') - (100 if _faction(faction) == 1 else 0)
     if role not in (*ENEMY_ROLES, 6):
-        raise ValueError('ID is not an enemy robot')
+        raise ValueError('not an enemy robot ID')
     return role
 
 
-def sanitize_observation(raw):
-    """Discard only known enemy aerial tracks; compact surviving ground tracks.
-
-    Unknown/own IDs still reject the packet: they indicate a broken identity
-    contract. Filtering one valid aerial track must not discard all ground data.
-    """
-    x = np.asarray(raw, dtype=np.float64).copy()
-    if x.shape != (OBS_DIM,) or not np.isfinite(x).all():
-        raise ValueError('invalid observation')
-    faction = _faction(x[FEATURE['faction']])
-    count = _integer(x[FEATURE['aim_count']], 'aim count')
-    if not 0 <= count <= 5:
-        raise ValueError('invalid aim count')
-    tracks = []
-    for i in range(count):
-        offset = FEATURE[f'aim_{i}_tracking']
-        tracking = _integer(x[offset], 'tracking flag')
-        if tracking not in (0, 1):
-            raise ValueError('invalid tracking flag')
-        if not tracking:
-            continue
-        role = _enemy_role(x[offset+1], faction)
-        if role == 6:
-            continue
-        if x[offset+2] < 0:
-            raise ValueError('invalid target distance')
-        tracks.append(x[offset:offset+4].copy())
-    for i in range(5):
-        offset = FEATURE[f'aim_{i}_tracking']
-        x[offset:offset+4] = tracks[i] if i < len(tracks) else (0, -1, -1, -1)
-    x[FEATURE['aim_count']] = len(tracks)
-    return x
-
-
-def canonical_observation(raw):
-    x = sanitize_observation(raw)
-    faction = _faction(x[FEATURE['faction']])
-    if faction == 2:
-        if x[FEATURE['pose_known']] == 1:
-            x[FEATURE['pos_x']] = 28-x[FEATURE['pos_x']]
-            x[FEATURE['pos_y']] = 15-x[FEATURE['pos_y']]
-        for prefix in ['mate_1','mate_3','mate_4','enemy_1','enemy_3','enemy_4','enemy_7']:
-            known = prefix+('_position_known' if prefix.startswith('mate') else '_known')
-            if x[FEATURE[known]] == 1:
-                for axis in ('dx_map','dy_map'): x[FEATURE[prefix+'_'+axis]] *= -1
-    for i in range(5):
-        if x[FEATURE[f'aim_{i}_tracking']] == 1:
-            robot = int(x[FEATURE[f'aim_{i}_robot_id']])
-            role = robot-(100 if faction == 1 else 0)
-            if role not in ENEMY_ROLES: raise ValueError('aim ID is not an enemy ground robot')
-            x[FEATURE[f'aim_{i}_robot_id']] = role
-    x[:2] = 0
-    x[FEATURE['faction']] = 0
-    return x.astype(np.float32)
-
-
 def canonical_targets(ids, faction):
-    faction = _faction(faction)
     roles = [_enemy_role(robot, faction) for robot in ids]
     if len(set(roles)) != len(roles):
-        raise ValueError('duplicate targets')
+        raise ValueError('duplicate target')
     return [role for role in roles if role != 6]
 
 
 def official_target(role, faction):
-    if role not in ENEMY_ROLES or faction not in (1,2): raise ValueError('invalid role/faction')
-    return role+(100 if faction == 1 else 0)
+    if role not in ENEMY_ROLES:
+        raise ValueError('invalid enemy role')
+    return role + (100 if _faction(faction) == 1 else 0)
+
+
+def _valid_number(value, field):
+    return math.isfinite(value) and value not in field['missing']['sentinels']
+
+
+def canonical_observation(raw):
+    """Canonical wire snapshot, retaining raw units and float64 resolution.
+
+    No spatial rotation: A/B already publish decision coordinates. Per-source
+    freshness is applied by ObservationWindow before invoking this encoder.
+    """
+    x = np.asarray(raw, dtype=np.float64).copy()
+    if x.shape != (OBS_DIM,):
+        raise ValueError('wire dimension mismatch')
+    faction = _faction(x[FEATURE['faction']])
+    for field in FIELDS:
+        if field['production_availability'] == 'UNAVAILABLE':
+            x[field['index']] = 0 if field['name'].endswith(('_known', '_position_known')) else -1
+    # Track lists are filtered before conditional dependencies are expanded.
+    count = x[FEATURE['aim_count']]
+    count_known = np.isfinite(count) and count != -1
+    count = _integer(count, 'aim count') if count_known else 0
+    if not 0 <= count <= 5:
+        raise ValueError('aim count out of range')
+    tracks = []
+    for i in range(count):
+        start = FEATURE[f'aim_{i}_tracking']
+        tracking, robot, distance, bearing = x[start:start+4]
+        if tracking != 1:
+            continue
+        if not all(np.isfinite(v) for v in (robot, distance, bearing)) or distance < 0:
+            continue  # Local bad measurement is unknown, not an invalid whole frame.
+        try:
+            role = _enemy_role(robot, faction)
+        except ValueError:
+            continue  # One unrelated/malformed target must not erase other valid tracks.
+        if role != 6:
+            tracks.append((1, role, distance, bearing))
+    for i in range(5):
+        start = FEATURE[f'aim_{i}_tracking']
+        x[start:start+4] = tracks[i] if i < len(tracks) else (0, -1, -1, -1)
+    x[FEATURE['aim_count']] = len(tracks) if count_known else -1
+    # Existing validity bits govern signed values: -1m/-1rad can be real data.
+    # If a dependent numeric measurement is nonfinite, clear its whole validity
+    # group instead of leaving known=1 next to a fabricated neutral value.
+    for field in FIELDS:
+        value = x[field['index']]
+        if field['valid_if'] and not _valid_number(value, field):
+            for gate in field['valid_if']:
+                x[FEATURE[gate]] = 0
+    return x
+
+
+sanitize_observation = canonical_observation
+
+
+def _output_names():
+    names = []
+    for field in FIELDS:
+        name, kind = field['name'], field['kind']
+        if kind == 'metadata':
+            continue
+        if kind == 'categorical':
+            names.extend(f'{name}={item}' for item in field['vocabulary'])
+        else:
+            names.append(name)
+            if not field['valid_if']:
+                names.append(name+'__valid')
+    return tuple(names)
+
+
+MODEL_FEATURES = _output_names()
+MODEL_DIM = len(MODEL_FEATURES)
+WINDOW_DIM = MODEL_DIM * SPEC['window']['frames']
+
+
+def encode_observation(raw):
+    x = canonical_observation(raw)
+    result = []
+    for field in FIELDS:
+        kind, value = field['kind'], x[field['index']]
+        if kind == 'metadata':
+            continue
+        valid = _valid_number(value, field) and all(x[FEATURE[gate]] == 1 for gate in field['valid_if'])
+        if kind == 'categorical':
+            vocabulary = field['vocabulary']
+            token = value if valid and value in vocabulary else 'UNKNOWN'
+            result.extend(float(item == token) for item in vocabulary)
+        else:
+            valid = valid and (kind != 'binary' or value in (0, 1))
+            result.append(float(value) if valid else 0.)
+            if not field['valid_if']:
+                result.append(float(valid))
+    encoded = np.asarray(result, dtype=np.float64)
+    if encoded.shape != (MODEL_DIM,) or not np.isfinite(encoded).all():
+        raise ValueError('invalid encoded model input')
+    return encoded
 
 
 def preprocessing_provenance():
-    """Expected production input metadata; tensor provenance is checked in training."""
     return dict(origin='ros-decision-input', schema_hash=SCHEMA_HASH,
-                preprocessing=PREPROCESSING,
-                contract_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                preprocessing_fingerprint=PREPROCESSING_FINGERPRINT)
-
-
-def normalization_digest(mean, std, clip):
-    """Hash the actual transported statistics before float32 inference conversion."""
-    mean = np.asarray(mean, dtype=np.float64)
-    std = np.asarray(std, dtype=np.float64)
-    if (mean.shape != (OBS_DIM,) or std.shape != (OBS_DIM,) or
-            not np.isfinite(mean).all() or not np.isfinite(std).all() or
-            (std <= 0).any() or not np.isfinite(clip) or clip <= 0):
-        raise ValueError('invalid normalization')
-    payload = dict(mean=mean.tolist(), std=std.tolist(), normalization_clip=float(clip))
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':'),
-                                     allow_nan=False).encode()).hexdigest()
+                preprocessing=PREPROCESSING, manifest_sha256=MANIFEST_HASH,
+                preprocessing_fingerprint=PREPROCESSING_FINGERPRINT,
+                dtype='float64', model_dim=MODEL_DIM, window_frames=5)
 
 
 def validate_bundle_provenance(bundle):
+    if any(key in bundle for key in ('mean', 'std', 'normalization_clip', 'normalization_count')):
+        raise ValueError('normalized legacy model is incompatible with raw v10')
     if bundle.get('input_provenance') != preprocessing_provenance():
-        raise ValueError('model input provenance mismatch; revalidate and export')
-    updates = bundle.get('ppo_updates')
-    if isinstance(updates, bool) or not isinstance(updates, int) or updates <= 0:
-        raise ValueError('model has no completed production PPO update')
-    count = bundle.get('normalization_count')
-    if isinstance(count, bool) or not isinstance(count, (int, float)) or not np.isfinite(count) or count <= 0:
-        raise ValueError('model has no validated normalization samples')
-    expected = normalization_digest(bundle['mean'], bundle['std'], bundle['normalization_clip'])
-    if bundle.get('normalization_sha256') != expected:
-        raise ValueError('model normalization provenance mismatch')
+        raise ValueError('model input provenance mismatch')
+    if bundle.get('dtype') != 'float64':
+        raise ValueError('model dtype mismatch')
+
+
+class ObservationWindow:
+    """Sample the latest atomic packet at explicit 100ms clock boundaries.
+
+    Call offer on message arrival and sample once per scheduler tick. Clock is
+    caller-supplied: monotonic on deployment, simulator clock during training.
+    Never interpolate or catch up; discontinuities invalidate the window.
+    """
+    def __init__(self, clock_kind='monotonic'):
+        if clock_kind not in ('monotonic', 'simulation'):
+            raise ValueError('clock must be deployment monotonic or simulator time')
+        self.clock_kind = clock_kind
+        self.frames = deque(maxlen=5)
+        self.frame_sequences = deque(maxlen=5)
+        self.sample_times_s = deque(maxlen=5)
+        self.packet = None
+        self.received_s = None
+        self.last_tick_s = None
+        self.last_sequence = None
+        self.identity = None
+        self.reason = 'startup'
+        self.jitter_ms = None
+        self.last_raw = None
+        self.last_metadata = None
+        self.offered_identity = None
+        self.offered_sequence = None
+        self.retired_instances = set()
+
+    def clear(self, reason):
+        self.frames.clear()
+        self.frame_sequences.clear()
+        self.sample_times_s.clear()
+        self.reason = reason
+        self.last_raw = None
+        self.last_metadata = None
+
+    def offer(self, packet, received_s):
+        if not math.isfinite(received_s):
+            raise ValueError('nonfinite receive clock')
+        self.packet = None  # Malformed input invalidates the cached packet.
+        try:
+            if packet['schema_hash'] != SCHEMA_HASH or packet['source_profile'] != SPEC['source_profile']:
+                raise ValueError('schema/source profile mismatch')
+            seq = _integer(packet['sequence'], 'sequence')
+            if seq <= 0:
+                raise ValueError('nonpositive sequence')
+            raw = packet['observation']
+            if any(not isinstance(value, (int, float)) or isinstance(value, bool) for value in raw):
+                raise ValueError('non-numeric observation field')
+            if np.asarray(raw, dtype=np.float64).shape != (OBS_DIM,):
+                raise ValueError('wire shape mismatch')
+            if len(raw) != OBS_DIM or raw[FEATURE['seq']] != seq:
+                raise ValueError('observation sequence mismatch')
+            for key in ('decision_epoch', 'match_generation'):
+                if _integer(packet[key], key) < 0:
+                    raise ValueError('negative generation')
+            if type(packet['frame_valid']) is not bool:
+                raise ValueError('frame_valid must be explicit boolean')
+            if _integer(packet['navigation_phase'], 'navigation phase') not in (0, 1, 2, 3):
+                raise ValueError('unknown ownership')
+            for source in ('referee', 'pose', 'radar', 'aim'):
+                ages = packet['sources'][source]
+                for key in ('local_age_ms', 'source_age_ms'):
+                    age = ages[key]
+                    if age is not None and (isinstance(age, bool) or not math.isfinite(age) or age < 0):
+                        raise ValueError('invalid source age')
+            mask = packet['mask']
+            if not isinstance(mask, list) or len(mask) < 7 or any(type(v) is not int for v in mask):
+                raise ValueError('invalid atomic mask')
+            if any(v not in (0, 1) for v in mask[:4]):
+                raise ValueError('invalid mask flags')
+            offset = 4
+            for _ in range(3):
+                if offset >= len(mask) or mask[offset] < 0:
+                    raise ValueError('invalid mask list')
+                count = mask[offset]
+                values = mask[offset+1:offset+1+count]
+                if len(values) != count or len(set(values)) != count or any(v < 0 for v in values):
+                    raise ValueError('invalid mask IDs')
+                offset += count+1
+            if offset != len(mask):
+                raise ValueError('trailing mask data')
+            instance = packet['producer_instance']
+            if not isinstance(instance, str) or not instance or instance in self.retired_instances:
+                raise ValueError('invalid/retired producer instance')
+            identity = (instance, packet['decision_epoch'], packet['match_generation'])
+            if self.offered_identity is not None and instance == self.offered_identity[0]:
+                if any(new < old for new, old in zip(identity[1:], self.offered_identity[1:])):
+                    raise ValueError('old generation replay')
+                if identity == self.offered_identity and seq < self.offered_sequence:
+                    raise ValueError('old sequence replay')
+            if self.received_s is not None and received_s < self.received_s:
+                self.clear('receive_clock_reversed')
+            if identity != self.offered_identity:
+                if self.offered_identity is not None and instance != self.offered_identity[0]:
+                    self.retired_instances.add(self.offered_identity[0])
+                self.clear('generation_changed')
+            if not packet['frame_valid'] or packet['navigation_phase'] == 3:
+                self.clear('operator_control' if packet['navigation_phase'] == 3 else 'invalid_frame')
+            self.offered_identity, self.offered_sequence = identity, seq
+            self.packet = deepcopy(packet)
+            self.received_s = received_s
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.clear('malformed_packet')
+            raise ValueError('invalid observation packet') from None
+
+    def sample(self, now_s):
+        if not math.isfinite(now_s):
+            self.clear('invalid_clock')
+            raise ValueError('nonfinite sample clock')
+        previous_tick = self.last_tick_s
+        self.last_tick_s = now_s
+        if previous_tick is not None:
+            delta = now_s - previous_tick
+            self.jitter_ms = 1000*delta-100
+            if not .075-1e-9 <= delta <= .125+1e-9:
+                self.clear('sample_discontinuity')
+                # The current point may start a fresh window, never fill missed points.
+        packet = self.packet
+        if packet is None or self.received_s is None:
+            self.clear('missing_packet')
+            return None
+        age = (now_s-self.received_s)*1000
+        if age < -1e-6 or age > 125:
+            self.clear('stale_packet' if age >= 0 else 'clock_reversed')
+            return None
+        identity = (packet['producer_instance'], packet['decision_epoch'], packet['match_generation'])
+        if self.identity != identity:
+            self.clear('generation_changed')
+            self.last_sequence = None
+            self.identity = identity
+        seq = packet['sequence']
+        if self.last_sequence is not None and seq <= self.last_sequence:
+            self.clear('repeated_or_reversed_sequence')
+            return None
+        self.last_sequence = seq
+        if not packet['frame_valid'] or packet['navigation_phase'] == 3:
+            self.clear('operator_control' if packet['navigation_phase'] == 3 else 'invalid_frame')
+            return None
+        def source_age(source):
+            ages = packet['sources'][source]
+            local = ages['local_age_ms']
+            origin = ages['source_age_ms']
+            if local is None:
+                return math.inf
+            return max(local, origin if origin is not None else 0)+max(0, age)
+        if source_age('referee') > 2000 or source_age('pose') > 500:
+            self.clear('critical_source_stale')
+            return None
+        raw = np.asarray(packet['observation'], dtype=np.float64).copy()
+        if raw[FEATURE['pose_known']] != 1 or not all(np.isfinite(raw[FEATURE[n]]) for n in ('pos_x', 'pos_y')):
+            self.clear('invalid_pose')
+            return None
+        raw[FEATURE['ref_age_ms']] = source_age('referee')
+        radar_age = source_age('radar')
+        raw[FEATURE['radar_age_ms']] = radar_age if math.isfinite(radar_age) else -1
+        raw[FEATURE['radar_state']] = 2 if radar_age > 1000 else 1 if radar_age > 300 else 0
+        aim_age = source_age('aim')
+        raw[FEATURE['aim_age_ms']] = aim_age if math.isfinite(aim_age) else -1
+        if aim_age > 300:
+            raw[FEATURE['aim_count']] = 0
+            for i in range(5):
+                start = FEATURE[f'aim_{i}_tracking']
+                raw[start:start+4] = (0, -1, -1, -1)
+            raw[FEATURE['dist_nearest_enemy']] = -1
+        try:
+            frame = encode_observation(raw)
+        except ValueError:
+            self.clear('invalid_encoding')
+            return None
+        self.last_raw = raw.copy()
+        self.frames.append(frame)
+        self.frame_sequences.append(seq)
+        self.sample_times_s.append(now_s)
+        self.last_metadata = dict(sequence=seq, producer_instance=identity[0], decision_epoch=identity[1], match_generation=identity[2],
+                                  sources=deepcopy(packet['sources']), mask=deepcopy(packet['mask']), jitter_ms=self.jitter_ms,
+                                  source_elapsed_ms=max(0, age), clock_kind=self.clock_kind,
+                                  frame_sequences=list(self.frame_sequences), sample_times_s=list(self.sample_times_s))
+        self.reason = 'ready' if len(self.frames) == 5 else 'warming_up'
+        return np.concatenate(self.frames) if len(self.frames) == 5 else None

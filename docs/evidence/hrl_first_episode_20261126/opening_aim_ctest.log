@@ -1,0 +1,38 @@
+Internal ctest changing into directory: /home/chengdong/27BT-UC/build/sentry_decide
+Test project /home/chengdong/27BT-UC/build/sentry_decide
+      Start  4: decision_node_integration_test
+      Start 10: sentry_decide_blackboard_test
+ 1/16 Test #10: sentry_decide_blackboard_test ..........   Passed    0.00 sec
+      Start 16: navigation_executor_integration_test
+ 2/16 Test #16: navigation_executor_integration_test ...   Passed   15.09 sec
+      Start  5: coordinate_chain_integration_test
+ 3/16 Test  #4: decision_node_integration_test .........   Passed   17.45 sec
+      Start  3: referee_executor_integration_test
+ 4/16 Test  #3: referee_executor_integration_test ......   Passed    3.01 sec
+      Start  1: aim_executor_test
+ 5/16 Test  #5: coordinate_chain_integration_test ......   Passed    5.75 sec
+      Start  2: application_lifecycle_test
+ 6/16 Test  #1: aim_executor_test ......................   Passed    2.42 sec
+      Start  9: sentry_decide_ports_test
+ 7/16 Test  #2: application_lifecycle_test .............   Passed    2.17 sec
+      Start  8: hrl_runtime_test
+ 8/16 Test  #8: hrl_runtime_test .......................   Passed    0.19 sec
+      Start  6: map_calibration_test
+ 9/16 Test  #6: map_calibration_test ...................   Passed    0.08 sec
+      Start  7: inference_contract_test
+10/16 Test  #7: inference_contract_test ................   Passed    0.14 sec
+      Start 13: sentry_decide_config_test
+11/16 Test #13: sentry_decide_config_test ..............   Passed    0.04 sec
+      Start 15: sentry_navigation_executor_test
+12/16 Test #15: sentry_navigation_executor_test ........   Passed    0.04 sec
+      Start 11: sentry_decide_regression_test
+13/16 Test #11: sentry_decide_regression_test ..........   Passed    0.00 sec
+      Start 12: sentry_decide_core_test
+14/16 Test #12: sentry_decide_core_test ................   Passed    0.00 sec
+      Start 14: sentry_navigation_core_test
+15/16 Test #14: sentry_navigation_core_test ............   Passed    0.00 sec
+16/16 Test  #9: sentry_decide_ports_test ...............   Passed    1.08 sec
+
+100% tests passed, 0 tests failed out of 16
+
+Total Test time (real) =  23.96 sec

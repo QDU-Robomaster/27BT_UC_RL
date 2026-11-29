@@ -1,4 +1,4 @@
-# 点表真源（己方为红方的裁判坐标 referee_field，蓝方由代码绕(14,7.5)旋转180°）。
+# 己方决策模板：红蓝均使用相同坐标、战略ID和region；不随阵营旋转。
 # region 必须与 rmuc2027-region-partition.yaml 的判区一致，用 tools/verify_geometry.py 核对。
 points:
   # 家 = 补给区（同一处，own_low）。己方点表坐标 (2.61, 1.52)。

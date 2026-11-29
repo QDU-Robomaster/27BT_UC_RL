@@ -25,7 +25,6 @@ Config make_cfg(bool fold)
   c.caps.has_fold = fold;
   c.strategy = 1;
   c.side_choice = 0;   // 测试固定 L，避免随机选边导致断言抖动
-  c.profile = kProfileAssist;
 
   TunnelDef t1;
   t1.name = "test_a";
@@ -138,51 +137,6 @@ int main()
       ++count;
     }
 
-    // 3) S1 绝不进对方半场
-    {
-      Config c = make_cfg(true);
-      c.strategy = 0;
-      PlanState plan;
-      Observation obs = make_obs(200.0, 400.0, 300);
-      Decision d;
-      d.target_point = 10;  // 对方高地
-      d.target_type = 1;
-      d.target_id = 3;
-      d.fire_allowed = true;
-      const Decision g = apply_guard(d, obs, c, plan);
-      check(g.target_point < 0, "guard: S1 rejects enemy-half point");
-      ++count;
-    }
-
-    // 4) 前哨锁：锁定期只能去前哨点
-    {
-      Config c = make_cfg(true);
-      PlanState plan;
-      Observation obs = make_obs(60.0, 400.0, 300);
-      Decision d;
-      d.target_point = 12;  // 巡逻点
-      const Decision g = apply_guard(d, obs, c, plan);
-      check(g.target_point == 10, "guard: outpost lock forces outpost point");
-      ++count;
-    }
-
-    // 5c) RL Guard：R 侧的合法洞口点不会被前哨锁改写。
-    {
-      Config c = make_cfg(true);
-      c.side_choice = 1;
-      c.points.push_back(PointDef{14, Vec2{5.5, 11.0}, kEnemyHigh, kZoneHole, 0xFu, true});
-      Observation obs = make_obs(60.0, 400.0, 300);
-      PlanState plan;
-      plan.side = 1;
-
-      // R 侧压狗洞时，前哨锁不能把它拦回前哨点
-      Decision rl;
-      rl.target_point = 14;
-      const Decision g = apply_guard(rl, obs, c, plan);
-      check(g.target_point == 14, "guard: R side may rush hole inside outpost lock");
-      ++count;
-    }
-
     // 5f) 高地判定：多边形内为真，空配置恒 false
     {
       Config c = make_cfg(true);
@@ -192,25 +146,6 @@ int main()
       check(in_high_ground(c, Vec2{3.0, 11.0}), "high: inside polygon");
       check(!in_high_ground(c, Vec2{3.0, 6.0}), "high: outside polygon");
       check(!in_high_ground(c, Vec2{-1.0, 11.0}), "high: left of polygon");
-      ++count;
-    }
-
-    // 5g) RL Guard：前哨锁保留合法的己方夺回点。
-    {
-      Config c = make_cfg(true);
-      c.points.push_back(PointDef{64, Vec2{3.4, 12.0}, kOwnHigh, kZoneRetake, 0xFu, false});
-      Observation obs = make_obs(60.0, 400.0, 300);
-      obs.outposts[0].known = true;
-      obs.outposts[0].alive = true;
-      obs.outposts[0].owner = 1;
-      PlanState plan;
-      obs.outposts[0].control = 2;
-
-      // 前哨锁也必须放行 retake 点
-      Decision rl;
-      rl.target_point = 64;
-      const Decision g = apply_guard(rl, obs, c, plan);
-      check(g.target_point == 64, "guard: retake point allowed inside outpost lock");
       ++count;
     }
 
@@ -277,58 +212,6 @@ int main()
       ++count;
     }
 
-    // 5o) 巡逻：没到达也没待够 → 保持当前点；到达 → 换下一个（环形）
-    {
-      Config c = make_cfg(true);
-      c.points.clear();
-      c.points.push_back(PointDef{70, Vec2{1.0, 3.0}, kOwnLow, kZonePatrol, 0xFu, false});
-      c.points.push_back(PointDef{71, Vec2{2.0, 3.0}, kOwnLow, kZonePatrol, 0xFu, false});
-      c.points.push_back(PointDef{72, Vec2{3.0, 3.0}, kOwnLow, kZonePatrol, 0xFu, false});
-
-      Observation obs = make_obs(200.0, 400.0, 300);
-      obs.region = kOwnLow;
-      obs.nav_state = kGoalRunning;
-      PlanState plan;
-      plan.last_point = 71;
-      plan.last_point_s = 190.0;                  // 10 s 前采用，未到 patrol_dwell_s(15)
-      const int p1 = pick_point_patrol(c, obs, plan, kZonePatrol, kPhasePost);
-      check(p1 == 71, "patrol: hold current point while travelling");
-
-      obs.nav_state = kGoalSuccess;               // 到达 → 换下一个
-      const int p2 = pick_point_patrol(c, obs, plan, kZonePatrol, kPhasePost);
-      check(p2 == 72, "patrol: advance to next point on arrival");
-
-      plan.last_point = 72;
-      plan.last_point_s = 190.0;
-      obs.nav_state = kGoalRunning;
-      obs.t_match_s = 210.0;                      // 待够 20 s > 15 s → 也换
-      const int p3 = pick_point_patrol(c, obs, plan, kZonePatrol, kPhasePost);
-      check(p3 == 70, "patrol: advance after dwell time (wrap around)");
-      ++count;
-    }
-
-    // 6) 仲裁：shadow 听保底；stale 听保底；safe+退化+分歧听保底
-    {
-      Config c = make_cfg(true);
-      Observation obs = make_obs(200.0, 400.0, 300);
-      Decision fb;
-      fb.target_point = 10;
-      Decision rl;
-      rl.target_point = 11;
-      rl.target_type = 1;
-      rl.target_id = 7;
-
-      c.profile = kProfileShadow;
-      check(choose_decision(rl, true, fb, obs, c).target_point == 10, "arb: shadow -> fallback");
-      c.profile = kProfileAssist;
-      check(choose_decision(rl, true, fb, obs, c).target_point == 11, "arb: assist -> rl");
-      check(choose_decision(rl, false, fb, obs, c).target_point == 10, "arb: stale -> fallback");
-      c.profile = kProfileSafe;
-      obs.radar_state = kRadarLost;
-      check(choose_decision(rl, true, fb, obs, c).target_point == 10, "arb: degraded -> fallback");
-      ++count;
-    }
-
     // 过洞（TunnelAction）整段已迁到常驻执行器 B，用例见 test/tunnel_test.cpp。
 
     // 12) 区域未填（-1）的点不进掩码
@@ -337,25 +220,11 @@ int main()
       PlanState plan;
       plan.phase = kPhaseOutpost;
       Observation obs = make_obs(60.0, 400.0, 300);
-      c.points.push_back(PointDef{40, Vec2{4.0, 10.0}, kZoneOutpost, 0xFu, false});
+      c.points.push_back(PointDef{40, Vec2{4.0, 10.0}, -1, kZoneOutpost, 0xFu, false});
       const Mask m = build_mask(obs, c, plan);
       bool found = false;
       for (int id : m.allowed_points) found |= (id == 40);
       check(!found, "mask: unassigned region point excluded");
-      ++count;
-    }
-
-    // 13) 换点驻留：驻留时间没到不许换
-    {
-      Config c = make_cfg(true);
-      Observation obs = make_obs(200.0, 400.0, 300);
-      PlanState plan;
-      plan.last_point = 12;
-      plan.last_point_s = 199.5;          // 刚换过 0.5 s，dwell 需要 2 s
-      Decision d;
-      d.target_point = 11;
-      const Decision out = apply_guard(d, obs, c, plan);
-      check(out.target_point == 12, "guard: dwell blocks fast switch");
       ++count;
     }
 
@@ -384,12 +253,12 @@ int main()
       Config c = make_cfg(true);
       Observation obs = make_obs(200.0, 120.0, 40);   // 血 30%，弹 40
       obs.coins = 800;
-      obs.since_hp_drop_s = 0.5;                      // 刚掉血 = 交战中
+      obs.tactical.out_of_combat = 0; obs.since_hp_drop_s = 0.5;                      // 刚掉血 = 交战中
       obs.dist_nearest_enemy = 8.0;
       check(!buy_ammo_allowed(obs, c), "buy: no ammo purchase in combat");
       check(!buy_hp_allowed(obs, c), "buy: no hp purchase in combat");
 
-      obs.since_hp_drop_s = 10.0;                     // 脱战 10 s
+      obs.tactical.out_of_combat = 1; obs.since_hp_drop_s = 10.0;                     // 脱战 10 s
       check(buy_ammo_allowed(obs, c), "buy: ammo ok when out of combat");
       check(buy_hp_allowed(obs, c), "buy: hp ok when out of combat");
       obs.tactical.remote_ammo_times = 300;
@@ -397,10 +266,10 @@ int main()
       check(buy_ammo_allowed(obs, c) && buy_hp_allowed(obs, c),
             "uint16 accumulated exchange counts do not impose a 15-call policy cap");
 
-      obs.dist_nearest_enemy = 3.0;                   // 敌人贴脸
+      obs.tactical.out_of_combat = 0; obs.dist_nearest_enemy = 3.0;                   // 敌人贴脸
       check(!buy_ammo_allowed(obs, c), "buy: enemy too close");
 
-      obs.dist_nearest_enemy = 9.0;
+      obs.tactical.out_of_combat = 1; obs.dist_nearest_enemy = 9.0;
       obs.coins = 100;                                // 钱不够
       check(!buy_ammo_allowed(obs, c), "buy: not enough coins");
       check(!buy_hp_allowed(obs, c), "buy: not enough coins for hp");
@@ -413,14 +282,14 @@ int main()
       PlanState plan;
       Observation obs = make_obs(200.0, 120.0, 40);
       obs.coins = 800;
-      obs.since_hp_drop_s = 10.0;
-      obs.dist_nearest_enemy = 9.0;
+      obs.tactical.out_of_combat = 1; obs.since_hp_drop_s = 10.0;
+      obs.tactical.out_of_combat = 1; obs.dist_nearest_enemy = 9.0;
       const Mask m = build_mask(obs, c, plan);
       check(m.allow_buy_ammo && m.allow_buy_hp, "mask: buy flags allowed");
 
       PlanState plan2;
       Observation obs2 = obs;
-      obs2.since_hp_drop_s = 0.2;            // 交战
+      obs2.tactical.out_of_combat = 0; obs2.since_hp_drop_s = 0.2;            // 交战
       const Mask m2 = build_mask(obs2, c, plan2);
       check(!m2.allow_buy_ammo && !m2.allow_buy_hp, "mask: buy blocked in combat");
       ++count;

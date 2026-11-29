@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <queue>
+#include <unordered_map>
 
 #include "sentry_decide/config_loader.hpp"
 
@@ -43,6 +46,47 @@ int swap_side(int region)
   }
 }
 }  // namespace
+
+int select_next_tunnel(const Config& cfg, int from, int to, const Vec2& position)
+{
+  if (from < 0 || to < 0 || from == to ||
+      !std::isfinite(position.x) || !std::isfinite(position.y)) return -1;
+  std::unordered_map<int, int> hops{{to, 0}};
+  std::queue<int> pending;
+  pending.push(to);
+  while (!pending.empty())
+  {
+    const int region = pending.front();
+    pending.pop();
+    for (const auto& tunnel : cfg.tunnels)
+      for (int side = 0; side < 2; ++side)
+        if (tunnel.align_region[side] == region)
+        {
+          const int next = tunnel.align_region[1 - side];
+          if (next >= 0 && hops.emplace(next, hops.at(region) + 1).second)
+            pending.push(next);
+        }
+  }
+  if (!hops.count(from)) return -1;
+  int best = -1;
+  double distance = std::numeric_limits<double>::infinity();
+  for (size_t i = 0; i < cfg.tunnels.size(); ++i)
+  {
+    const auto& tunnel = cfg.tunnels[i];
+    int next = -1;
+    if (tunnel.align_region[0] == from) next = tunnel.align_region[1];
+    else if (tunnel.align_region[1] == from) next = tunnel.align_region[0];
+    if (!hops.count(next) || hops.at(next) != hops.at(from) - 1) continue;
+    const double d = std::hypot(position.x - tunnel.center.x, position.y - tunnel.center.y);
+    if (!std::isfinite(d)) continue;
+    if (d < distance || (d == distance && best >= 0 && tunnel.name < cfg.tunnels[best].name))
+    {
+      best = static_cast<int>(i);
+      distance = d;
+    }
+  }
+  return best;
+}
 
 bool RegionMap::load(const std::string& partition_yaml, std::string& error)
 {
@@ -113,7 +157,6 @@ bool operator_is_new(OperatorState& st, bool referee_alive, double x, double y)
 {
   if (!referee_alive) return false;
   if (!std::isfinite(x) || !std::isfinite(y)) return false;
-  if (x == 0.0 && y == 0.0) return false;  // 协议：0 表示发送的是机器人 ID 而非坐标
   if (st.has_last && st.last.x == x && st.last.y == y) return false;  // 1 Hz 重发
   st.has_last = true;
   st.last = Vec2{x, y};

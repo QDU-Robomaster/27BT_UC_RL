@@ -44,6 +44,7 @@ int main(int argc, char** argv)
     auto host = std::make_shared<DecisionTreeHost>(factory, context, ports->referee_client());
     host->load("AimProbe");
     Decision safe;
+    safe.source = kSrcRl;
     safe.target_type = 1; safe.target_id = 101; safe.fire_allowed = true;
     host->decision_blackboard()->set("safe", safe);
     context->tick_decision = [host] { return host->tick(); };
@@ -172,14 +173,13 @@ int main(int argc, char** argv)
     pump(80);
     check(client->result() && client->result()->request_id == last_id, "new command result delivered");
 
-    // Standby still submits a distinct no-fire intent; halt alone does not.
+    // Pure RL pause emits no replacement C command; independent C semantics stay unchanged.
     factory.registerBehaviorTreeFromText(R"(
-<root BTCPP_format="4"><BehaviorTree ID="AimStandby"><Standby/></BehaviorTree></root>)");
-    host->load("AimStandby");
+<root BTCPP_format="4"><BehaviorTree ID="AimPause"><PausePolicy/></BehaviorTree></root>)");
+    host->load("AimPause");
+    const auto paused_intents = intents.size();
     pump(100);
-    check(!commands.back().fire && !commands.back().free_fire &&
-              commands.back().target_type == 0 && commands.back().target_id == 0 &&
-              commands.back().request_id > last_id, "standby submits no-fire intent through C");
+    check(intents.size() == paused_intents, "policy pause does not replace C's acknowledged command");
     app.haltTree();
     host->halt();
     context->tick_decision = {};

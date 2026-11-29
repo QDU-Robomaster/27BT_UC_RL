@@ -1,0 +1,170 @@
+{
+  "status": "implementation-design-not-runnable",
+  "version": "hrl-first-baseline-v1",
+  "training_started": false,
+  "observation": {
+    "serialized_schema": "sentry-obs-v10-105",
+    "window_frames": 5,
+    "sample_period_ms": 100,
+    "interval_tolerance_ms": 25,
+    "flatten_order": "oldest-to-newest",
+    "scale": false,
+    "normalize": false,
+    "clip": false,
+    "enum_encoding": "one-hot-with-UNKNOWN",
+    "extra_validity": "reliable-source-or-explicit-sentinel-only",
+    "model_width": "generated-from-feature-manifest"
+  },
+  "networks": {
+    "manager_hidden": [
+      256,
+      256
+    ],
+    "worker_hidden": [
+      256,
+      256
+    ],
+    "activation": "SiLU",
+    "inter_level_sharing": false,
+    "within_level_actor_critic_sharing": true,
+    "prefix_embedding_dim": 16,
+    "hidden_init": "xavier_uniform",
+    "output_init": "zeros",
+    "dtype": "float64"
+  },
+  "scheduler": {
+    "manager_period_worker_steps": 20,
+    "early_reselect_on_no_endpoint": true,
+    "reset_period_after_reselect": true,
+    "all_goals_empty": "pause-new-actions",
+    "complete_goal": "NONE-until-next-scheduled-manager",
+    "clear_window_on_invalid_frame_or_takeover": true
+  },
+  "ppo": {
+    "optimizer": "Adam",
+    "lr": 0.0001,
+    "betas": [
+      0.9,
+      0.999
+    ],
+    "eps": 1e-05,
+    "weight_decay": 0,
+    "clip": 0.2,
+    "epochs": 4,
+    "worker_minibatch": 1024,
+    "manager_minibatch": 256,
+    "global_gradient_norm": 0.5,
+    "target_kl": 0.01,
+    "stop_kl": 0.015,
+    "kl_check": "post-each-minibatch",
+    "gamma": 1,
+    "gae_lambda_per_base_step": 0.99,
+    "normalize_advantage": false,
+    "clip_advantage": false,
+    "value_loss": "MSE-without-internal-one-half",
+    "value_coef": 0.5,
+    "value_clip": false,
+    "entropy_coef": 0.01,
+    "reward_scale": false,
+    "reward_clip": false,
+    "batch_target_worker_actions": 32768,
+    "batch_close": "finish-open-manager-intervals-before-update",
+    "nonfinite": "fail-stop-preserve-diagnostics"
+  },
+  "rewards": {
+    "terminal_win": 1,
+    "terminal_draw": 0,
+    "terminal_loss": -1,
+    "own_outpost_phi_weight": 0.05,
+    "enemy_outpost_phi_weight": 0.05,
+    "temporary_control_quality": 0.5,
+    "terminal_phi": 0,
+    "other_reward_terms": false
+  },
+  "strategies": {
+    "source": "existing-local-simulator-policies",
+    "fixed_lineup": true,
+    "own_rl_slot": 7,
+    "ally_policy_slots": [
+      1,
+      3,
+      4,
+      6
+    ],
+    "enemy_policy_slots": [
+      1,
+      3,
+      4,
+      6,
+      7
+    ],
+    "tactics": [
+      "balanced",
+      "assault",
+      "guard"
+    ],
+    "split_file": "rl_strategy_split_draft.json",
+    "draw": "uniform-(assault-count,guard-count)-strata-then-uniform-composition",
+    "identity_period": "episode",
+    "unseen_implementation_minimum": 2
+  },
+  "runs": {
+    "pilot_seed": 101,
+    "pilot_batches": 2,
+    "pilot_weights_reused_for_formal": false,
+    "formal_seeds": [
+      101,
+      202,
+      303
+    ],
+    "batches_per_formal_seed": 128,
+    "auto_extend": false,
+    "max_envs_cuda": 8,
+    "max_envs_cpu": 4,
+    "device": "cuda-if-available-else-cpu",
+    "amp": false,
+    "tf32": false,
+    "env_count": "freeze-after-throughput-and-resource-check"
+  },
+  "evaluation": {
+    "initial": true,
+    "every_batches": 8,
+    "dev_episodes": 48,
+    "final_episodes_per_training_seed": 240,
+    "deterministic": "conditional-legal-argmax",
+    "dev_seed_start": 2000000,
+    "test_seed_start": 3000000,
+    "bootstrap_repeats": 10000,
+    "confidence": 0.95,
+    "resampling_unit": "red-blue-paired-episodes",
+    "select_by": [
+      "equal-weight-dev-bucket-score",
+      "worst-dev-bucket-score",
+      "earlier-batch"
+    ],
+    "test_used_for_selection": false
+  },
+  "checkpoint": {
+    "latest_every_batches": 1,
+    "snapshot_every_batches": 32,
+    "paired_networks": true,
+    "atomic": true,
+    "resume": "verified-batch-boundary-only",
+    "auto_resume_after_failure": false,
+    "pending_reset_persisted": true,
+    "new_match_initial_phi": "atomic-reset-at-next-batch"
+  },
+  "limits": {
+    "batch_close_sim_steps": 10000,
+    "single_step_no_progress_wall_s": 60
+  },
+  "implementation_order": [
+    "feature-action-goal-contracts",
+    "two-level-policy-and-ppo",
+    "reward-ledger-and-opponent-teammate-routing",
+    "no-update-full-episode-acceptance",
+    "two-batch-pilot",
+    "export-and-resume-acceptance",
+    "explicit-formal-launch"
+  ]
+}

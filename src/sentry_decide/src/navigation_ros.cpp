@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "rm2027_interfaces/action/navigation_target.hpp"
-#include "rm2027_interfaces/msg/referee_summary.hpp"
+#include "rm2027_interfaces/msg/referee_state.hpp"
 #include "sentry_decide/config_loader.hpp"
 #include "sentry_decide/core.hpp"
 #include "sentry_decide/navigation_executor.hpp"
@@ -163,17 +163,15 @@ class RosNavIo : public NavIo
   double now_s() override { return node_.now().seconds(); }
 
  private:
-  // nav_to_field 是 导航→裁判场 的正变换，这里用它的逆：先平移回原点再反向旋转。
-  geometry_msgs::msg::PoseStamped make_pose(const Vec2& field) const
+  // decision -> map is the inverse of the persisted similarity calibration.
+  geometry_msgs::msg::PoseStamped make_pose(const Vec2& decision) const
   {
-    const double a = nav_to_field_.dyaw_deg * M_PI / 180.0;
-    const double px = field.x - nav_to_field_.dx;
-    const double py = field.y - nav_to_field_.dy;
+    const Vec2 map = inverse_frame_transform(decision, nav_to_field_);
     geometry_msgs::msg::PoseStamped msg;
     msg.header.stamp = node_.now();
     msg.header.frame_id = "map";
-    msg.pose.position.x = std::cos(a) * px + std::sin(a) * py;
-    msg.pose.position.y = -std::sin(a) * px + std::cos(a) * py;
+    msg.pose.position.x = map.x;
+    msg.pose.position.y = map.y;
     msg.pose.orientation.w = 1.0;
     return msg;
   }
@@ -204,15 +202,11 @@ class NavigationExecutor : public rclcpp::Node
   {
     const auto share = ament_index_cpp::get_package_share_directory("sentry_decide");
     const std::string cfg_path = declare_parameter<std::string>("config", share + "/config/decision.yaml");
-    const std::string team = declare_parameter<std::string>("own_team", "");
-    if (team != "red" && team != "blue")
-      throw std::invalid_argument("B requires own_team:=red or own_team:=blue");
     ctx_ = std::make_shared<NavContext>();
-    ctx_->own_faction = team == "blue" ? 2 : 1;
+    ctx_->own_faction = 1;  // Region geometry is always the own-side template.
 
     const LoadResult lr = load_config(cfg_path, ctx_->cfg);
     if (!lr.ok) throw std::runtime_error("B 配置加载失败: " + lr.error);
-    if (ctx_->own_faction == 2) rotate_tactical_geometry(ctx_->cfg);
 
     std::string err;
     const std::filesystem::path dir =
@@ -222,9 +216,12 @@ class NavigationExecutor : public rclcpp::Node
     ctx_->current_region = ctx_->cfg.start_region;
 
     const FrameTransform to_field =
-        navigation_to_referee(ctx_->cfg.nav_to_field, ctx_->own_faction);
+        ctx_->cfg.nav_to_field;
     io_ = std::make_shared<RosNavIo>(*this, to_field);
     ctx_->io = io_.get();
+
+    // 发布决策视角的位姿给决策层订阅
+    decision_pose_pub_ = create_publisher<nav_msgs::msg::Odometry>("/sentry_pose", 10);
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/odom", 10, [this, to_field](nav_msgs::msg::Odometry::SharedPtr m) {
@@ -235,19 +232,40 @@ class NavigationExecutor : public rclcpp::Node
             ctx_->in.pose_valid = false;
             return;
           }
-          ctx_->in.pose_field = apply_frame_transform(nav, to_field);
+
+          const Vec2 decision = apply_frame_transform(nav, to_field);
+
+          ctx_->in.pose_field = decision;
           ctx_->in.pose_valid = true;
+
+          // 发布决策视角的位姿给决策层
+          auto pose_msg = std::make_shared<nav_msgs::msg::Odometry>();
+          pose_msg->header = m->header;
+          pose_msg->header.frame_id = "decision";
+          pose_msg->pose.pose.position.x = decision.x;
+          pose_msg->pose.pose.position.y = decision.y;
+          pose_msg->pose.pose.position.z = 0.0;
+          // Left-multiply the map quaternion by the calibration yaw rotation.
+          const auto& q = m->pose.pose.orientation;
+          const double half = deg2rad(to_field.dyaw_deg) / 2.0;
+          const double c = std::cos(half), s = std::sin(half);
+          auto& out = pose_msg->pose.pose.orientation;
+          out.x = c * q.x - s * q.y;
+          out.y = c * q.y + s * q.x;
+          out.z = c * q.z + s * q.w;
+          out.w = c * q.w - s * q.z;
+          decision_pose_pub_->publish(*pose_msg);
         });
-    ref_sub_ = create_subscription<rm2027_interfaces::msg::RefereeSummary>(
-        "/referee/summary", 10, [this](rm2027_interfaces::msg::RefereeSummary::SharedPtr m) {
+    ref_sub_ = create_subscription<rm2027_interfaces::msg::RefereeState>(
+        "/referee/state", 10, [this](rm2027_interfaces::msg::RefereeState::SharedPtr m) {
           auto& in = ctx_->in;
           in.referee_valid = true;
           in.referee_alive = m->referee_alive != 0;
           in.out_of_combat = m->out_of_combat != 0;
           in.match_running = m->game_progress == 4;
           in.has_operator =
-              m->referee_alive != 0 && (m->map_target_x != 0.0f || m->map_target_y != 0.0f);
-          in.operator_field = Vec2{m->map_target_x, m->map_target_y};
+              m->referee_alive != 0 && m->has_operator_target;
+          in.operator_field = Vec2{m->operator_target_x, m->operator_target_y};
         });
     chassis_mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
         "/chassis_mode", 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
@@ -350,10 +368,11 @@ class NavigationExecutor : public rclcpp::Node
   rclcpp_action::Server<Target>::SharedPtr server_;
   std::shared_ptr<TargetHandle> held_handle_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
-  rclcpp::Subscription<rm2027_interfaces::msg::RefereeSummary>::SharedPtr ref_sub_;
+  rclcpp::Subscription<rm2027_interfaces::msg::RefereeState>::SharedPtr ref_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr fold_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr chassis_mode_sub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr phase_pub_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr decision_pose_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };
 

@@ -148,8 +148,6 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   getd("disengage_max_travel_m", c.disengage_max_travel_m);
   getd("hp_resume_ratio", c.hp_resume_ratio);
   geti("ammo_resume_min", c.ammo_resume_min);
-  geti("rule_ammo_home_min", c.rule_ammo_home_min);
-  geti("rule_ammo_resume_min", c.rule_ammo_resume_min);
   getd("patrol_dwell_s", c.patrol_dwell_s);
   getd("engage_dist_m", c.engage_dist_m);
   getd("lock_hold_s", c.lock_hold_s);
@@ -164,10 +162,7 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   getd("radar_lost_ms", c.radar_lost_ms);          // 雷达数据多久不更新算"丢失"（ms）
   getd("switch_dwell_s", c.switch_dwell_s);        // 换点最小驻留时间（s）
   geti("switch_confirm_frames", c.switch_confirm_frames);  // 换点需连续一致的帧数
-  geti("rl_reject_limit", c.rl_reject_limit);      // 连续被 Guard 改写多少帧判定 RL 不可信
-  geti("rl_recover_samples", c.rl_recover_samples);
   getd("match_restart_confirm_s", c.match_restart_confirm_s);
-  getd("rl_cooldown_s", c.rl_cooldown_s);          // 弃用 RL 后多久再试一次（s）
 }
 
 // 读一套"话题表"（抽象 Port → 具体话题名）。
@@ -375,7 +370,6 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
 
   if (cfg.strategy != 0 && cfg.strategy != 1) fail("strategy 必须是 0 或 1");  // S1/S2
   if (cfg.side_choice != 0 && cfg.side_choice != 1) fail("side_choice 只能是 0（左）/ 1（右）");
-  if (cfg.profile < 0 || cfg.profile > 2) fail("profile 必须是 0/1/2");  // 仲裁档位
 
   for (const auto& t : {cfg.field_to_map, cfg.nav_to_field})
     if (!std::isfinite(t.dx) || !std::isfinite(t.dy) || !std::isfinite(t.dyaw_deg))
@@ -384,9 +378,6 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
 
   if (cfg.ammo_buy_rounds != 100 || cfg.hp_buy_amount != 1)
     fail("远程购买单位必须为100发和1次回血");
-  if (cfg.rule_ammo_home_min < -1 || cfg.rule_ammo_resume_min < 0 ||
-      (cfg.rule_ammo_home_min >= 0 && cfg.rule_ammo_resume_min < cfg.rule_ammo_home_min))
-    fail("保底回家弹量阈值不合法");
   if (!std::isfinite(cfg.supply_cooldown_s) || cfg.supply_cooldown_s <= 0.0)
     fail("supply_cooldown_s必须为有限正数");
   if (cfg.gate_clear_m < 0.0) fail("gate_clear_m 不能为负");          // 闸线净距（m）
@@ -394,9 +385,8 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
   for (double timeout : {cfg.ref_stale_ms, cfg.pose_stale_ms, cfg.aim_stale_ms,
                          cfg.fold_stale_ms,
                          cfg.radar_stale_ms, cfg.radar_lost_ms, cfg.rl_timeout_ms,
-                         cfg.rl_cooldown_s, cfg.match_restart_confirm_s})
+                         cfg.match_restart_confirm_s})
     if (!std::isfinite(timeout) || timeout <= 0.0) fail("超时参数必须为有限正数");
-  if (cfg.rl_recover_samples < 1 || cfg.rl_reject_limit < 1) fail("RL计数阈值必须为正数");
   if (cfg.radar_lost_ms < cfg.radar_stale_ms) fail("radar_lost_ms 必须 >= radar_stale_ms");
 
   // ---- 点位表：id 唯一、region / zone 在合法范围 ----
@@ -553,7 +543,7 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
 
   try
   {
-    // ---- 场地系 → 地图系变换参数（可选，不写就按 1:1 用）----
+    // ---- B的map → 己方decision标定；文件配置优先于内联参数 ----
     if (const auto n = doc["nav_to_field"])
     {
       auto& transform = cfg.nav_to_field;
@@ -561,6 +551,17 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
       transform.dx = n["dx"] ? n["dx"].as<double>() : 0.0;
       transform.dy = n["dy"] ? n["dy"].as<double>() : 0.0;
       transform.dyaw_deg = n["dyaw_deg"] ? n["dyaw_deg"].as<double>() : 0.0;
+      transform.scale = n["scale"] ? n["scale"].as<double>() : 1.0;
+    }
+    if (const auto file = doc["map_calibration"])
+    {
+      auto calibration_path = std::filesystem::path(file.as<std::string>());
+      if (calibration_path.is_relative())
+        calibration_path = std::filesystem::path(path).parent_path() / calibration_path;
+      const auto calibration = YAML::LoadFile(calibration_path.string());
+      const auto n = calibration["transform"];
+      cfg.nav_to_field = FrameTransform{true, n["translation"][0].as<double>(),
+          n["translation"][1].as<double>(), n["rotation_deg"].as<double>(), n["scale"].as<double>()};
     }
     if (doc["field_to_map"])
     {
@@ -580,7 +581,6 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
       if (!read_region(doc["start_region"], cfg.start_region) || cfg.start_region < 0)
         throw std::runtime_error("start_region 非法");
     }
-    if (doc["profile"]) cfg.profile = doc["profile"].as<int>();  // 0/1/2，仲裁档位
     parse_caps(doc["caps"], cfg.caps);      // 能力开关
     parse_safety(doc["safety"], cfg);       // 安全 / 补给 / 时间阈值
     // ---- 接线表：抽象 Port → 具体话题名（sim / real 两张表） ----

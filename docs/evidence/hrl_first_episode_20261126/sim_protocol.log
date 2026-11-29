@@ -1,0 +1,11 @@
+test_ack_requires_engine_acceptance_not_serial_reception (test_executor_protocol.ProtocolTests.test_ack_requires_engine_acceptance_not_serial_reception) ... ok
+test_control_uses_official_position_and_changes_with_perspective (test_executor_protocol.ProtocolTests.test_control_uses_official_position_and_changes_with_perspective) ... ok
+test_fragmentation_crc_recovery_and_timestamp_wrap (test_executor_protocol.ProtocolTests.test_fragmentation_crc_recovery_and_timestamp_wrap) ... ok
+test_only_real_destruction_event_updates_latched_wire_event (test_executor_protocol.ProtocolTests.test_only_real_destruction_event_updates_latched_wire_event) ... ok
+test_pinned_layout_matches_independent_production_fixture (test_executor_protocol.ProtocolTests.test_pinned_layout_matches_independent_production_fixture) ... ok
+test_red_blue_own_map_matches_same_decision_pose (test_executor_protocol.ProtocolTests.test_red_blue_own_map_matches_same_decision_pose) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.005s
+
+OK

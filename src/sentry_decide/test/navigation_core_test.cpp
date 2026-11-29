@@ -3,6 +3,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <algorithm>
+#include <limits>
 
 #include "sentry_decide/config_loader.hpp"
 #include "sentry_decide/core.hpp"
@@ -76,14 +78,46 @@ int main()
 
     // 6) 操作手：有效性与去重。
     {
+      auto name = [](const Config& config, int id) {
+        return id < 0 ? std::string{} : config.tunnels.at(id).name;
+      };
+      check(name(cfg, select_next_tunnel(cfg, kOwnLow, kOwnHigh, {10.70,12.86})) ==
+            "own_near_tunnel", "136点出发应走近洞");
+      check(name(cfg, select_next_tunnel(cfg, kOwnLow, kOwnHigh, {9.32,3.5})) ==
+            "own_road_tunnel", "公路洞附近应走公路洞");
+      Config reversed = cfg;
+      std::reverse(reversed.tunnels.begin(), reversed.tunnels.end());
+      check(name(reversed, select_next_tunnel(reversed,kOwnLow,kOwnHigh,{10.70,12.86})) ==
+            "own_near_tunnel", "非等距结果不依赖洞表顺序");
+      check(select_next_tunnel(cfg,kMid,kMid,{0,0}) == -1, "同区不选洞");
+      check(select_next_tunnel(cfg,kOwnLow,kOwnHigh,
+            {std::numeric_limits<double>::quiet_NaN(),0}) == -1, "拒绝无效定位");
+      // 从mid继续到enemy_low时，两洞均为一步；使用出第一洞后的新位置。
+      check(name(cfg,select_next_tunnel(cfg,kMid,kEnemyLow,{15.5,13.46})) ==
+            "enemy_road_tunnel", "第二洞使用当前位置选公路洞");
+      check(name(cfg,select_next_tunnel(cfg,kMid,kEnemyLow,{12.5,1.54})) ==
+            "enemy_near_tunnel", "第二洞随当前位置选择近洞");
+      // 最近的own_near会退回own_low，不能代替唯一通向own_high的最短洞。
+      check(name(cfg,select_next_tunnel(cfg,kMid,kOwnHigh,{12.63,13.46})) ==
+            "own_far_tunnel", "排除不推进最少洞数路线的最近洞");
+      Config centers = cfg;
+      for (auto& t : centers.tunnels) {
+        if (t.name == "own_near_tunnel") t.center = {0,0};
+        if (t.name == "own_road_tunnel") t.center = {100,100};
+      }
+      check(name(centers,select_next_tunnel(centers,kOwnLow,kMid,{9.32,3.5})) ==
+            "own_near_tunnel", "按中心而非入口距离选择");
+    }
+
+    {
       OperatorState st;
       check(!operator_is_new(st, false, 5.0, 5.0), "裁判不可用不算指令");
-      check(!operator_is_new(st, true, 0.0, 0.0), "0,0 表示机器人 ID，不算坐标");
       check(!st.has_last, "无效输入不改写去重记录");
       check(operator_is_new(st, true, 5.0, 6.0), "首个有效坐标应为新指令");
       check(!operator_is_new(st, true, 5.0, 6.0), "相同坐标是 1 Hz 重发");
       check(operator_is_new(st, true, 7.0, 6.0), "不同坐标是新指令");
       check(operator_is_new(st, true, 0.0, 3.0), "只有一个分量为 0 仍有效");
+      check(operator_is_new(st, true, 0.0, 0.0), "A确认存在的目标可位于决策原点");
     }
 
     // 7) 操作手：释放只清任务不清坐标，随后重发的同一点不会再建任务；10 秒脱战规则。

@@ -17,17 +17,17 @@ from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
 from nav_msgs.msg import Odometry
 from std_msgs.msg import UInt8
 from rm2027_interfaces.action import NavigationTarget
-from rm2027_interfaces.msg import RefereeSummary
+from rm2027_interfaces.msg import RefereeState
 
 rclpy.init()
 node=rclpy.create_node('b_contract_test')
 records=[]; folds=[]; modes=[]; phases=[]; feedback=[]
-ref=RefereeSummary(); ref.referee_alive=True; ref.game_progress=4
+ref=RefereeState(); ref.referee_alive=True; ref.game_progress=4
 odom=Odometry(); odom.header.frame_id='map'; odom.pose.pose.orientation.w=1.
 odom.pose.pose.position.x=3.; odom.pose.pose.position.y=3.
 fold=4
 mode=2
-refpub=node.create_publisher(RefereeSummary,'/referee/summary',10)
+refpub=node.create_publisher(RefereeState,'/referee/state',10)
 odompub=node.create_publisher(Odometry,'/odom',10)
 foldpub=node.create_publisher(UInt8,'/fold_state',10)
 modepub=node.create_publisher(UInt8,'/chassis_mode',10)
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             cancel=h.cancel_goal_async(); until(cancel.done)
             assert result(h)==GoalStatus.STATUS_CANCELED
             # 人工占用中两个决策请求都不能执行或误报成功；新请求替换旧请求是取消。
-            ref.map_target_x=4.; ref.map_target_y=4.
+            ref.has_operator_target=True; ref.operator_target_x=4.; ref.operator_target_y=4.
             until(lambda:len(records)==3)
             old=submit(100); new=submit(100)
             assert result(old)==GoalStatus.STATUS_CANCELED
@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             assert abs(poses[0].pose.position.x-9.32)<1e-6 and abs(poses[0].pose.position.y-2.15)<1e-6
             assert abs(poses[1].pose.position.y-1.)<1e-6
             # 洞内人工新点和决策取消都不能改变当前穿越。
-            ref.map_target_x=12.; ref.map_target_y=6.
+            ref.operator_target_x=12.; ref.operator_target_y=6.
             cancel=h.cancel_goal_async(); until(cancel.done); assert result(h)==GoalStatus.STATUS_CANCELED
             pump(.2); assert len(records)==6 and not through_handle.is_cancel_requested
             arrive(); until(lambda:folds.count(2)>=3)

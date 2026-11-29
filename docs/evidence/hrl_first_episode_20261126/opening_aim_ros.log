@@ -1,0 +1,8 @@
+Internal ctest changing into directory: /home/chengdong/27BT-UC/build/sentry_decide
+Test project /home/chengdong/27BT-UC/build/sentry_decide
+    Start 4: decision_node_integration_test
+1/1 Test #4: decision_node_integration_test ...   Passed   18.63 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =  18.63 sec

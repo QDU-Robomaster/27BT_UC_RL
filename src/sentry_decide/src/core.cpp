@@ -13,8 +13,6 @@
 //   BFS   — Breadth-First Search，广度优先搜索：route_tunnels / regions_reachable 用它；
 //   S1/S2 — 两套打法：S1 不过洞（只在自己半场活动），S2 允许折叠云台过洞去对面；
 //   Ports — 数据端口抽象：把决策层与 ROS 话题隔开（裁判 / 位姿 / 雷达 / 自瞄 / 导航）；
-//   保底  — 纯规则决策（planner_fallback），完全不依赖 RL；
-//   仲裁  — 在 RL 决策与保底决策之间按 profile 选一个（choose_decision）。
 namespace sentry_decide
 {
 namespace
@@ -33,27 +31,6 @@ double dist(const Vec2& a, const Vec2& b) { return std::hypot(a.x - b.x, a.y - b
 bool has_valid_pose(const Observation& obs)
 {
   return obs.pose_valid && std::isfinite(obs.pos.x) && std::isfinite(obs.pos.y);
-}
-
-// 判断阶段位掩码里某个阶段是否被允许。
-// 参数：mask — 阶段位掩码，bit(Phase) 置位表示允许该阶段；phase — 阶段编号（kPhaseOutpost=1 等）。
-// 返回：true = 该阶段被允许；phase 越界（<0 或 >= kPhaseCount）时返回 false。
-// 副作用：无。
-bool phase_bit(uint32_t mask, int phase)  // mask — 阶段位掩码；phase — 阶段编号
-{
-  if (phase < 0 || phase >= kPhaseCount) return false;
-  return ((mask >> phase) & 1u) != 0u;
-}
-
-// 判断两个决策的六个关键字段是否完全一致（仲裁时比较 RL 与保底用）。
-// 参数：a、b — 待比较的两个决策。
-// 返回：true = 目标点、隧道、目标类型、目标 id、开火、自由开火六项全部相同。
-// 副作用：无。
-bool same_decision(const Decision& a, const Decision& b)  // a、b — 待比较的两个决策
-{
-  return a.target_point == b.target_point && a.tunnel_id == b.tunnel_id &&
-         a.target_type == b.target_type && a.target_id == b.target_id &&
-         a.fire_allowed == b.fire_allowed && a.free_fire == b.free_fire;
 }
 
 }  // namespace
@@ -111,9 +88,9 @@ double wrap_pi(double a)  // a — 待归一化角度（弧度）
 // 副作用：无。
 double deg2rad(double d) { return d * kPi / 180.0; }  // d — 角度（度）
 
-// 把场地系（图纸 / STL）坐标变换到导航地图系：先绕原点旋转 dyaw，再平移 (dx, dy)。
+// 应用相似变换：统一缩放、绕原点旋转dyaw，再平移(dx,dy)。B用于map -> decision。
 // 参数：p — 场地系坐标（单位 m）；t — 变换参数，enabled 为 false 时原样返回 p。
-// 返回：地图系坐标（单位 m）。
+// 返回：目标坐标系坐标（单位 m）。
 // 副作用：无。
 Vec2 apply_frame_transform(const Vec2& p, const FrameTransform& t)  // p — 场地系点；t — 变换参数
 {
@@ -125,37 +102,16 @@ Vec2 apply_frame_transform(const Vec2& p, const FrameTransform& t)  // p — 场
   const double s = std::sin(a);
   const double xr = x * c - y * s;
   const double yr = x * s + y * c;
-  return Vec2{xr + t.dx, yr + t.dy};
+  return Vec2{t.scale * xr + t.dx, t.scale * yr + t.dy};
 }
 
-void rotate_tactical_geometry(Config& cfg)
+Vec2 inverse_frame_transform(const Vec2& p, const FrameTransform& t)
 {
-  const auto mirror = [](Vec2& p) { p.x = 28.0 - p.x; p.y = 15.0 - p.y; };
-  for (auto& p : cfg.points) mirror(p.pos);
-  for (auto& p : cfg.outposts) mirror(p);
-  for (auto& p : cfg.high_ground) mirror(p);
-  for (auto& t : cfg.tunnels)
-  {
-    mirror(t.center);
-    for (auto& p : t.corners) mirror(p);
-    for (auto& p : t.align) mirror(p);
-  }
-}
-
-// T is measured once with red deployment. Blue NAV axes also turn by pi.
-// Compose S(T(p)), never T(S(p)): the calibration translation must rotate too.
-FrameTransform navigation_to_referee(const FrameTransform& red_calibration, int own_faction)
-{
-  if (own_faction != 1 && own_faction != 2)
-    throw std::invalid_argument("navigation transform requires red or blue faction");
-  auto result = red_calibration;
-  if (own_faction == 2)
-  {
-    result.dx = 28.0 - result.dx;
-    result.dy = 15.0 - result.dy;
-    result.dyaw_deg += 180.0;
-  }
-  return result;
+  if (!t.enabled) return p;
+  const double a = deg2rad(t.dyaw_deg);
+  const double x = p.x - t.dx, y = p.y - t.dy;
+  return {(std::cos(a) * x + std::sin(a) * y) / t.scale,
+          (-std::sin(a) * x + std::cos(a) * y) / t.scale};
 }
 
 // 判断点是否在四边形内部（射线法；压边结果不保证）。
@@ -518,33 +474,20 @@ double point_depth(const Observation& obs, const Config& cfg, const PointDef& p)
 //       cfg — 配置（ammo_buy_* / buy_need_peace_s / combat_enemy_m 等阈值）。
 // 返回：true = 允许买弹。
 // 副作用：无。
-bool buy_ammo_allowed(const Observation& obs, const Config& cfg)  // obs — 观测；cfg — 配置
+bool buy_ammo_allowed(const Observation& obs, const Config& cfg)
 {
-  if (obs.tactical.purchase_busy || obs.tactical.out_of_combat != 1 || obs.tactical.exchangeable < 100 ||
-      obs.tactical.remote_ammo_times < 0) return false;
-  if (obs.shots > cfg.ammo_buy_min_shots) return false;
-  if (obs.coins < std::max(150, cfg.ammo_buy_min_coins)) return false;
-  if (obs.since_hp_drop_s < cfg.buy_need_peace_s) return false;              // 刚掉血
-  if (obs.dist_nearest_enemy >= 0 && obs.dist_nearest_enemy < cfg.combat_enemy_m) return false;
-  return true;
+  (void)cfg;
+  return obs.alive && !obs.tactical.purchase_busy && obs.tactical.out_of_combat == 1 &&
+         obs.tactical.exchangeable >= 100 && obs.tactical.remote_ammo_times >= 0 &&
+         obs.tactical.remote_ammo_times < 65535 && obs.coins >= 150;
 }
 
-// 判断现在直接远程买血是否合理（血少、有钱、已脱战）。
-// 参数：obs — 当前观测（血量、血量上限、金币、掉血时间、最近敌人距离）；
-//       cfg — 配置（hp_buy_* / buy_need_peace_s / combat_enemy_m 等阈值）。
-// 返回：true = 允许买血。
-// 副作用：无。
-bool buy_hp_allowed(const Observation& obs, const Config& cfg)  // obs — 观测；cfg — 配置
+bool buy_hp_allowed(const Observation& obs, const Config& cfg)
 {
-  if (obs.tactical.purchase_busy || obs.tactical.out_of_combat != 1 ||
-      obs.tactical.remote_hp_times < 0) return false;
-  const double ratio = obs.hp / std::max(1.0, obs.hp_max);
-  if (ratio >= cfg.hp_buy_ratio) return false;
-  const double cost = 50.0 + std::ceil(std::clamp(obs.t_match_s, 0.0, 420.0) / 60.0 * 20.0);
-  if (obs.coins < std::max(cost, double(cfg.hp_buy_min_coins))) return false;
-  if (obs.since_hp_drop_s < cfg.buy_need_peace_s) return false;
-  if (obs.dist_nearest_enemy >= 0 && obs.dist_nearest_enemy < cfg.combat_enemy_m) return false;
-  return true;
+  (void)cfg;
+  const double cost = 50.0 + std::ceil(std::clamp(obs.t_match_s, 0.0, 420.0)/60.0*20.0);
+  return obs.alive && !obs.tactical.purchase_busy && obs.tactical.out_of_combat == 1 &&
+         obs.tactical.remote_hp_times >= 0 && obs.tactical.remote_hp_times < 65535 && obs.coins >= cost;
 }
 
 // ---------------------------------------------------------------- 脱战选点
@@ -572,39 +515,6 @@ bool nearest_enemy_pos(const Observation& obs, const Config& cfg, Vec2& out)  //
   return found;
 }
 
-// 挑一个“用来脱战”的点：同区域、离敌人尽量远，又别跑太远（保留迅速回战的能力）。
-// 参数：obs — 当前观测；cfg — 配置（disengage_* 阈值）；plan — 计划状态（供 point_usable 判阶段）。
-// 返回：选中的点 id；没有合适点返回 -1。
-// 副作用：无（只读 plan）。
-int pick_disengage_point(const Observation& obs, const Config& cfg, const PlanState& plan)
-{
-  if (!has_valid_pose(obs)) return -1;
-  Vec2 enemy;
-  const bool have_enemy = nearest_enemy_pos(obs, cfg, enemy);
-  int best_id = -1;
-  double best_score = -1e9;
-  for (const auto& p : cfg.points)
-  {
-    if (!point_usable(obs, cfg, plan, p)) continue;
-    if (p.region != obs.region) continue;                    // 同区域才能迅速回战
-    const double travel = dist(obs.pos, p.pos);
-    if (travel > cfg.disengage_max_travel_m) continue;
-    const double away = have_enemy ? dist(p.pos, enemy) : 0.0;
-    // 主项：离敌人越远越好；次项：别跑太远（保留迅速回战的能力）。
-    // 达不到"理想距离"只是降权，不是直接排除 —— 场上常常没有完美的点。
-    const double short_of_ideal = (have_enemy && away < cfg.disengage_min_enemy_m)
-                                      ? (cfg.disengage_min_enemy_m - away)
-                                      : 0.0;
-    const double score = away - 0.5 * travel - 2.0 * short_of_ideal;
-    if (score > best_score)
-    {
-      best_score = score;
-      best_id = p.id;
-    }
-  }
-  return best_id;
-}
-
 // ---------------------------------------------------------------- 点位
 // 按 id 在点表里查点。
 // 参数：cfg — 配置（提供 points 表）；id — 点 id。
@@ -628,86 +538,17 @@ bool point_usable(const Observation& obs, const Config& cfg, const PlanState& pl
                   const PointDef& p)  // p — 待判定点
 {
   if (p.region < 0) return false;               // 区域还没定：不可选
-  if (!phase_bit(p.phases, plan.phase)) return false;
+  (void)plan; // 战术阶段不限制 RL 的合法点。
   if (too_close_to_gate(cfg, p.pos)) return false;
 
   if (!regions_reachable(cfg, obs.region, p.region)) return false;
   const auto route = route_tunnels(cfg, obs.region, p.region);
   if (!route.empty())
   {
-    if (cfg.strategy == 0) return false;        // S1：不过洞
     if (!cfg.caps.has_fold) return false;       // 折叠未实现
   }
 
-  // 对方半场的点不再做深度拦截（用户确认过这批点都是可用的）：
-  // 只保留 S1 的"绝不进对方半场"这一条策略约束。
-  const bool enemy_side = p.enemy_half || p.region >= kEnemyLow;
-  if (enemy_side && cfg.strategy == 0) return false;   // S1：绝不进对方半场
   return true;
-}
-
-// 判断某个 zone 是否算“家”（补给区就是家，同一个 zone 兼管回血与领弹）。
-// 参数：zone — 点位语义分类（Zone 枚举值）。
-// 返回：true = zone == kZoneHome。
-// 副作用：无。
-// 补给区就是家：home 一个 zone 同时承担"回血点/领弹点"，不再有 supply zone
-static bool is_home_like(int zone)  // zone — 点位语义分类
-{
-  return zone == kZoneHome;
-}
-
-// 在“家（补给）”类点里挑一个当前可用的，优先离车最近的。
-// 参数：cfg — 配置；obs — 当前观测；plan — 计划状态；
-//       phase — 用哪个阶段去判点的可用性（不改 plan）。
-// 返回：选中的点 id；没有可用点返回 -1。
-// 副作用：无（内部用 plan 的副本，不改调用方的 plan）。
-int pick_home(const Config& cfg, const Observation& obs, const PlanState& plan,  // cfg / obs / plan
-                     int phase)  // phase — 判定用阶段
-{
-  int best = -1;
-  double best_d = kFar;
-  for (const auto& p : cfg.points)
-  {
-    if (!is_home_like(p.zone)) continue;
-    PlanState tmp = plan;
-    tmp.phase = phase;
-    if (!point_usable(obs, cfg, tmp, p)) continue;
-    // 定位无效时不能用距离（位置是垃圾值）→ 距离当作 0，退化成"按点表顺序取第一个可用点"
-    const double d = has_valid_pose(obs) ? dist(obs.pos, p.pos) : 0.0;
-    if (best < 0 || d < best_d)
-    {
-      best_d = d;
-      best = p.id;
-    }
-  }
-  return best;
-}
-
-// 在指定 zone 的点里挑一个当前可用的，取离车最近的。
-// 参数：cfg — 配置；obs — 当前观测；plan — 计划状态；zone — 点位语义分类（Zone）；
-//       phase — 判定可用性时用的阶段。
-// 返回：选中的点 id；没有可用点返回 -1。
-// 副作用：无。
-int pick_point(const Config& cfg, const Observation& obs, const PlanState& plan, int zone,
-               int phase)  // phase — 判定用阶段
-{
-  if (!has_valid_pose(obs)) return -1;
-  int best = -1;
-  double best_d = kFar;
-  for (const auto& p : cfg.points)
-  {
-    if (p.zone != zone) continue;
-    PlanState tmp = plan;
-    tmp.phase = phase;
-    if (!point_usable(obs, cfg, tmp, p)) continue;
-    const double d = dist(obs.pos, p.pos);
-    if (d < best_d)
-    {
-      best_d = d;
-      best = p.id;
-    }
-  }
-  return best;
 }
 
 // ---------------------------------------------------------------- 观测
@@ -910,20 +751,6 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
 // 返回：true = 允许（对侧已非“本队未控制且存活”，或 zone 属于前哨 / 家 / 回防 / 夺回，或 R 侧的洞口）。
 // 副作用：无。
 // 同一前哨锁判定用于训练掩码和执行 Guard，避免采样后必被改写。
-static bool outpost_lock_allows(const Observation& obs, const Config& cfg,
-                                const PlanState& plan, int zone)  // plan、zone
-{
-  const bool enemy_control_known = obs.outposts[1].known &&
-      (obs.outposts[1].control == 0 || obs.outposts[1].control == 1 ||
-       obs.outposts[1].control == 2);
-  const bool enemy_contest = enemy_control_known && obs.outposts[1].alive &&
-      obs.outposts[1].control == 2;
-  if (!enemy_contest && enemy_control_known) return true;
-  const int side = plan.side >= 0 ? plan.side : cfg.side_choice;
-  return zone == kZoneOutpost || zone == kZoneHome || zone == kZoneDefend ||
-         zone == kZoneRetake || (side == 1 && zone == kZoneHole);
-}
-
 // ---------------------------------------------------------------- 掩码
 // 构建动作掩码：告诉 RL 这一步哪些点 / 洞 / 目标 / 操作是合法的。
 // 参数：obs — 当前观测；cfg — 配置；plan — 计划状态（只读）。
@@ -933,15 +760,14 @@ static bool outpost_lock_allows(const Observation& obs, const Config& cfg,
 Mask build_mask(const Observation& obs, const Config& cfg, const PlanState& plan)  // obs/cfg/plan
 {
   Mask m;
-  if (!has_valid_pose(obs) || !std::isfinite(obs.ref_age_ms) || obs.ref_age_ms > cfg.ref_stale_ms) return m;
+  if (!has_valid_pose(obs) || !std::isfinite(obs.ref_age_ms) || obs.ref_age_ms < 0 || obs.ref_age_ms > cfg.ref_stale_ms) return m;
   for (const auto& p : cfg.points)
   {
     if (!point_usable(obs, cfg, plan, p)) continue;
-    if (!outpost_lock_allows(obs, cfg, plan, p.zone)) continue;
     m.allowed_points.push_back(p.id);
   }
 
-  if (cfg.caps.has_fold && cfg.strategy == 1)
+  if (cfg.caps.has_fold)
   {
     for (size_t i = 0; i < cfg.tunnels.size(); ++i)
     {
@@ -985,209 +811,32 @@ Mask build_mask(const Observation& obs, const Config& cfg, const PlanState& plan
   return m;
 }
 
-// 巡逻版选点：到达（导航 SUCCESS）或在本点待够 patrol_dwell_s 才换下一个，否则保持当前点。
-// 参数：cfg — 配置；obs — 当前观测；plan — 计划状态（读 last_point / last_point_s）；
-//       zone — 点位语义分类（Zone）；phase — 判定可用性时用的阶段。
-// 返回：选中的点 id；该 zone 没有可用点返回 -1。
-// 副作用：无。
-// 以下为旧观测驱动选点工具；手写保底在 rule_planner.cpp 中使用独立事实与规则。
-
-int pick_point_patrol(const Config& cfg, const Observation& obs, const PlanState& plan, int zone,
-                      int phase)  // phase — 判定用阶段
-{
-  std::vector<const PointDef*> cand;
-  for (const auto& p : cfg.points)
-  {
-    if (p.zone != zone) continue;
-    PlanState tmp = plan;
-    tmp.phase = phase;
-    if (!point_usable(obs, cfg, tmp, p)) continue;
-    cand.push_back(&p);
-  }
-  if (cand.empty()) return -1;
-  if (cand.size() == 1) return cand.front()->id;
-
-  // 到达（导航回 SUCCESS）或在本点待够 patrol_dwell_s → 换下一个；否则保持当前点
-  const bool arrived = (obs.nav_state == kGoalSuccess);
-  const bool dwelled = (obs.t_match_s - plan.last_point_s) >= cfg.patrol_dwell_s;
-  if (!(arrived || dwelled) && plan.last_point >= 0)
-  {
-    for (const auto* p : cand)
-    {
-      if (p->id == plan.last_point) return p->id;    // 还在路上：继续去这个点
-    }
-  }
-
-  size_t idx = 0;
-  bool found = false;
-  for (size_t i = 0; i < cand.size(); ++i)
-  {
-    if (cand[i]->id == plan.last_point) { idx = i; found = true; break; }
-  }
-  if (!found) return cand.front()->id;               // 没有历史点：从第一个开始
-  return cand[(idx + 1) % cand.size()]->id;          // 环形取下一个
-}
-
-// ---------------------------------------------------------------- 仲裁
-// 仲裁：在 RL 决策与保底决策之间按 profile 选一个。
-// 参数：rl — RL 给出的决策；rl_fresh — RL 决策是否新鲜（超时则一律用保底）；
-//       fb — 保底决策；obs — 当前观测（雷达丢失时给 RL 决策打降级标记）；cfg — 配置（profile）。
-// 返回：最终采用的决策（可能是 rl 的副本，也可能是 fb）。
-// 副作用：无。
-Decision choose_decision(const Decision& rl, bool rl_fresh, const Decision& fb,  // rl — RL 决策
-                         const Observation& obs, const Config& cfg)  // obs — 观测；cfg — 配置
-{
-  if (!rl_fresh) return fb;
-
-  Decision out = rl;
-  out.source = (obs.radar_state == kRadarLost) ? kSrcRlDegraded : kSrcRl;
-
-  if (cfg.profile == kProfileShadow) return fb;
-  if (cfg.profile == kProfileAssist) return out;
-
-  // safe：退化且分歧时听保底
-  if (obs.radar_state != kRadarOk && !same_decision(out, fb)) return fb;
-  return out;
-}
-
-// ---------------------------------------------------------------- 安全过滤
-// 安全过滤层：对进来的决策做最后一道裁剪，约束任何来源的决策；碰撞与制动仍依赖导航和电控。
-// 依次处理：阵亡、裁判数据过期、电量、过洞锁定、点可用性、前哨锁、隧道合法性、
-//           买弹买血、开火条件、换点抖动抑制。
-// 参数：in — 待过滤的决策（RL 或保底）；obs — 当前观测；cfg — 配置；
-//       plan — 计划状态，本函数会写 pending_point / pending_count / last_point /
-//       last_point_s / switch_count。
-// 返回：过滤后的决策。
-// 副作用：修改 plan（换点确认与驻留记账）。
+// 联合动作合法性检查；拒绝整条动作，不产生战术替代或改写原始样本。
 Decision apply_guard(const Decision& in, const Observation& obs, const Config& cfg,
-                     PlanState& plan)  // plan — 计划状态
+                     PlanState& plan)
 {
   Decision d = in;
-
-  if (!obs.alive)
-  {
-    d.buy_ammo = false;
-    d.buy_hp = false;
-    d.target_point = -1;
-    d.tunnel_id = -1;
-    d.target_type = 0;
-    d.target_id = 0;
-    d.fire_allowed = false;
-    d.free_fire = false;
-    return d;
+  const auto mask = build_mask(obs, cfg, plan);
+  const auto contains = [](const auto& ids, int id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+  };
+  // 不挑替代目标，不恢复历史动作。整条非法联合动作拒绝提交。
+  bool valid = has_valid_pose(obs) && std::isfinite(obs.ref_age_ms) &&
+               obs.ref_age_ms >= 0 && obs.ref_age_ms <= cfg.ref_stale_ms && obs.alive;
+  if (d.nav_mode == 0) {
+    valid = valid && contains(mask.allowed_points, d.target_point) && d.route_point_ids.size() <= 4;
+    for (int id : d.route_point_ids) valid = valid && contains(mask.allowed_points, id);
   }
-
-  // 裁判数据过期（> ref_stale_ms）：不知道血量/弹量/金币，按最保守处理——
-  // 保持驻留点、不过洞、不开火、买卖全部取消。宁可站一会儿，也不拿旧数据硬打。
-  if (!has_valid_pose(obs) || !std::isfinite(obs.ref_age_ms) || obs.ref_age_ms > cfg.ref_stale_ms)
-  {
-    d.target_point = -1;
-    d.tunnel_id = -1;
-    d.target_type = 0;
-    d.target_id = 0;
-    d.fire_allowed = false;
-    d.free_fire = false;
-    d.buy_ammo = false;
-    d.buy_hp = false;
-    return d;
-  }
-
-  // 电量：低于危险值直接回家，低于极限值原地停车（比任何战术都优先）
-  if (obs.battery_ratio >= 0.0 && obs.battery_ratio < cfg.battery_stop_ratio)
-  {
-    d.target_point = -1;
-    d.tunnel_id = -1;
-    d.fire_allowed = false;
-    d.free_fire = false;
-    d.buy_ammo = false;
-    d.buy_hp = false;
-    return d;
-  }
-  if (obs.battery_ratio >= 0.0 && obs.battery_ratio < cfg.battery_home_ratio)
-  {
-    const int home = pick_home(cfg, obs, plan, plan.phase);
-    if (home >= 0) d.target_point = home;
-    d.buy_ammo = false;
-    d.buy_hp = false;
-  }
-
-  // 点必须可用，否则退回上一个有效点
-  if (d.target_point >= 0)
-  {
-    const PointDef* p = find_point(cfg, d.target_point);
-    if (p == nullptr || !point_usable(obs, cfg, plan, *p))
-    {
-      d.target_point = plan.last_point;
-    }
-  }
-
-  // 前哨锁：对面前哨还没被推掉之前，只允许前哨 / 家 / 洞口（R 侧） / 回防点。
-  // 对面太强时允许先回防（回防点不受锁限制）。
-  const bool enemy_control_known = obs.outposts[1].known &&
-      (obs.outposts[1].control == 0 || obs.outposts[1].control == 1 ||
-       obs.outposts[1].control == 2);
-  const bool enemy_outpost_down = enemy_control_known &&
-      (!obs.outposts[1].alive || obs.outposts[1].control != 2);
-  if (!enemy_outpost_down)
-  {
-    const auto lock_ok = [&](int zone) {
-      return outpost_lock_allows(obs, cfg, plan, zone);
-    };
-    const PointDef* p = d.target_point >= 0 ? find_point(cfg, d.target_point) : nullptr;
-    if (p == nullptr || !lock_ok(p->zone))
-    {
-      const int forced = pick_point(cfg, obs, plan, kZoneOutpost, plan.phase);
-      if (forced >= 0)
-      {
-        d.target_point = forced;
-      }
-      else
-      {
-        const PointDef* last = plan.last_point >= 0 ? find_point(cfg, plan.last_point) : nullptr;
-        d.target_point = (last != nullptr && lock_ok(last->zone)) ? plan.last_point : -1;
-      }
-    }
-  }
-
-  // 买弹/买血：钱不够、或在交战中 → 不许下单（脱战才能买）
-  if (d.buy_ammo && !buy_ammo_allowed(obs, cfg)) d.buy_ammo = false;
-  if (d.buy_hp && !buy_hp_allowed(obs, cfg)) d.buy_hp = false;
-
-  // 开火
-  if (obs.folded || !obs.fold_ready) d.fire_allowed = false;
-  if (d.free_fire && obs.radar_state != kRadarLost) d.free_fire = false;
-  if (d.target_type == 0 && !d.free_fire) d.fire_allowed = false;
-
-
-  // 抖动抑制：换点需连续 N 帧一致
-  if (d.target_point != plan.pending_point)
-  {
-    plan.pending_point = d.target_point;
-    plan.pending_count = 1;
-  }
-  else if (plan.pending_count < cfg.switch_confirm_frames)
-  {
-    ++plan.pending_count;
-  }
-  const bool dwell_ok = (obs.t_match_s - plan.last_point_s) >= cfg.switch_dwell_s;
-  if (plan.pending_count < cfg.switch_confirm_frames && plan.last_point >= 0)
-  {
-    d.target_point = plan.last_point;                 // 连续帧数不够
-  }
-  else if (!dwell_ok && plan.last_point >= 0 && d.target_point != plan.last_point)
-  {
-    d.target_point = plan.last_point;                 // 驻留时间不够，别乱换
-  }
-  if (d.target_point != plan.last_point &&
-      plan.pending_count >= cfg.switch_confirm_frames && dwell_ok)
-  {
-    plan.last_point = d.target_point;
-    plan.last_point_s = obs.t_match_s;
-    ++plan.switch_count;
-  }
-
-  // 路线与过洞由 B 按目标点推导，决策不再下发洞（RL 线协议里的 tunnel_id 被忽略）。
-  d.tunnel_id = -1;
+  if (d.fire_allowed && !mask.allow_fire) valid = false;
+  if (d.free_fire && !mask.allow_free_fire) valid = false;
+  if (d.target_type == 1 && !contains(mask.allowed_targets, d.target_id)) valid = false;
+  if (d.target_type == 2 && (d.target_id >= 2 || !obs.outposts[d.target_id].known ||
+      !obs.outposts[d.target_id].alive || obs.outposts[d.target_id].control != 2)) valid = false;
+  if (d.fire_allowed && d.target_type == 0 && !d.free_fire) valid = false;
+  if ((d.buy_ammo && !mask.allow_buy_ammo) || (d.buy_hp && !mask.allow_buy_hp)) valid = false;
+  if (!valid) return Decision{};
+  d.source = kSrcRl;
+  d.tunnel_id = -1;  // 洞与物理执行由 B 自主管理。
   return d;
 }
 

@@ -1,0 +1,26 @@
+[  7%] Built target sentry_decide_core
+[ 10%] Built target sentry_referee_client
+[ 16%] Built target sentry_referee_executor
+[ 23%] Built target sentry_aim_executor
+[ 27%] Built target sentry_decide_config
+[ 30%] Built target referee_executor_node
+[ 34%] Built target aim_executor_node
+[ 38%] Built target sentry_navigation_core
+[ 43%] Built target sentry_decide_bt
+[ 47%] Built target sentry_decide_config_tests
+[ 50%] Built target sentry_navigation_core_tests
+[ 58%] Built target sentry_navigation_executor
+[ 61%] Built target sentry_decide_ros
+[ 65%] Built target sentry_decide_bt_models
+[ 69%] Built target sentry_decide_regression_tests
+[ 72%] Built target sentry_application_lifecycle_test
+[ 76%] Built target sentry_decide_blackboard_tests
+[ 80%] Built target sentry_decide_tests
+[ 81%] Building CXX object CMakeFiles/sentry_navigation_executor_tests.dir/test/tunnel_test.cpp.o
+[ 85%] Built target navigation_executor_node
+[ 87%] Built target sentry_decide_bt_model
+[ 90%] Built target sentry_decide_node
+[ 94%] Built target sentry_decide_ports_tests
+[ 98%] Built target sentry_aim_executor_tests
+[100%] Linking CXX executable sentry_navigation_executor_tests
+[100%] Built target sentry_navigation_executor_tests

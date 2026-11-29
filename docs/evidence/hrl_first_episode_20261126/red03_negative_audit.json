@@ -1,0 +1,27 @@
+{
+  "scope": "physical fixed opening only, SDK Nav2/auto-aim substitutes; not training",
+  "team": "red",
+  "run": "/home/chengdong/27BT-UC-simside/runs/fixed_opening_red_20261126_03",
+  "error": null,
+  "source_mismatch": [
+    "/home/chengdong/27BT-UC-simside/tools/executor_sim/adapter.py"
+  ],
+  "physics_frames": 2400,
+  "physics_continuous": true,
+  "physical_distances_m": {
+    "point136": 0.025401318509671866,
+    "folded_center": 0.02101635231433761,
+    "exit": 0.015990246735060255,
+    "point153": 0.07073284711743628
+  },
+  "navigation_passed": false,
+  "schema_v10_shape": true,
+  "designated_fire_commanded": true,
+  "enemy_outpost_initial_hp": 1000,
+  "enemy_outpost_min_hp": 1000,
+  "enemy_outpost_damage_observed": false,
+  "engine_destruction_events": [],
+  "mapped_destruction_events": [],
+  "post_opening_reason_observed": false,
+  "full_opening_passed": false
+}

@@ -22,7 +22,7 @@ constexpr uint8_t kChassisRotor = 2;
 constexpr uint8_t kChassisFollow = 3;
 
 // B 对外部世界的动作接口。真车由 RosNavIo 实现，测试用桩替换。
-// 所有坐标均为 referee_field 系，单位 m；实现负责换算到导航地图系。
+// 所有坐标均为 decision 系，单位 m；实现负责换算到导航地图系。
 class NavIo
 {
  public:
@@ -49,11 +49,11 @@ struct NavInputs
   bool referee_alive = false;   // 裁判链路正常
   bool out_of_combat = false;   // 脱战
   bool has_operator = false;    // 操作手坐标非零且链路正常
-  Vec2 operator_field{};        // 操作手坐标，referee_field 系
+  Vec2 operator_field{};        // 操作手坐标，decision 系
   int fold = kFoldUnknown;      // 折叠状态
   int chassis_mode = -1;       // 最近一次模式反馈，-1 表示尚未收到
   bool pose_valid = false;      // 定位有效
-  Vec2 pose_field{};            // 自身位置，referee_field 系
+  Vec2 pose_field{};            // 自身位置，decision 系
   double now_s = 0.0;
 };
 

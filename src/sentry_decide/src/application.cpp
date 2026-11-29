@@ -31,11 +31,6 @@ void DecisionTreeHost::load(const std::string& tree_id)
     std::lock_guard<std::mutex> lock(context_->rl_mtx);
     context_->rl_valid = false;
     context_->rl = Decision{};
-    context_->rl_checked = false;
-    context_->rl_good_samples = 0;
-    context_->rl_recovering = true;
-    context_->rl_reject_streak = 0;
-    context_->rl_trust_until = 0.0;
     context_->rl_reason = "decision_tree_rebuilt";
     context_->rl_min_seq = context_->seq;
   }

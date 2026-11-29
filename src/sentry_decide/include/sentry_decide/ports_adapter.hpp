@@ -41,7 +41,7 @@ struct RosPortsConfig
   int own_faction = 0;
   std::string nav_action_name = "/navigation_executor/navigate";  // 向B提交目标点ID的action
   std::string nav_phase_topic = "/navigation_executor/phase";     // B的执行阶段：UInt8，0空闲/1普通/2过洞/3操作手
-  std::string odom_topic = "/odom";                // 里程计：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
+  std::string odom_topic = "/sentry_pose";                // B的decision位姿：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
   std::string gimbal_angle_topic = "/yawmotor_angle";   // 云台 yaw 实际角：Float32，弧度，可能含零位偏差
   std::string fold_state_topic = "/fold_state";         // 折叠状态（只读）：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   std::string referee_state_topic = "/referee/state";  // A的业务观测出口
@@ -76,14 +76,7 @@ struct FieldEventState
 {
   uint8_t supply_zone_active = 0, small_energy_state = 0, big_energy_state = 0;
   bool own_highland_gain = false;
-  uint8_t outpost_r_control = 0, outpost_b_control = 0;
-};
-struct RfidState
-{
-  bool supply_zone_own = false;
-  bool base_gain_r = false, base_gain_b = false;
-  bool fortress_r = false, fortress_b = false;
-  bool outpost_r = false, outpost_b = false;
+  uint8_t outpost_own_control = 0, outpost_enemy_control = 0;
 };
 struct GroundPoint
 {
@@ -98,8 +91,6 @@ struct SentryInfoState
 {
   uint16_t remote_allowance_exchange_times = 0;
   uint16_t remote_hp_exchange_times = 0;
-  bool can_free_respawn = false, can_buy_respawn = false;
-  uint16_t respawn_cost_coin = 0;
   bool out_of_combat = false;
   uint16_t team_allowance_exchangeable = 0;
   uint8_t posture = 0;
@@ -111,12 +102,12 @@ struct SentryInfoState
 struct OutpostStatusState
 {
   uint32_t source_age_ms = 0;
-  uint16_t outpost_r_hp = 0, outpost_b_hp = 0;
-  uint8_t outpost_r_status = 0, outpost_b_status = 0;
-  bool outpost_r_hp_valid = false, outpost_r_status_valid = false;
-  bool outpost_b_hp_valid = false, outpost_b_status_valid = false;
-  bool outpost_r_activation_known = false, outpost_b_activation_known = false;
-  int32_t outpost_r_activation_time_s = 0, outpost_b_activation_time_s = 0;
+  uint16_t outpost_own_hp = 0, outpost_enemy_hp = 0;
+  uint8_t outpost_own_status = 0, outpost_enemy_status = 0;
+  bool outpost_own_hp_valid = false, outpost_own_status_valid = false;
+  bool outpost_enemy_hp_valid = false, outpost_enemy_status_valid = false;
+  bool outpost_own_activation_known = false, outpost_enemy_activation_known = false;
+  int32_t outpost_own_activation_time_s = 0, outpost_enemy_activation_time_s = 0;
   uint32_t activation_source_age_ms = 0;
 };
 
@@ -218,7 +209,6 @@ public:
   RadarTeamState radar_team_state() override;
   std::array<Observation::Mate, 5> radar_mates() override;
   std::array<Observation::Outpost, 2> radar_outposts() override;
-  void configure_navigation_frame(const FrameTransform& transform);
 
   void configure_radar(double stale_ms, double lost_ms);
 
@@ -350,7 +340,6 @@ private:
   FieldEventState field_event_;
   OutpostStatusState outpost_status_;
   GroundPosState ground_pos_;
-  RfidState rfid_;
   SentryInfoState sentry_info_;
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
   AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
@@ -358,9 +347,7 @@ private:
   std::array<Observation::Mate, 5> radar_mates_{};
   std::array<Observation::Outpost, 2> radar_outposts_{};
   int radar_kills_ = -1;
-  FrameTransform nav_to_field_{};
   std::chrono::steady_clock::time_point radar_received_{};
-  uint64_t radar_sequence_ = 0;
   bool radar_received_valid_ = false;
   RadarTeamState radar_team_;
   double radar_age_locked() const;

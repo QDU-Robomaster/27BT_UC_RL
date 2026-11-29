@@ -8,7 +8,7 @@
 //   Guard — 安全过滤层；它读本层缓存的状态，过滤动作不在本文件做
 //   HP — Hit Point，血量；ID — 装甲板/机器人编号；ms — 毫秒；us — 微秒
 //   yaw — 绕 Z 轴的偏航角，单位 rad（弧度）；quaternion — 四元数 (x, y, z, w)
-//   odom — Odometry，导航定位位姿，出生点对应的 map 坐标系，单位 m
+//   odom — Odometry，B发布的/sentry_pose，己方decision坐标系，单位m
 #include "sentry_decide/ports_adapter.hpp"
 #include "sentry_decide/core.hpp"
 
@@ -122,7 +122,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
       }));
 
   // 订阅里程计。m — Odometry 消息，只取 pose.pose 里的位置和姿态。
-  // 副作用：加锁写 pose_.x / pose_.y（map 系，m）、pose_.yaw（rad），
+  // 副作用：加锁写 pose_.x / pose_.y（decision 系，m）、pose_.yaw（rad），
   //         并把 pose_.stamp_ms 填成本机到达时刻（与 now_s() 同基准），置 valid = true。
   subscriptions_.push_back(node_->create_subscription<nav_msgs::msg::Odometry>(
       cfg_.odom_topic, 10, [this](nav_msgs::msg::Odometry::SharedPtr m) {  // m — 里程计
@@ -137,11 +137,9 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         }
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("odom");
-        if (!nav_to_field_.enabled) { pose_.valid = false; return; }
-        const auto field = apply_frame_transform({p.x, p.y}, nav_to_field_);
-        pose_.x = field.x;
-        pose_.y = field.y;
-        pose_.yaw = wrap_pi(yaw_from_quaternion(q.x, q.y, q.z, q.w) + deg2rad(nav_to_field_.dyaw_deg));
+        pose_.x = p.x;
+        pose_.y = p.y;
+        pose_.yaw = wrap_pi(yaw_from_quaternion(q.x, q.y, q.z, q.w));
         pose_.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(now_s() * 1000.0));
         pose_.valid = true;
       }));
@@ -187,16 +185,16 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         ref_.hp_max = m->max_hp;
         ref_.shots = m->bullet_17_remain;
         ref_.coins = m->remaining_gold_coin;
-        ref_.own_outpost_hp = red ? m->outpost_r_hp : m->outpost_b_hp;  // 红蓝定死，按己方取
-        ref_.outpost_state = red ? m->outpost_r_control : m->outpost_b_control;
+        ref_.own_outpost_hp = m->outpost_own_hp;  // A已转换为己方语义
+        ref_.outpost_state = m->outpost_own_control;
         ref_.outpost_state_valid = alive;
         ref_.stage_remain_s = m->stage_remain_time;
         ref_.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(now_s() * 1000.0));
         ref_.source_stamp_ms = 0;
         ref_.source_age_ms = 0;
-        base_hp_ = m->red_base;                 // red_base 语义=己方基地（固件命名如此）
+        base_hp_ = m->ally_base_hp;                 // 新版显式己方基地字段
         control_deg_ = m->ally_control_degree;
-        ref_.enemy_outpost_hp = red ? m->outpost_b_hp : m->outpost_r_hp;
+        ref_.enemy_outpost_hp = m->outpost_enemy_hp;
         ref_.valid = alive && !(guard_enabled_ && sim_source_seen_);
 
         // ---- 血量镜像 ----
@@ -204,8 +202,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         robot_hp_.ally_3_robot_hp = m->ally_3_hp;
         robot_hp_.ally_4_robot_hp = m->ally_4_hp;
         robot_hp_.damage_difference = m->damage_difference;
-        robot_hp_.ally_base_hp = m->red_base;
-        robot_hp_.enemy_base_hp = m->enemy_base;
+        robot_hp_.ally_base_hp = m->ally_base_hp;
+        robot_hp_.enemy_base_hp = m->enemy_base_hp;
         robot_hp_.ally_control_degree = m->ally_control_degree;
         robot_hp_.enemy_control_degree = m->enemy_control_degree;
         have_robot_hp_ = alive;
@@ -215,33 +213,19 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         field_event_.small_energy_state = m->small_energy_state;
         field_event_.big_energy_state = m->big_energy_state;
         field_event_.own_highland_gain = m->own_highland_gain;
-        field_event_.outpost_r_control = m->outpost_r_control;
-        field_event_.outpost_b_control = m->outpost_b_control;
-
-        // ---- RFID 镜像 ----
-        rfid_.supply_zone_own = m->own_blood_supply_unoverlapping || m->own_blood_supply_overlapping;
-        rfid_.base_gain_r = m->base_gain_r_state == 1;
-        rfid_.base_gain_b = m->base_gain_b_state == 1;
-        rfid_.fortress_r = m->fortress_r_state == 1;
-        rfid_.fortress_b = m->fortress_b_state == 1;
-        rfid_.outpost_r = m->outpost_gain_r_state == 1;
-        rfid_.outpost_b = m->outpost_gain_b_state == 1;
+        field_event_.outpost_own_control = m->outpost_own_control;
+        field_event_.outpost_enemy_control = m->outpost_enemy_control;
 
         // ---- 己方地面机器人位置镜像 ----
-        ground_pos_.heavy_engineer.x = m->heavy_x;  // 2027 第 0 槽=重装
-        ground_pos_.heavy_engineer.y = m->heavy_y;
-        ground_pos_.standard_3.x = m->standard_3_x;
-        ground_pos_.standard_3.y = m->standard_3_y;
-        ground_pos_.standard_4.x = m->standard_4_x;
-        ground_pos_.standard_4.y = m->standard_4_y;
+
+        ground_pos_.heavy_engineer = GroundPoint{m->heavy_x, m->heavy_y};
+        ground_pos_.standard_3 = GroundPoint{m->standard_3_x, m->standard_3_y};
+        ground_pos_.standard_4 = GroundPoint{m->standard_4_x, m->standard_4_y};
         ground_pos_.valid = alive;
 
         // ---- 哨兵信息镜像 ----
         sentry_info_.remote_allowance_exchange_times = m->exchanged_bullet_times;
         sentry_info_.remote_hp_exchange_times = m->exchanged_blood_times;
-        sentry_info_.can_free_respawn = m->could_risen_free;
-        sentry_info_.can_buy_respawn = m->could_risen_exchanged;
-        sentry_info_.respawn_cost_coin = m->risen_cost;
         sentry_info_.out_of_combat = m->out_of_combat;
         sentry_info_.team_allowance_exchangeable = m->team_allowance_left;
         sentry_info_.posture = m->current_state;
@@ -253,53 +237,45 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.strengthened_defence_remain_s = m->strengthened_defence_remain_s;
         sentry_info_.strengthened_move_remain_s = m->strengthened_move_remain_s;
 
-        // ---- 前哨状态镜像（HP、四态及激活计时均来自A具名业务字段） ----
-        outpost_status_.source_age_ms = 0;
-        outpost_status_.activation_source_age_ms = m->cc_age_ms;
-        outpost_status_.outpost_r_hp_valid = alive;
-        outpost_status_.outpost_b_hp_valid = alive;
-        outpost_status_.outpost_r_hp = m->outpost_r_hp;
-        outpost_status_.outpost_b_hp = m->outpost_b_hp;
-        outpost_status_.outpost_r_status_valid = alive;
-        outpost_status_.outpost_b_status_valid = alive;
-        outpost_status_.outpost_r_status = m->r_outpost_status;
-        outpost_status_.outpost_b_status = m->b_outpost_status;
-        outpost_status_.outpost_r_activation_known = (m->cc_valid_mask & 0x04) != 0;
-        outpost_status_.outpost_b_activation_known = (m->cc_valid_mask & 0x08) != 0;
-        outpost_status_.outpost_r_activation_time_s = m->r_mechanism_time;
-        outpost_status_.outpost_b_activation_time_s = m->b_mechanism_time;
+        // 前哨 HP 和专属机制计时；新版三态控制不能冒充旧四态状态。
+        outpost_status_ = {};
+        outpost_status_.outpost_own_hp_valid = alive;
+        outpost_status_.outpost_enemy_hp_valid = alive;
+        outpost_status_.outpost_own_hp = m->outpost_own_hp;
+        outpost_status_.outpost_enemy_hp = m->outpost_enemy_hp;
+        // 旧观察接口只在机制生效时暴露计时；源年龄已删除，只计本地接收年龄。
+        outpost_status_.outpost_own_activation_known = alive && m->outpost_own_mechanism_active;
+        outpost_status_.outpost_enemy_activation_known = alive && m->outpost_enemy_mechanism_active;
+        outpost_status_.outpost_own_activation_time_s = m->outpost_own_mechanism_time;
+        outpost_status_.outpost_enemy_activation_time_s = m->outpost_enemy_mechanism_time;
 
-        // ---- 雷达 ----
+        // 敌方固定槽位：1/3/4/7。旧五槽观察中第3槽留空。
         constexpr int roles[4] = {1, 3, 4, 7};
         constexpr int slots[4] = {0, 1, 2, 4};
         const int base = red ? 100 : 0;
         std::array<Observation::Enemy, 5> enemies{};
+
+
         for (size_t i = 0; i < 4; ++i)
         {
-          if (m->radar_robot_id[i] != base + roles[i]) continue;
-          if (m->radar_visible[i] && !m->radar_position_known[i]) continue;
-          if (!std::isfinite(m->radar_x[i]) || !std::isfinite(m->radar_y[i])) continue;
           auto& dst = enemies[slots[i]];
-          dst.id = m->radar_robot_id[i];
+          dst.id = base + roles[i];
           dst.type = roles[i];
-          dst.known = m->radar_position_known[i];
-          dst.visible = m->radar_visible[i];
-          if (dst.known) dst.rel = Vec2{m->radar_x[i], m->radar_y[i]};
-          dst.hp = m->radar_hp_known[i] ? m->radar_hp[i] : -1;
-          dst.allowance = -1;  // 雷达快照无弹量
-          dst.buff_known = m->radar_buff_known[i];
-          if (dst.buff_known)
-          {
-            dst.healing_buff = m->radar_healing_buff[i];
-            dst.cooling_buff = m->radar_cooling_buff[i];
-            dst.defence_buff = m->radar_defence_buff[i];
-            dst.negative_defence_buff = m->radar_neg_defence[i];
-            dst.attack_buff = m->radar_attack_buff[i];
-          }
-          dst.major_status = m->radar_major_known[i] ? m->radar_major_status[i] : -1;
-          dst.alive_known = m->radar_major_known[i] || m->radar_hp_known[i];
-          dst.alive = m->radar_major_known[i] ? m->radar_major_status[i] != 1
-                                              : (!m->radar_hp_known[i] || m->radar_hp[i] > 0);
+          // 新版不提供位置 known/visible 或未知坐标约定，不能仅凭数值宣称可见。
+          // 坐标保留；旧观察接口的位置资格保持默认未知，完整值可从 A state 读取。
+          dst.rel = Vec2{m->enemy_x[i], m->enemy_y[i]};
+          dst.hp = m->enemy_hp[i] == 65535 ? -1 : m->enemy_hp[i];
+          dst.allowance = m->enemy_bullet_17_remain[i] == 65535
+                              ? -1 : m->enemy_bullet_17_remain[i];
+          dst.buff_known = true;
+          dst.healing_buff = m->enemy_healing_buff[i];
+          dst.cooling_buff = m->enemy_cooling_buff[i];
+          dst.defence_buff = m->enemy_defence_buff[i];
+          dst.negative_defence_buff = m->enemy_neg_defence[i];
+          dst.attack_buff = m->enemy_attack_buff[i];
+          dst.major_status = m->enemy_major_status[i] == 255 ? -1 : m->enemy_major_status[i];
+          dst.alive_known = dst.major_status >= 0 || dst.hp >= 0;
+          dst.alive = dst.major_status >= 0 ? dst.major_status != 1 : dst.hp != 0;
         }
         radar_enemies_ = enemies;
         radar_mates_ = {};
@@ -309,21 +285,10 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         radar_team_.macro_known = true;
         radar_team_.coins = m->enemy_coins_remaining;
         radar_team_.cumulative_coins = m->enemy_coins_cumulative;
-        radar_team_.sentry_posture =
-            m->enemy_sentry_posture_known ? m->enemy_sentry_posture : -1;
-        radar_team_.armor_known = m->armor_known;
-        if (m->armor_known)
-        {
-          radar_team_.armor_x_mm = m->armor_x_mm;
-          radar_team_.armor_y_mm = m->armor_y_mm;
-          radar_team_.armor_radius_mm = m->armor_radius_mm;
-        }
-        if (static_cast<uint32_t>(radar_sequence_) != m->radar_sequence)
-        {
-          radar_received_ = std::chrono::steady_clock::now();
-          radar_sequence_ = m->radar_sequence;
-          radar_received_valid_ = true;
-        }
+        radar_team_.sentry_posture = m->enemy_sentry_posture == 255 ? -1 : m->enemy_sentry_posture;
+        // 新版没有雷达序号。这里只表示 A 状态的本地到达时间，不声称源测量更新。
+        radar_received_ = std::chrono::steady_clock::now();
+        radar_received_valid_ = alive;
       }));
 
   // 自瞄跟踪列表（方案 A：由自瞄进程把 target_frame 序列化到 ROS）
@@ -480,8 +445,8 @@ int RosPorts::nav_phase()
 
 // 读底盘位姿（odom 回调刷进来的最新值）。
 // 参数：无
-// 返回：BasePose — x/y 单位 m（map 系）、yaw 单位 rad、valid 表示是否收到过 odom；
-//       stamp_ms 本层未填（恒 0），要用时间戳请走 now_s()
+// 返回：BasePose — B提供的decision位姿，x/y单位m、yaw单位rad。
+//       stamp_ms 为本地接收时刻，读取时沿用已有接收年龄规则。
 // 副作用：无，只加锁读
 BasePose RosPorts::base_pose()
 {
@@ -555,8 +520,7 @@ RefereeSnapshot RosPorts::referee()
     result.own_outpost_hp = result.enemy_outpost_hp = -1;
     result.outpost_state_valid = false;
   }
-  // own/enemy 前哨血量由红蓝定死的 outpost_r/b_hp 按己方阵营换算；
-  // 基础段 our_outpose 为固件遗留字段，不作为上位机依据。
+  // A已输出own/enemy前哨血量；这里不再根据阵营交换。
   return result;
 }
 
@@ -569,66 +533,47 @@ std::array<OutpostState, 2> RosPorts::outpost_status()
     return posts;
   }
   const auto& message = outpost_status_;
-  const int red_index = cfg_.own_faction == 1 ? 0 : 1;
-  const int blue_index = 1 - red_index;
+  const int own_index = 0;
+  const int enemy_index = 1;
   const double local_age = input_age_locked("referee");
   const double units_age = local_age + message.source_age_ms;
   const double activation_age = local_age + message.activation_source_age_ms;
   if (units_age <= 2500.0)
   {
-    posts[red_index].source_age_ms = posts[blue_index].source_age_ms = units_age;
-    if (message.outpost_r_hp_valid)
+    posts[own_index].source_age_ms = posts[enemy_index].source_age_ms = units_age;
+    if (message.outpost_own_hp_valid)
     {
-      posts[red_index].hp = message.outpost_r_hp;
+      posts[own_index].hp = message.outpost_own_hp;
     }
-    if (message.outpost_b_hp_valid)
+    if (message.outpost_enemy_hp_valid)
     {
-      posts[blue_index].hp = message.outpost_b_hp;
+      posts[enemy_index].hp = message.outpost_enemy_hp;
     }
-    if (message.outpost_r_status_valid)
+    if (message.outpost_own_status_valid)
     {
-      posts[red_index].status = message.outpost_r_status;
+      posts[own_index].status = message.outpost_own_status;
     }
-    if (message.outpost_b_status_valid)
+    if (message.outpost_enemy_status_valid)
     {
-      posts[blue_index].status = message.outpost_b_status;
+      posts[enemy_index].status = message.outpost_enemy_status;
     }
   }
   if (activation_age <= 2500.0)
   {
-    posts[red_index].activation_age_ms = posts[blue_index].activation_age_ms =
+    posts[own_index].activation_age_ms = posts[enemy_index].activation_age_ms =
         activation_age;
-    posts[red_index].activation_known = message.outpost_r_activation_known;
-    posts[blue_index].activation_known = message.outpost_b_activation_known;
-    if (message.outpost_r_activation_known)
+    posts[own_index].activation_known = message.outpost_own_activation_known;
+    posts[enemy_index].activation_known = message.outpost_enemy_activation_known;
+    if (message.outpost_own_activation_known)
     {
-      posts[red_index].activation_time_s = message.outpost_r_activation_time_s;
+      posts[own_index].activation_time_s = message.outpost_own_activation_time_s;
     }
-    if (message.outpost_b_activation_known)
+    if (message.outpost_enemy_activation_known)
     {
-      posts[blue_index].activation_time_s = message.outpost_b_activation_time_s;
+      posts[enemy_index].activation_time_s = message.outpost_enemy_activation_time_s;
     }
   }
   return posts;
-}
-
-void RosPorts::configure_navigation_frame(const FrameTransform& transform)
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  nav_to_field_ = navigation_to_referee(transform, cfg_.own_faction);
-  pose_.valid = false;  // A cached pose cannot survive a calibration change.
-  RCLCPP_INFO(node_->get_logger(),
-              "NAV calibration: own_team=%s, red T=(%.3f, %.3f, %.3f deg), "
-              "effective NAV->referee=(%.3f, %.3f, %.3f deg); goals use its inverse",
-              cfg_.own_faction == 1 ? "red" : "blue",
-              transform.dx, transform.dy, transform.dyaw_deg,
-              nav_to_field_.dx, nav_to_field_.dy, nav_to_field_.dyaw_deg);
-  if (!nav_to_field_.enabled)
-  {
-    RCLCPP_ERROR(node_->get_logger(),
-                 "STOP: nav_to_field.enabled=false; pose is invalid and no navigation target will be published. "
-                 "Calibrate the red-deployment navigation→referee_field transform before enabling the vehicle.");
-  }
 }
 
 void RosPorts::configure_radar(double stale_ms, double lost_ms)
@@ -750,7 +695,6 @@ TacticalState RosPorts::tactical_state()
   t.purchase_busy = referee_client_->busy();
   if (guard_enabled_ && sim_source_seen_) return t;
   const auto fresh = [&](const char* name) { return input_age_locked(name) <= cfg_.ref_stale_ms; };
-  const bool red = cfg_.own_faction == 1;
   const auto control_code = [](std::uint8_t value) {
     return value <= 2U ? static_cast<double>(value) : -1.0;
   };
@@ -768,10 +712,8 @@ TacticalState RosPorts::tactical_state()
     t.small_energy = field_event_.small_energy_state;
     t.big_energy = field_event_.big_energy_state;
     t.highland_gain = field_event_.own_highland_gain;
-    t.own_outpost_control = control_code(red ? field_event_.outpost_r_control
-                                             : field_event_.outpost_b_control);
-    t.enemy_outpost_control = control_code(red ? field_event_.outpost_b_control
-                                               : field_event_.outpost_r_control);
+    t.own_outpost_control = control_code(field_event_.outpost_own_control);
+    t.enemy_outpost_control = control_code(field_event_.outpost_enemy_control);
   }
   if (fresh("referee") && ground_pos_.valid)
   {
@@ -792,9 +734,6 @@ TacticalState RosPorts::tactical_state()
   }
   if (fresh("referee"))
   {
-    t.can_free_respawn = sentry_info_.can_free_respawn;
-    t.can_buy_respawn = sentry_info_.can_buy_respawn;
-    t.respawn_cost_coin = sentry_info_.respawn_cost_coin;
     t.posture_normal_remain_s = {double(sentry_info_.attack_pose_remain_s),
                                  double(sentry_info_.defence_pose_remain_s),
                                  double(sentry_info_.move_pose_remain_s)};
@@ -812,14 +751,7 @@ TacticalState RosPorts::tactical_state()
     if (t.posture == 2) t.posture_remain_s = strong ? sentry_info_.strengthened_defence_remain_s : sentry_info_.defence_pose_remain_s;
     if (t.posture == 3) t.posture_remain_s = strong ? sentry_info_.strengthened_move_remain_s : sentry_info_.move_pose_remain_s;
   }
-  if (fresh("referee"))
-  {
-    t.supply_rfid = rfid_.supply_zone_own;
-    t.own_outpost_rfid = red ? rfid_.outpost_r : rfid_.outpost_b;
-    t.enemy_outpost_rfid = red ? rfid_.outpost_b : rfid_.outpost_r;
-    t.base_rfid = red ? rfid_.base_gain_r : rfid_.base_gain_b;
-    t.fortress_rfid = red ? rfid_.fortress_r : rfid_.fortress_b;
-  }
+  // 新版无本机 RFID 占位，保持 TacticalState 默认的 -1（未知）。
   return t;
 }
 
@@ -845,7 +777,7 @@ int RosPorts::current_region()
   std::lock_guard<std::mutex> lock(mtx_);
   if (nav_phase_ == kNavPhaseTunnel && frozen_region_ >= 0) return frozen_region_;
   if (!region_map_ || !pose_.valid || input_age_locked("odom") > cfg_.pose_stale_ms) return -1;
-  const int region = region_map_->classify(Vec2{pose_.x, pose_.y}, cfg_.own_faction);
+  const int region = region_map_->classify(Vec2{pose_.x, pose_.y}, 1);
   if (nav_phase_ != kNavPhaseTunnel) frozen_region_ = region;
   return region;
 }

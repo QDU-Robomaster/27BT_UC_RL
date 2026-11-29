@@ -49,7 +49,7 @@ enum Region : int
 };
 
 // 点的语义分类：只给决策层分类用，不参与过洞判断
-// Zone — 点的用途分类（0–6）。写点表时给每个 PointDef 打标记，保底和掩码按类别挑点。
+// Zone — 点的用途分类（0–6）。写点表时给每个 PointDef 打标记，Goal 按类别约束最终点。
 // 与 Region 区别：Zone 说"这个点是干嘛用的"，Region 说"这个点在场地的哪一侧"。
 enum Zone : int
 {
@@ -75,14 +75,8 @@ enum Phase : int
   kPhaseCount = 4     // 阶段总数（kPhaseLate + 1），用来开数组 / 校验下标
 };
 
-// 决策来源
-// Source — 这一帧决策是谁给的。写进 Decision::source，日志和回放靠它区分 RL 与保底。
-enum Source : int
-{
-  kSrcFallback = 0,   // 保底：规则决策（不依赖 RL）
-  kSrcRl = 1,         // RL：神经网络正常输出
-  kSrcRlDegraded = 2  // RL 降级：RL 不可用或只拿到部分输出，按降级路径给的结果
-};
+// 仅 RL 可以生成动作；暂停状态不提交 A/B/C 意图。
+enum Source : int { kSrcPaused = 0, kSrcRl = 1 };
 
 // 雷达健康状态
 // RadarState — 雷达数据新鲜度分档。由 radar_age_ms 和 Config 里两个阈值比较得出，
@@ -92,16 +86,6 @@ enum RadarState : int
   kRadarOk = 0,     // 正常：数据新鲜，可以照常用
   kRadarStale = 1,  // 陈旧：超过 radar_stale_ms 没更新，按"有延迟"降权使用
   kRadarLost = 2    // 丢失：超过 radar_lost_ms 没更新，当作没有雷达
-};
-
-// 仲裁策略
-// Profile — RL 与保底分歧时听谁的（仲裁 = 把 RL 决策和保底决策摆一起比较后取一个）。
-// 运行期由 Config::profile 选择，改配置即可切换，不用改代码。
-enum Profile : int
-{
-  kProfileShadow = 0,  // 只听保底，记录 RL
-  kProfileAssist = 1,  // 听 RL，分歧记录
-  kProfileSafe = 2     // 分歧听保底
 };
 
 // PointDef — 点表里的一条记录：一个可以导航过去的点。
@@ -142,13 +126,19 @@ struct Operation
   uint32_t id = 0;        // 幂等号
 };
 
-// Decision — 高层决策的一帧，也就是 RL 的输出格式：13 个整数（含等价于 0/1 的开关）。
-// 数据流：RL（或保底）产出 Decision → 仲裁 → Guard 安全过滤 → 才下发给执行层。
-// Decision — 高层决策的一帧，也就是 RL 的输出格式：13 个整数（含等价于 0/1 的开关）。
-// 数据流：RL（或保底）产出 Decision → 仲裁 → Guard 安全过滤 → 才下发给执行层。
+// 完整 RL 联合动作及传输关联；只有合法动作才能提交既有执行器。
 // 操作手小地图指令由 B 直接从 /referee/summary 读取并优先执行，不进入决策。
 struct Decision
 {
+  // 完整 RL v1 动作；暂停不等于 CANCEL，只有真实策略动作才允许取消。
+  int goal_id = 0;
+  int ammo_mode = 0;       // 0 NONE / 1 REMOTE / 2 LOCAL
+  int local_ammo_units = 0;
+  int heal_mode = 0;       // 0 NONE / 1 REMOTE_HP
+  int posture_action = 0; // 0 NONE / 1..6 普通/强化进攻、防御、移动
+  int nav_mode = 1;        // 0 SUBMIT_ROUTE / 1 CANCEL
+  std::vector<int> route_point_ids;
+
   int target_point = -1;    // 点表 id；-1 = 原地保持
   int tunnel_id = -1;       // 隧道下标；-1 = 不过洞
   uint8_t target_type = 0;  // 0 无 / 1 机器人 / 2 前哨 / 3 基地
@@ -161,7 +151,7 @@ struct Decision
   // 元数据
   uint32_t obs_seq = 0;     // 对应观测的序号，用来把 obs 与 action 对齐
   uint32_t stamp_ms = 0;    // 决策生成时刻，单位 ms（与观测同一时钟源，用来算延迟）
-  int source = kSrcFallback;  // 决策来源，取值见 Source
+  int source = kSrcPaused;  // 决策来源，取值见 Source
 };
 
 // 能力开关：换队伍/换实现时只改这里与话题映射
@@ -172,9 +162,9 @@ struct Capabilities
   bool has_fold = false;            // 折叠指令是否存在
 };
 
-// 场地系（STL/图纸，单位 m）→ 导航地图系
-// 右手系到右手系只需要：绕原点旋转 dyaw → 平移 (dx, dy)
-// FrameTransform — 两个坐标系之间的 2D 刚体变换（旋转 + 平移，无缩放）。
+// 相似变换：统一缩放、绕原点旋转 dyaw、平移 (dx, dy)。
+// nav_to_field 用于 map → 己方 decision；其逆变换由B用于目标出口。
+// FrameTransform — 两个坐标系之间的 2D 相似变换（旋转 + 平移 + 统一缩放）。
 // 通用几何函数对disabled按恒等处理；nav_to_field单独要求enabled，否则定位无效且不发目标。
 struct FrameTransform
 {
@@ -182,6 +172,7 @@ struct FrameTransform
   double dx = 0.0;       // 平移量 x，单位 m
   double dy = 0.0;       // 平移量 y，单位 m
   double dyaw_deg = 0.0; // 旋转量，单位度，逆时针为正
+  double scale = 1.0;    // map -> decision uniform scale
 };
 
 // Config — 决策层的全部可调参数 + 配置表（一份 yaml 大致对应这个结构）。
@@ -248,7 +239,7 @@ inline TopicMap default_topic_map()
 struct Config
 {
   Capabilities caps;              // 底层能力开关，见 Capabilities
-  FrameTransform nav_to_field;  // 一次红方导航 map → 固定裁判坐标标定 T；蓝方由适配层组合 S∘T
+  FrameTransform nav_to_field;  // 一次 map → 己方决策坐标相似标定 T；不随阵营改变
   FrameTransform field_to_map;  // 仅兼容旧配置的离线点表迁移；新部署必须关闭
 
   // 安全阈值
@@ -305,7 +296,6 @@ struct Config
 
   // 运行模式
   int side_choice = 0;             // 进攻侧：0 = 走左（默认）, 1 = 走右
-  int profile = kProfileAssist;    // 仲裁策略，取值见 Profile
   int strategy = 0;                // 0 = S1（不过洞）, 1 = S2（过洞）
   int start_region = 0;            // 开局所在区域：固定 own_low（我方家旁边的低处）
 
@@ -369,6 +359,9 @@ struct TacticalState
   std::array<double, 3> posture_strengthened_remain_s{{-1, -1, -1}};
   double out_of_combat = -1, exchangeable = -1, remote_ammo_times = -1, remote_hp_times = -1;
   double enemy_base_hp = -1, enemy_control = -1, damage_difference = -1;
+  double total_damage_ally = -1, total_damage_enemy = -1;
+  bool self_weapon_heat_known = false;
+  double self_17mm_heat_ratio = 0;
   double own_outpost_control = -1, enemy_outpost_control = -1;
   double supply_active = -1, small_energy = -1, big_energy = -1, highland_gain = -1;
   double supply_rfid = -1, own_outpost_rfid = -1, enemy_outpost_rfid = -1;
@@ -394,7 +387,7 @@ struct Observation
   double hp_max = 1.0;          // 血量上限，用来算比例（默认 1.0 只是占位，别当真实上限）
   int shots = 0;                // 剩余弹丸数，单位发
   bool alive = false;           // 自己是否存活
-  Vec2 pos;                     // 自己在 referee_field 的位置，单位 m
+  Vec2 pos;                     // 自己在 decision 的位置，单位 m
   double chassis_yaw = 0.0; // 兼容内部字段名，实车是导航虚拟yaw，v6不发布此值     // 车头朝向（世界系）
   double gimbal_relative = 0.0; // 云台相对角
   bool fold_ready = true;  // 无折叠机构或已确认展开；不占用 RL 维度
@@ -517,30 +510,20 @@ struct Mask
   std::vector<int> allowed_tunnels;   // 可选隧道下标（Config::tunnels 的下标）
 };
 
-// PlanState — 保底决策和过洞之间共享的跨帧记忆，集中保存在 Context。
+// PlanState — 决策观测与动作提交的跨帧记账。
 // ReactiveSequence 抢占会 halt 后续动作，但不销毁节点；共享战术记忆不随单个动作清理。
 struct PlanState
 {
   int phase = kPhaseOutpost;   // 当前战术阶段，取值见 Phase
-  bool home_latched = false;   // 回家/补给任务锁存（低阈值触发，高阈值才解除）
-  bool opening_high_reached = false;  // 定位/过洞证实已从出生低地登上高地
-  int rule_committed_point = -1;
-  double rule_point_since_s = -1.0; // 本机单调时间；裁判慢更新不冻结巡逻计时
   int side = -1;          // 进攻侧：0 = S2L（近侧隧道）, 1 = S2R（远侧隧道）, -1 = 未选
   int current_region = kOwnLow;  // 车当前所在区域，取值见 Region
-  double phase_enter_s = 0.0;    // 进入当前阶段的时刻，比赛秒（用来算阶段驻留）
   int last_point = -1;           // 上一个真正下发的目标点 id；-1 = 还没有
   double last_point_s = 0.0;     // 上一个目标点下发/到达的时刻，比赛秒
-  int pending_point = -1;        // 待确认的候选点 id；-1 = 没有候选
-  int pending_count = 0;         // 候选点连续一致的帧数（到 switch_confirm_frames 才换）
   int switch_count = 0;          // 窗口内换点次数（防抖用）
   double switch_window_s = 0.0;  // 换点计数的窗口长度，单位 s
-  bool supply_override = false;  // 补给任务临时接管中（压过常规选点）
   double last_supply_credit_s = 0.0; // 最近领取包含的整分钟额度
   double last_supply_s = -1e9;   // 上次领到弹的时间（比赛秒）
   int last_shots = -1;           // 上一帧弹数，用来检测"刚领到"
-  int lock_enemy_id = 0;         // 锁定中的敌人 id（打死为止）；0 = 没锁
-  double lock_seen_s = -1e9;     // 上次看到该目标的时间
   double last_kill_s = -1e9;     // 上次确认击杀的时间
   int last_kill_count = -1;      // 上一帧击杀数，用来检测"刚击杀"
   bool supply_ready = true;      // 现在去补给点能不能领到

@@ -1,8 +1,6 @@
 # 01 通信约定
 
-> **联调版本说明（2026-11-19）**：本文的 302 字节载荷及新坐标链路来自本地开发快照，未随本文档提交；代码基线 `12cea0a` 仍使用 335 字节载荷。本文保留的旧 A/B 接线段落不适用于新版；新版坐标和操作手目标的走向见[坐标处理约定](coordinate_pipeline.md)。实机联调前请先对齐软件和电控版本。
-
-更新日期：2026-11-18。裁判业务字段以 [RefereeSummary.msg](../src/rm2027_interfaces/msg/RefereeSummary.msg) 为准，本文说明其线布局与其他通信约定，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)。
+更新日期：2026-11-29。裁判业务字段以 [RefereeSummary.msg](../src/rm2027_interfaces/msg/RefereeSummary.msg) 为准，本文说明其线布局与其他通信约定，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)。
 
 电控提供已解析的具名业务数值；桥只做LibXR与ROS 2格式转换。上位机不接收、不解析裁判系统原始帧，不从裁判帧位宽推导购买限制。LibXR自己的封包、校验和串口传输属于桥的传输职责。电控与裁判系统之间如何解析、发送，由电控实现。
 
@@ -18,7 +16,7 @@
 
 | LibXR话题名 | 方向 | 载荷类型 | payload字节数 | ROS2接口及含义 |
 |---|---|---|---:|---|
-| `sentry_ref` | 电控→上位机 | `RefereePackWire` | 302 | `/referee/summary`，完整业务状态快照 |
+| `sentry_ref` | 电控→上位机 | `RefereePackWire` | 310 | `/referee/summary`，完整业务状态快照 |
 | `fold_state` | 电控→上位机 | `uint8_t` | 1 | `/fold_state`，0未知/1折叠中/2已折叠/3展开中/4已展开 |
 | `sentry_buy_bullet_num` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.buy_bullet_num`，非远程累计兑换弹量目标 |
 | `sentry_remote_buy_bullet_times` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.remote_buy_bullet_times`，远程买弹累计次数目标 |
@@ -43,13 +41,13 @@
 ## `sentry_ref`完整载荷
 
 多字节整数小端，float为4字节IEEE754，紧凑排列无填充，bool在线上为1字节uint8的0/1。
-字段顺序与最新版 `RefereeSummary.msg` 的数据字段声明顺序完全一致，共112个字段、302字节。
+字段顺序与最新版 `RefereeSummary.msg` 的数据字段声明顺序完全一致，共116个字段、310字节。
 数组按字段连续存放，数组元素依次为敌方1号重装、3号步兵、4号步兵、7号哨兵。
 桥逐字段转发，不生成时间戳、不推导未知标志、不计算缺失数据；`ally_7_hp` 也是独立接收的字段。
 未知值按消息注释由电控提供，桥原样转发。`EVENT_*` 是编号常量，不占载荷；事件只传最后三个字节。
 例如 `latest_event_id=7, latest_event_param_1=2, latest_event_param_2=0` 表示R侧基地改为蓝方临时控制。
 
-本版替换旧335字节布局，电控与桥须同步升级。旧长度载荷会被丢弃，不提供旧字段兼容映射。
+长度与当前布局不符的载荷会被丢弃，不提供旧字段兼容映射；电控与桥须同步使用本版载荷。
 完整可复制C结构体见本文末尾，与桥的 [referee_pack.hpp](../src/ros2_libxr/include/ros2_libxr/referee_pack.hpp) 一致。
 下表偏移从 **LibXR payload起点** 计；完整含义、取值和单位以消息注释为准。
 
@@ -167,10 +165,14 @@
 | 299 | `latest_event_id` | `uint8_t` | 1 | 最近一次全局事件类型 |
 | 300 | `latest_event_param_1` | `uint8_t` | 1 | 最近一次全局事件的第一个参数 |
 | 301 | `latest_event_param_2` | `uint8_t` | 1 | 最近一次全局事件的第二个参数 |
+| 302 | `self_17mm_barrel_heat` | `uint16_t` | 2 | 己方 17mm 枪管当前热量 |
+| 304 | `self_shooter_barrel_heat_limit` | `uint16_t` | 2 | 己方枪管热量上限 |
+| 306 | `self_shooter_barrel_cooling_value` | `uint16_t` | 2 | 己方枪管基础冷却率 |
+| 308 | `self_cooling_buff` | `uint16_t` | 2 | 己方当前射击热量冷却增益 |
 
 ## ROS 2与A的接口
 
-A的 `RefereeState.msg` 保留新版汇总除 `map_target_x/y` 外的110个数据字段及全部事件常量，`referee_state.cpp` 逐字段原样转发。`can_remote_heal/ammo` 仅作为观测交给决策，A不据此拦截请求；请求、命令、结果接口及队列、成功回读和超时逻辑保持现状。
+A的 `RefereeState.msg` 含新版汇总除 `map_target_x/y` 外的114个数据字段（R/B侧字段改用own/enemy命名）及全部事件常量，另含 `has_operator_target`、`operator_target_x`、`operator_target_y` 三个操作手目标字段，共117个数据字段；`referee_state.cpp` 完成字段转发与红蓝/坐标转换。`can_remote_heal/ammo` 仅作为观测交给决策，A不据此拦截请求；请求、命令、结果接口及队列、成功回读和超时逻辑保持现状。
 
 决策适配层同步使用新版字段：前哨机制读取 `outpost_r/b_mechanism_time`，基地机制不再用于前哨；敌方弹量读取 `enemy_bullet_17_remain`。已删除的RFID占位、复活资格、装甲和旧四态前哨状态，在旧观察接口中保持未知。新版没有位置有效标志和未知坐标约定，因此旧敌方观察中的 `known/visible` 保持未知，坐标在A状态中完整保留，旧观察的 `rel` 也原样保存；后续位置可用性策略由决策确定。本地接收年龄按每份A状态更新，不再使用已删除的雷达序号或源年龄，不代表服务器源数据的新鲜度。
 
@@ -208,7 +210,7 @@ FAILED的目标字段按失败阶段解释：参数非法或累计目标不可�
 
 桥收到`SentryCommand`后，将`uint16 buy_bullet_num`、`uint16 remote_buy_bullet_times`、`uint16 remote_buy_hp_times`、`uint8 state`分别转发成上表四个LibXR话题；不额外组装裁判帧、不计算费用、不增加购买次数、不重建累计数，也不把串口写成功当作兑换成功。
 
-取得首份summary后，A每33.3ms发布完整`/ref_tx`，队列空也发布。活动字段使用冻结目标，空闲字段取最新回读。四个LibXR命令话题没有跨话题事务编号。A的计时、去重与请求生命周期见[执行器说明](../README.md#a裁判业务执行器)。
+取得首份summary且比赛阶段为4时，A每33.3ms发布完整`/ref_tx`，队列空也发布。非比赛阶段清理未完成请求和队列并停止`/ref_tx`，裁判状态`/referee/state`继续转发；新局使用下位机的新局回读基准。活动字段使用冻结目标，空闲字段取最新回读。四个LibXR命令话题没有跨话题事务编号。A的计时、去重与请求生命周期见[执行器说明](../README.md#a裁判业务执行器)。
 
 当前业务观测从A出口供决策使用；操作手坐标由A转换到己方决策系，人工占用及交还由B处理，RosPorts不再承担操作手任务。B的NavigationTarget action和C的四话题接口均已实现；决策侧调用、结果读取与重建行为见[决策调用A/B/C](decision_executor_contract.md)。
 
@@ -237,11 +239,11 @@ A的 `/referee/state` 含己方坐标的队友、敌人和操作手目标，红�
 
 当前桥使用LibXR v1：16字节头+payload+1字节尾CRC8。头依次为前缀1字节、长度LE24、话题CRC32 LE32、时间戳微秒LE48、版本1字节、头CRC8；版本1，前缀0x5A。头CRC8覆盖前15字节，尾CRC8覆盖头和payload。CRC8反射多项式0x8C、初值0xFF；话题CRC32反射多项式0xEDB88320、初值0xFFFFFFFF、无最终取反。
 
-电控使用同版本LibXR原生封包。完整`sentry_ref`包319字节，其中payload302字节；这些是LibXR传输信息，不能用于判断兑换成功。
+电控使用同版本LibXR原生封包。完整`sentry_ref`包327字节，其中payload310字节；这些是LibXR传输信息，不能用于判断兑换成功。
 
 ## 电控联合验收清单
 
-- [ ] 按下表顺序填充完整302字节快照，112个字段；敌方数组顺序为1/3/4/7，未知值按消息定义填写。
+- [ ] 按下表顺序填充完整310字节载荷，116个字段；敌方数组顺序为1/3/4/7，未知值按消息定义填写。
 - [ ] 电控发送`sentry_ref`、`fold_state`、`chassis_mode`，接收表中6条命令话题，字节序、类型、顺序两端一致。
 - [ ] 远程次数300/513正确上报，目标301/514按两字节接收；重复目标不重复扣费，操作手购买也计入累计。
 - [ ] 确认扣费后及时更新累计反馈；实际血量/弹量稍后到账不阻塞成功计数。
@@ -373,15 +375,19 @@ typedef struct {
   uint8_t latest_event_id;
   uint8_t latest_event_param_1;
   uint8_t latest_event_param_2;
+  uint16_t self_17mm_barrel_heat;
+  uint16_t self_shooter_barrel_heat_limit;
+  uint16_t self_shooter_barrel_cooling_value;
+  uint16_t self_cooling_buff;
 } RefereePackWire;
 #pragma pack(pop)
 
 #if defined(__cplusplus)
 static_assert(sizeof(float) == 4, "float must be 4 bytes");
-static_assert(sizeof(RefereePackWire) == 302, "sentry_ref payload must be 302 bytes");
+static_assert(sizeof(RefereePackWire) == 310, "sentry_ref payload must be 310 bytes");
 #else
 _Static_assert(sizeof(float) == 4, "float must be 4 bytes");
-_Static_assert(sizeof(RefereePackWire) == 302, "sentry_ref payload must be 302 bytes");
+_Static_assert(sizeof(RefereePackWire) == 310, "sentry_ref payload must be 310 bytes");
 #endif
 ```
 

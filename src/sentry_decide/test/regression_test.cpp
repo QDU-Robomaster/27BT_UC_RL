@@ -14,11 +14,15 @@ int main() {
     o.coins=500; o.pose_valid=true; o.pos={10,20}; o.t_match_s=120;
     o.tactical.out_of_combat=1; o.tactical.exchangeable=100;
     o.tactical.remote_ammo_times=0; o.tactical.remote_hp_times=0;
-    o.tactical.mates_known=true; o.tactical.mate_pos[0]={13,24};
+    o.tactical.mates_known=true; o.tactical.mate_position_known[0]=true; o.tactical.mate_pos[0]={13,24};
     o.tactical.mate_hp[0]=300;
     o.enemies[0].known=true; o.enemies[0].visible=true; o.enemies[0].rel={11,22};
+    o.tactical.total_damage_ally=4294967295.; o.tactical.total_damage_enemy=4294967294.;
+    o.tactical.self_weapon_heat_known=true; o.tactical.self_17mm_heat_ratio=1.25;
     auto v=observation_wire(o);
-    check(v.size()==103 && v[0]==42 && v[1]==1000, "v6 dimension/metadata");
+    check(v[23]==4294967295. && v[24]==4294967294., "uint32 damage precision preserved without normalization");
+    check(v[103]==1 && v[104]==1.25, "heat ratio definition permits values above one when validity is established");
+    check(v.size()==105 && v[0]==42 && v[1]==1000, "v6 dimension/metadata");
     check(v[52]==1 && v[53]==300 && v[54]==3 && v[55]==4, "mate map displacement");
     check(v[64]==1 && v[66]==1 && v[67]==2 && v[80]==0, "enemy slots and aim offset");
     o.chassis_yaw=2.5; o.gimbal_relative=-0.5;
@@ -56,7 +60,7 @@ int main() {
       check(!nav::operator_is_new(op,true,12.0,6.0), "repeated identical point is not a new command");
       check(nav::operator_is_new(op,true,12.0,7.0), "different point is a new command");
       check(!nav::operator_is_new(op,false,13.0,7.0), "dead referee link is not a command");
-      check(!nav::operator_is_new(op,true,0.0,0.0), "zero coordinate means no command");
+      check(nav::operator_is_new(op,true,0.0,0.0), "canonical origin is a valid operator target after A decoding");
 
       nav::operator_assign(op, Vec2{12.0, 6.0});
       check(op.active && !op.arrived, "operator task starts not arrived");
@@ -78,67 +82,29 @@ int main() {
       check(!nav::operator_is_new(op,true,last.x,last.y),
             "resend after release is not a new command");
     }
-    auto phase=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="P"><Sequence><ReadRuleSense/><SelectPhase/></Sequence></BehaviorTree></root>)",bb);
-    ports->ref.own_outpost_hp=100; ports->ref.enemy_outpost_hp=0;
-    ports->tactical.own_outpost_control=0; ports->tactical.enemy_outpost_control=0;
-    frame.outposts[1].known=true;frame.outposts[1].alive=false;bb->set("obs",frame);
-    phase.tickOnce();check(bb->get<Observation>("obs").phase==kPhasePost,"fully controlled outposts allow patrol phase");
-    ports->ref.enemy_outpost_hp=500; ports->tactical.enemy_outpost_control=2;
-    phase.tickOnce();
-    check(ctx->plan.phase==kPhaseOutpost,"recaptured outpost re-enters outpost phase");
-    ports->tactical.enemy_outpost_control=0;
-    phase.tickOnce();check(ctx->plan.phase==kPhasePost,"control restoration releases outpost phase again");
     // A fresh referee, unknown/invalid state, and a new match must have distinct effects.
     auto match=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="G"><IsMatchRunning/></BehaviorTree></root>)",bb);
     ports->ref.valid=true; ports->ref.game_progress=4; ports->ref.stamp_ms=3200;
     check(match.tickOnce()==BT::NodeStatus::SUCCESS,"valid match");
-    ctx->plan.home_latched=true;
+    ctx->plan.last_kill_count=5;
     ports->ref.valid=false;
-    check(match.tickOnce()==BT::NodeStatus::FAILURE && ctx->plan.home_latched,"dropout stops but does not reset match");
+    check(match.tickOnce()==BT::NodeStatus::FAILURE && ctx->plan.last_kill_count==5,"dropout stops but does not reset match");
     ports->ref.valid=true;ports->ref.game_progress=5;match.tickOnce();
     ports->ref.game_progress=4;match.tickOnce();
-    check(ctx->plan.home_latched,"single non-running frame must not reset match");
+    check(ctx->plan.last_kill_count==5,"single non-running frame must not reset match");
     ports->ref.game_progress=2; match.tickOnce();
     ports->time_s+=2.1; ports->ref.stamp_ms=static_cast<uint32_t>(ports->time_s*1000); match.tickOnce();
     ports->ref.game_progress=4; match.tickOnce();
-    check(!ctx->plan.home_latched,"confirmed prematch resets phase and purchase history");
-    // Distinct RL observations, not repeated ticks; recovery is shadow evaluation.
-    auto arb=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="A"><ChooseDecision/></BehaviorTree></root>)",bb);
-    ctx->cfg.profile=kProfileAssist; ctx->cfg.rl_recover_samples=3; ctx->cfg.rl_reject_limit=2;
-    frame=bb->get<Observation>("obs");
-    frame.alive=true;frame.pose_valid=true;frame.ref_age_ms=0;frame.radar_state=kRadarOk;
-    bb->set("obs",frame);
-    Decision fallback;fallback.source=kSrcFallback;bb->set("fallback",fallback);
-    ctx->rl=Decision{};ctx->rl.target_point=7;
-    Mask action_mask;action_mask.allowed_points={7};bb->set("mask",action_mask);
-    ctx->rl_valid=true;ctx->rl_rx_s=ports->time_s;
-    const auto advance_frame=[&](uint32_t seq){ctx->seq=seq;frame.seq=seq;bb->set("obs",frame);};
-    for(int i=1;i<=3;++i){advance_frame(i);ctx->rl.obs_seq=i;arb.tickOnce();
-      check((bb->get<Decision>("raw").source!=kSrcFallback)==(i==3),"three distinct valid samples recover");}
-    advance_frame(8);arb.tickOnce();
-    check(bb->get<Decision>("raw").source!=kSrcFallback,"5Hz output tolerates one 20Hz tick of jitter within deadline");
-    advance_frame(4);ctx->rl.obs_seq=4;ctx->rl.fire_allowed=true;arb.tickOnce();
-    check(bb->get<Decision>("raw").source==kSrcFallback && ctx->rl_reject_streak==1,"illegal action immediately falls back");
-    for(int i=0;i<30;++i) arb.tickOnce();
-    check(ctx->rl_reject_streak==1 && ctx->rl_trust_until==0,"same output counts once");
-    advance_frame(5);ctx->rl.obs_seq=5;arb.tickOnce();
-    check(ctx->rl_trust_until>ports->time_s,"distinct invalid decisions trip cooldown");
-    ctx->rl.fire_allowed=false;ports->time_s=ctx->rl_trust_until+0.1;ctx->rl_rx_s=ports->time_s;
-    for(int i=6;i<=8;++i){advance_frame(i);ctx->rl.obs_seq=i;arb.tickOnce();
-      check((bb->get<Decision>("raw").source!=kSrcFallback)==(i==8),"cooldown requires fresh recovery samples");}
-    ports->time_s+=0.6;arb.tickOnce();check(bb->get<Decision>("raw").source==kSrcFallback,"RL timeout falls back");
-    ctx->cfg.profile=kProfileSafe;frame.radar_state=kRadarStale;bb->set("obs",frame);
-    check(choose_decision(ctx->rl,true,bb->get<Decision>("fallback"),frame,ctx->cfg).source==kSrcFallback,
-          "stale radar disagreement also degrades");
+    check(ctx->plan.last_kill_count==-1,"confirmed prematch resets phase and purchase history");
     // 换点防抖仍在；洞改由 B 推导，决策侧任何 tunnel_id 都被清成 -1。
     Config gc;gc.strategy=1;gc.caps.has_fold=true;
     gc.points={PointDef{1,{1,1},kOwnLow,kZoneHome,0xFu,false},PointDef{2,{5,1},kMid,kZoneHome,0xFu,false}};
     TunnelDef gt;gt.align_region[0]=kOwnLow;gt.align_region[1]=kMid;gc.tunnels.push_back(gt);
     Observation go;go.alive=true;go.pose_valid=true;go.ref_age_ms=0;go.region=kOwnLow;go.t_match_s=10;
     PlanState gp;gp.last_point=1;gp.last_point_s=0;
-    Decision gd;gd.target_point=2;gd.tunnel_id=0;
+    Decision gd;gd.target_point=2;gd.tunnel_id=0;gd.nav_mode=0;
     auto gs=apply_guard(gd,go,gc,gp);
-    check(gs.target_point==1 && gs.tunnel_id==-1,"debounce holds the old point and clears tunnel");
+    check(gs.target_point==2 && gs.tunnel_id==-1,"legal RL route is not delayed by rule dwell/debounce");
     apply_guard(gd,go,gc,gp);
     gs=apply_guard(gd,go,gc,gp);
     check(gs.target_point==2 && gs.tunnel_id==-1,"confirmed switch adopts the point, still no tunnel from decision");
@@ -179,36 +145,20 @@ int main() {
     Config pc;pc.points={PointDef{1,{1,1},kOwnLow,kZoneOutpost,0xFu,false}};
     Observation invalid;invalid.region=kOwnLow;invalid.pos={1,1};invalid.pose_valid=false;
     PlanState pp;
-    check(pick_point(pc,invalid,pp,kZoneOutpost,kPhaseOutpost)==-1 &&
-          pick_disengage_point(invalid,pc,pp)==-1,
+    check(build_mask(invalid,pc,pp).allowed_points.empty(),
           "invalid pose cannot select nearest or disengage points");
     invalid.pose_valid=true;invalid.pos.x=kNaN;
-    check(pick_point(pc,invalid,pp,kZoneOutpost,kPhaseOutpost)==-1 &&
-          pick_disengage_point(invalid,pc,pp)==-1,
+    check(build_mask(invalid,pc,pp).allowed_points.empty(),
           "non-finite pose cannot participate in distance scoring");
     aiming.pose.valid=false;aiming.pose.x=100;aiming.pose.y=100;
     pc.points[0].zone=kZoneHome;
     check(build_observation(aiming,pc,pp,3,0).dist_home==-1,"lost pose reports home distance unknown");
-    Config geometry;
-    geometry.points={PointDef{1,{2.61,1.52},kOwnLow,kZoneHome,0xFu,false}};
-    geometry.outposts={{6,7}};geometry.high_ground={{8,9}};
-    TunnelDef tunnel; tunnel.center={9,2};tunnel.align[0]={9,1};tunnel.align[1]={9,3};
-    geometry.tunnels.push_back(tunnel);
-    geometry.nav_to_field={true,2.61,1.52,23};
-    rotate_tactical_geometry(geometry);
-    check(std::abs(geometry.points[0].pos.x-25.39)<1e-8 &&
-          std::abs(geometry.points[0].pos.y-13.48)<1e-8 &&
-          geometry.points[0].id==1 && geometry.points[0].region==kOwnLow &&
-          geometry.outposts[0].x==22 && geometry.high_ground[0].y==6 &&
-          geometry.tunnels[0].center.x==19 && geometry.tunnels[0].align[0].y==14 &&
-          geometry.tunnels[0].corners[0].x==28 && geometry.nav_to_field.dx==2.61,
-          "blue tactical geometry rotates to referee coordinates without changing IDs, regions or base calibration");
-    rotate_tactical_geometry(geometry);
-    check(std::abs(geometry.points[0].pos.x-2.61)<1e-8 && geometry.tunnels[0].center.x==9,
-          "field-centre rotation is its own inverse");
-    bool bad_side=false;
-    try {navigation_to_referee(geometry.nav_to_field,0);} catch(const std::invalid_argument&) {bad_side=true;}
-    check(bad_side,"unknown side cannot invent a navigation transform");
+    FrameTransform calibration{true, 1.2, -2.4, 37.0, 1.03};
+    const Vec2 map_point{3.4, 7.1};
+    const auto decision_point = apply_frame_transform(map_point, calibration);
+    const auto round_trip = inverse_frame_transform(decision_point, calibration);
+    check(std::hypot(map_point.x - round_trip.x, map_point.y - round_trip.y) < 1e-10,
+          "map similarity rotation translation and scale round-trip");
 
     int publications=0; ctx->publish=[&](const Observation&,const Mask&){++publications;};
     auto obs_tree=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="O"><Sequence><BuildObservation/><BuildMask/></Sequence></BehaviorTree></root>)",bb);

@@ -82,6 +82,7 @@ struct Harness
   BT::Tree tree;
   int finished = 0;
   bool acknowledge_modes = true;  // 普通用例模拟电控立即回传，闭环用例手动控制反馈。
+  std::optional<Vec2> actual_pose;
 
   explicit Harness(int start_region)
   {
@@ -111,7 +112,7 @@ struct Harness
     ctx->in.fold = kFoldUnfolded;
     ctx->in.chassis_mode = kChassisRotor;
     ctx->in.match_running = true;
-    ctx->in.pose_valid = false;  // 区域由用例直接给，避免依赖定位
+    ctx->in.pose_valid = true;
     ctx->finish_goal = [this]() { ++finished; };
 
     register_navigation_nodes(factory, ctx);
@@ -133,6 +134,15 @@ struct Harness
 
   BT::NodeStatus tick(double dt = 0.05)
   {
+    // 合成洞表不使用实场坐标；给距离选择提供有效定位，并保持用例的区域记账。
+    switch (ctx->current_region) {
+      case kOwnLow: ctx->in.pose_field = {2.61,1.52}; break;
+      case kOwnHigh: ctx->in.pose_field = {6.24,11.78}; break;
+      case kEnemyLow: ctx->in.pose_field = {17.24,2.37}; break;
+      case kEnemyHigh: ctx->in.pose_field = {22.63,2.22}; break;
+      default: ctx->in.pose_field = {14.73,3.61}; break;
+    }
+    if (actual_pose) ctx->in.pose_field = *actual_pose;
     io->t += dt;
     ctx->in.now_s = io->t;
     const auto before = io->chassis_modes.size();
@@ -540,6 +550,25 @@ int main()
       h.tick();
       h.tick();
       check(h.finished == 1, "两洞后最终目标到达只完成一次");
+      ++count;
+    }
+
+    // 首洞锁定；出洞后按新位置重新选择第二洞，而非起点距离。
+    {
+      Harness h(kOwnLow);
+      h.ctx->regions = RegionMap{}; // 合成区域拓扑，区域由完成过洞更新。
+      h.add_tunnel("alternative",{12,12},{20,12},{16,12},kMid,kEnemyLow);
+      h.actual_pose = Vec2{3,3};
+      h.submit(3);h.tick();
+      check(h.ctx->ex.tunnel.tunnel==0,"第一洞已选定");
+      h.actual_pose = Vec2{16,12};h.tick();
+      check(h.ctx->ex.tunnel.tunnel==0,"同一次过洞不随位置变化换洞");
+      h.arrive();h.tick();h.ctx->in.fold=kFoldFolded;h.tick();
+      h.arrive();h.tick();h.ctx->in.fold=kFoldUnfolded;h.tick();
+      check(!h.ctx->ex.tunnel.active && h.ctx->current_region==kMid,"第一洞完整结束");
+      h.tick();
+      check(h.ctx->ex.tunnel.tunnel==4 && is(h.io->last().poses[0],12,12),
+            "第二洞按出洞后的新位置选择alternative");
       ++count;
     }
 

@@ -57,7 +57,8 @@ class RefereeExecutor : public rclcpp::Node
   static bool same_intent(const Intent& first, const Intent& second);
   static std::size_t slot_index(std::uint8_t operation);
   static std::uint8_t encode_posture(std::uint8_t posture, bool strengthened);
-  static State project_state(const Summary& summary);
+  State project_state(const Summary& summary) const;
+  bool own_blue_ = false;
 
   void on_summary(const Summary& summary);
   void on_intent(const Intent& intent);

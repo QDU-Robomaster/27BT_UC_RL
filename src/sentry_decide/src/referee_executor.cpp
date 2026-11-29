@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 
 namespace sentry_decide
@@ -10,6 +11,10 @@ namespace sentry_decide
 RefereeExecutor::RefereeExecutor(const rclcpp::NodeOptions& options)
     : rclcpp::Node("referee_executor", options)
 {
+  const auto team = declare_parameter<std::string>("own_team", "");
+  if (team != "red" && team != "blue")
+    throw std::invalid_argument("A requires own_team:=red or own_team:=blue");
+  own_blue_ = team == "blue";
   callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   rclcpp::SubscriptionOptions subscription_options;
   subscription_options.callback_group = callback_group_;
@@ -83,7 +88,7 @@ void RefereeExecutor::on_intent(const Intent& intent)
   Request request;
   request.intent = intent;
   auto& inserted = requests_.emplace(intent.request_id, std::move(request)).first->second;
-  if (!valid_intent(intent))
+  if (!valid_intent(intent) || (latest_summary_ && latest_summary_->game_progress != 4))
   {
     complete(inserted, Result::FAILED);
     return;
@@ -94,6 +99,16 @@ void RefereeExecutor::on_intent(const Intent& intent)
 
 void RefereeExecutor::on_summary(const Summary& summary)
 {
+  if (summary.game_progress != 4)
+  {
+    latest_summary_ = summary;
+    // 结束任务，不清裁判回读或请求身份；旧编号不能重新执行。
+    for (auto& item : requests_)
+      if (!item.second.result) complete(item.second, Result::FAILED);
+    slots_ = {};
+    state_pub_->publish(project_state(summary));
+    return;
+  }
   // 先用旧快照结束已超时请求，再保存本次观测；迟到观测不能补成窗口内成功。
   expire_requests(Clock::now());
   latest_summary_ = summary;
@@ -106,7 +121,7 @@ void RefereeExecutor::on_summary(const Summary& summary)
 void RefereeExecutor::start_queued_requests()
 {
   // 等待第一份观测是为了取得累计基准；不增加数据年龄或链路有效性判断。
-  if (!latest_summary_) return;
+  if (!latest_summary_ || latest_summary_->game_progress != 4) return;
   for (auto& slot : slots_)
   {
     while (!slot.active && !slot.queued.empty())
@@ -267,7 +282,7 @@ RefereeExecutor::Command RefereeExecutor::compose_command() const
 
 void RefereeExecutor::on_send_timer()
 {
-  if (!latest_summary_) return;
+  if (!latest_summary_ || latest_summary_->game_progress != 4) return;
   expire_requests(Clock::now());
   start_queued_requests();
   const Command command = compose_command();

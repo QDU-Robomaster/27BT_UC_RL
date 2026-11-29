@@ -12,6 +12,10 @@ namespace sentry_decide
 namespace nav
 {
 
+// 最少洞数优先；同洞数候选按当前位置到洞中心距离选择。无可用洞返回-1。
+// 每次完整出洞后重新调用，不预先固定后续洞。
+int select_next_tunnel(const Config& cfg, int from, int to, const Vec2& position);
+
 // 区域划分：以红方半场为模板，按 order 递增匹配，后匹配的层覆盖前面的；
 // 每层同时匹配原多边形和镜像多边形（p -> (28-x, 15-y)），镜像命中取该层的 mirror_region。
 // 划分全覆盖，任意场内点都能得到唯一区域。
@@ -49,7 +53,7 @@ struct OperatorState
   std::optional<Vec2> pending; // 洞中收到的最新坐标，展开后才执行
 };
 
-// 有效性判定：referee_alive、坐标不同时为 0、与上一次记录不同，三条同时成立才算新指令。
+// A先判定是否存在操作手目标；这里检查referee_alive与去重，决策坐标(0,0)可以是目标。
 // 返回 true 时 st.last 已更新为该坐标；无效或重发返回 false 且不改动记录。
 bool operator_is_new(OperatorState& st, bool referee_alive, double x, double y);
 

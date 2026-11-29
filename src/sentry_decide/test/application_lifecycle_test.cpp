@@ -21,7 +21,7 @@ int main(int argc, char** argv)
   try
   {
     auto node = std::make_shared<rclcpp::Node>("application_lifecycle_test");
-    auto executor_a = std::make_shared<RefereeExecutor>();
+    auto executor_a = std::make_shared<RefereeExecutor>(rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("own_team", "red")}));
     auto executor_c = std::make_shared<AimExecutor>();
     auto client = std::make_shared<RefereeClient>(*node);
     auto context = std::make_shared<Context>();
@@ -71,6 +71,7 @@ int main(int argc, char** argv)
     };
     pump(200);  // Let the A interface finish idle; it must still tick later.
     rm2027_interfaces::msg::RefereeSummary summary;
+    summary.game_progress = 4;
     summary.current_state = 3;
     summary.exchanged_bullet_times = 300;
     summary.exchanged_blood_times = 500;
@@ -88,10 +89,10 @@ int main(int argc, char** argv)
     check(commands.size() > previous_commands && commands.back().remote_buy_bullet_times == 301,
           "A keeps sending while decision tree is not ticking");
 
-    context->plan.opening_high_reached = true;
-    context->plan.home_latched = true;
+    context->plan.last_point = 7;
+    context->plan.last_kill_count = 5;
     context->seq = 123;
-    context->last_ammo_request_s = 42;
+    context->last_submitted_seq = 42;
     context->rl_valid = true;
     auto frame = host->decision_blackboard();
     Decision stale; stale.buy_ammo = true; stale.fire_allowed = true;
@@ -102,8 +103,8 @@ int main(int argc, char** argv)
     check(host->decision_blackboard()->get<std::shared_ptr<Context>>("context") == context &&
               host->decision_blackboard()->get<std::uint64_t>("decision_epoch") == host->epoch(),
           "explicit parent remapping exposes permanent state without inheriting frame actions");
-    check(context->plan.opening_high_reached && context->plan.home_latched && context->seq == 123 &&
-              context->last_ammo_request_s == 42, "match memory, seq and purchase cadence survive");
+    check(context->plan.last_point == 7 && context->plan.last_kill_count == 5 && context->seq == 123 &&
+              context->last_submitted_seq == 42, "match memory, seq and consumed RL sequence survive");
     check(!context->rl_valid && context->rl_min_seq == 123, "old inference invalidated");
     auto fresh = host->decision_blackboard()->get<Decision>("safe");
     check(!fresh.buy_ammo && !fresh.fire_allowed, "old actions are not inherited");
@@ -135,6 +136,18 @@ int main(int argc, char** argv)
     bool refused = false;
     try { host->load("MissingTree"); } catch (const std::exception&) { refused = true; }
     check(refused && host->epoch() == epoch, "bad replacement leaves current tree and epoch intact");
+    summary.game_progress = 5;
+    pub->publish(summary); pump(100);
+    check(!client->busy() && !client->waiting() && client->results().empty(),
+          "match end clears client slots and old results");
+    check(!client->enqueue(RefereeClient::Intent{}.set__operation(RefereeClient::Intent::REMOTE_HP)),
+          "postmatch client rejects new tasks");
+    summary.game_progress = 4;
+    summary.exchanged_bullet_times = 0;
+    summary.exchanged_blood_times = 0;
+    pub->publish(summary); pump(100);
+    check(client->enqueue(RefereeClient::Intent{}.set__operation(RefereeClient::Intent::REMOTE_HP)).has_value(),
+          "new match accepts fresh requests");
     app.haltTree(); host->halt(); context->tick_decision = {};
     std::cout << "PASS: permanent application/A, isolated decision rebuild, no duplicate purchase, epoch results, fresh frame and retained match memory\n";
   }

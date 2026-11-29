@@ -372,9 +372,8 @@ class PrepareTunnel : public BT::SyncActionNode
     const int stage_region = ex.stage_region >= 0 ? ex.stage_region : ex.target_region;
     if (!ex.have_target || stage_region < 0) return Status::FAILURE;
 
-    const auto route = route_tunnels(c.cfg, c.current_region, stage_region);
-    if (route.empty()) return Status::FAILURE;
-    const int id = route.front();
+    if (!c.in.pose_valid) return Status::FAILURE;
+    const int id = select_next_tunnel(c.cfg, c.current_region, stage_region, c.in.pose_field);
     if (id < 0 || id >= static_cast<int>(c.cfg.tunnels.size())) return Status::FAILURE;
     const auto& def = c.cfg.tunnels[id];
 

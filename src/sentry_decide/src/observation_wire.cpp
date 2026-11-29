@@ -8,8 +8,9 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   std::array<double, kObservationDim> values{};
   size_t n = 0;
   const auto put = [&](double value) { values.at(n++) = std::isfinite(value) ? value : -1.0; };
-  const auto age = [](double value) { return value < 0 || value >= 1e9 ? -1.0 : std::min(value, 60000.0); };
+  const auto age = [](double value) { return !std::isfinite(value) || value < 0 || value >= 1e9 ? -1.0 : value; };
   const auto& t = o.tactical;
+  const bool pose_known = o.pose_valid && std::isfinite(o.pos.x) && std::isfinite(o.pos.y);
   put(o.seq);  // seq
   put(o.stamp_ms);  // stamp_ms
   put(o.t_match_s);  // t_match_s
@@ -20,9 +21,9 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   put(o.shots);  // shots
   put(o.coins);  // coins
   put(o.alive);  // alive
-  put(o.pose_valid);  // pose_known
-  put(o.pose_valid ? o.pos.x : -1);  // pos_x
-  put(o.pose_valid ? o.pos.y : -1);  // pos_y
+  put(pose_known);  // pose_known
+  put(pose_known ? o.pos.x : -1);  // pos_x
+  put(pose_known ? o.pos.y : -1);  // pos_y
   put(o.region);  // region
   put(o.nav_state);  // nav_state
   put(age(o.ref_age_ms));  // ref_age_ms
@@ -33,7 +34,8 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   put(t.enemy_base_hp);  // enemy_base_hp
   put(o.control_deg);  // ally_control_degree
   put(t.enemy_control);  // enemy_control_degree
-  put(t.damage_difference);  // damage_difference
+  put(t.total_damage_ally);
+  put(t.total_damage_enemy);
   put(t.posture);  // posture
   put(t.strengthened);  // posture_strengthened
   put(t.posture_remain_s);  // posture_remain_s
@@ -51,11 +53,10 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   put(t.enemy_outpost_rfid);  // enemy_outpost_rfid
   put(t.base_rfid);  // base_rfid
   put(t.fortress_rfid);  // fortress_rfid
-  put(o.pose_valid ? o.dist_home : -1);  // dist_home
+  put(pose_known ? o.dist_home : -1);  // dist_home
   put(o.dist_nearest_enemy);  // dist_nearest_enemy
   put(o.action_age_s);  // action_age_s
   put(o.switch_count_5s);  // switch_count_5s
-  put(o.in_combat);  // in_combat
   for (size_t i = 0; i < 2; ++i)
   {
     const auto& p = o.outposts[i];
@@ -65,7 +66,8 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   }
   for (size_t i = 0; i < 3; ++i)
   {
-    const bool known = t.mates_known && o.pose_valid;
+    const bool known = t.mate_position_known[i] && pose_known &&
+        std::isfinite(t.mate_pos[i].x) && std::isfinite(t.mate_pos[i].y);
     put(known);
     put(t.mate_hp[i]);
     put(known ? t.mate_pos[i].x - o.pos.x : -1);
@@ -75,7 +77,7 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   for (int i : {0, 1, 2, 4})
   {
     const auto& e = o.enemies[i];
-    const bool known = e.known && o.pose_valid;
+    const bool known = e.known && pose_known && std::isfinite(e.rel.x) && std::isfinite(e.rel.y);
     put(known);
     put(known && e.visible);
     put(known ? e.rel.x - o.pos.x : -1);
@@ -84,7 +86,9 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   put(o.aim_count);
   for (int i = 0; i < 5; ++i)
   {
-    const bool tracked = i < o.aim_count && o.aim[i].tracking;
+    const bool tracked = i < o.aim_count && o.aim[i].tracking &&
+        std::isfinite(o.aim[i].distance_m) && o.aim[i].distance_m >= 0 &&
+        std::isfinite(o.aim[i].bearing_body);
     put(tracked);
     put(tracked ? o.aim[i].id : -1);
     put(tracked ? o.aim[i].distance_m : -1);
@@ -92,6 +96,9 @@ std::array<double, kObservationDim> observation_wire(const Observation& o)
   }
   put(t.faction);
   put(t.purchase_busy);
+  const bool heat_known = t.self_weapon_heat_known && std::isfinite(t.self_17mm_heat_ratio) && t.self_17mm_heat_ratio >= 0;
+  put(heat_known);
+  put(heat_known ? t.self_17mm_heat_ratio : 0);
   if (n != values.size()) throw std::logic_error("observation dimension mismatch");
   return values;
 }

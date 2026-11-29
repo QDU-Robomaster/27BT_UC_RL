@@ -22,7 +22,7 @@ find_package(ament_index_cpp REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 # 纯逻辑库：不依赖 ROS，训练环境也可以直接链接
-add_library(sentry_decide_core src/core.cpp src/rule_planner.cpp src/observation_wire.cpp)
+add_library(sentry_decide_core src/core.cpp src/observation_wire.cpp src/rl_action.cpp)
 target_include_directories(sentry_decide_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -51,11 +51,12 @@ target_include_directories(sentry_referee_client PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 ament_target_dependencies(sentry_referee_client rclcpp rm2027_interfaces)
-add_library(sentry_decide_bt src/bt_nodes.cpp src/application.cpp)
+add_library(sentry_decide_bt src/bt_nodes.cpp src/application.cpp src/fixed_opening.cpp)
 target_link_libraries(sentry_decide_bt PUBLIC
   sentry_aim_executor
   sentry_referee_client
   sentry_decide_core
+  sentry_navigation_core
   behaviortree_cpp::behaviortree_cpp)
 
 # ROS 适配层（占位接口，契约见 ports_adapter.hpp 顶部）
@@ -150,7 +151,15 @@ if(BUILD_TESTING)
   add_test(NAME decision_node_integration_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test/node_integration_test.py $<TARGET_FILE:sentry_decide_node>)
   set_tests_properties(decision_node_integration_test PROPERTIES TIMEOUT 35)
+  add_test(NAME coordinate_chain_integration_test COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/coordinate_chain_integration_test.py
+    $<TARGET_FILE:sentry_decide_node> $<TARGET_FILE:navigation_executor_node>)
+  set_tests_properties(coordinate_chain_integration_test PROPERTIES TIMEOUT 45
+    ENVIRONMENT "ROS_DOMAIN_ID=194;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
+  add_test(NAME map_calibration_test COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/map_calibration_test.py)
   add_test(NAME inference_contract_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/inference_contract_test.py)
+  add_test(NAME hrl_runtime_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hrl_runtime_test.py)
   add_executable(sentry_decide_ports_tests test/ports_regression_test.cpp)
   target_link_libraries(sentry_decide_ports_tests sentry_decide_ros sentry_referee_executor)
   ament_target_dependencies(sentry_decide_ports_tests rclcpp std_msgs nav_msgs geometry_msgs rm2027_interfaces)
@@ -165,10 +174,6 @@ if(BUILD_TESTING)
   add_executable(sentry_decide_regression_tests test/regression_test.cpp)
   target_link_libraries(sentry_decide_regression_tests sentry_decide_core sentry_navigation_core sentry_decide_bt behaviortree_cpp::behaviortree_cpp)
   add_test(NAME sentry_decide_regression_test COMMAND sentry_decide_regression_tests)
-
-  add_executable(sentry_decide_rule_tests test/rule_planner_test.cpp)
-  target_link_libraries(sentry_decide_rule_tests sentry_decide_core)
-  add_test(NAME sentry_decide_rule_test COMMAND sentry_decide_rule_tests)
 
   add_executable(sentry_decide_tests test/core_test.cpp)
   target_link_libraries(sentry_decide_tests sentry_decide_core sentry_decide_bt
