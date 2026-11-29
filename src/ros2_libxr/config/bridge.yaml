@@ -1,0 +1,6 @@
+ros2_libxr_bridge:
+  ros__parameters:
+    # STM32 的 USB CDC 虚拟串口。多个 CDC 接口时用 /dev/serial/by-id/... 更稳
+    port: /dev/ttyACM0
+    # USB CDC 忽略波特率，保留参数只为兼容
+    baud: 115200

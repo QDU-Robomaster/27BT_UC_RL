@@ -1,0 +1,95 @@
+# 己方决策模板：红蓝均使用固定战略点/洞；A转换官方输入，B转换map。
+# 红方部署时一次六洞标定，T: map -> decision，含统一缩放。
+# 标定后填写文件路径（相对本配置文件）：
+# map_calibration: calibration/map_to_decision.yaml
+# 未接入实测文件时保留原有禁用设置；以下不是实车标定。
+nav_to_field: {enabled: false, dx: 0.0, dy: 0.0, dyaw_deg: 0.0, scale: 1.0}
+
+strategy: 1          # 0 = S1（不过洞）, 1 = S2（过洞）
+side_choice: 0       # 进攻侧：0 = 开局走左（到前哨旁，默认）, 1 = 走右
+start_region: own_low    # 开局一定在我方家旁边的低处；复活是原地复活，区域不变
+
+caps:
+  # 实车默认关闭：折叠反馈闭环尚未接入时，不能宣称支持折叠过洞。
+  # 仿真验收必须在生成的 sim 配置中显式覆盖为 true。
+  has_fold: false
+
+safety:
+  gate_clear_m: 0.5
+  hp_home_ratio: 0.30      # HP < 30% → 回家补血
+  ammo_supply_min: 100     # 弹 < 100 → 去补给点免费领
+  rule_ammo_home_min: 50   # BBT 保底：弹 < 50 锁存回家
+  rule_ammo_resume_min: 150 # 保底：HP>=60% 且弹>=150 解除回家锁存
+  ammo_buy_min_shots: 50   # 弹 ≤ 50 且有钱 → 直接远程买
+  ammo_buy_min_coins: 150  # 余额 < 150 不买
+  ammo_buy_rounds: 100     # 每次买 100 发
+  supply_cooldown_s: 60    # 补给区免费领弹周期（规则：60 s 一次）
+  supply_claim_delta: 80   # 弹数跳增多少算"刚领过"
+  supply_lead_s: 15        # 提前多少秒出发去补给点
+  supply_wait_max_s: 30    # 已在补给点时，剩余等待 ≤ 这个值就原地等
+  hp_home_max_dist_m: 8.0  # 家比这更远、又在交火 → 先脱战再花钱买血，不硬闯回家
+  hp_buy_ratio: 0.50       # HP < 50% 才考虑买血
+  hp_buy_min_coins: 0    # 买血余额下限
+  hp_buy_amount: 1       # 每次请求 1 次远程回血，额度由规则规定
+  combat_hp_drop_s: 3.0    # 掉血后 3 s 内算交战
+  combat_enemy_m: 5.0      # 敌人 5 m 内算交战
+  buy_need_peace_s: 1.5    # 买弹/买血前必须脱战这么久
+  disengage_min_enemy_m: 6.0   # 脱战点理想上离敌人这么远
+  disengage_max_travel_m: 6.0  # 脱战点最远跑这么远（保留迅速回战能力）
+  ref_stale_ms: 2000.0
+  pose_stale_ms: 500.0
+  aim_stale_ms: 300.0
+  fold_stale_ms: 1000.0
+  rl_timeout_ms: 500.0
+  radar_stale_ms: 300.0
+  radar_lost_ms: 1000.0
+  switch_dwell_s: 2.0
+  switch_confirm_frames: 3
+  rl_reject_limit: 25
+  rl_cooldown_s: 10.0
+  rl_recover_samples: 3       # 启动/断流/冷却后，连续3个有效的新输出才允许接管
+  match_restart_confirm_s: 2.0 # 连续准备/自检/倒计时后确认新局，单帧阶段异常不清账
+
+# 固定己方点表前哨坐标：[己方前哨，对方前哨]，红蓝不变。
+outposts: [[10.98, 3.6], [17.02, 11.4]]
+enemy_rel_frame: 1        # 敌人坐标由**雷达**直接给世界系（场地/地图系）；0 = 车体系
+high_ground_near_m: 3.0   # 额外判据：离高地侧对正点与前哨都小于这个距离 → 也算在高地
+
+# 保留已有高地判定范围；坐标已统一迁移，不重新改变用户点位/区域选择。
+high_ground: [[18.0, 15.0], [10.0, 15.0], [10.0, 0.0], [18.0, 0.0]]
+
+# 纯规则保底沿用 BBT 的显式巡逻环；RL 仍可在其动作掩码内选择合法离散点。
+patrol_point_ids: [28, 40, 70, 101]
+
+# 点表与洞表的唯一真源在 geometry/（points.yaml、tunnels.yaml、区域划分）。
+# 本文件只保留战术参数；不要在这里再写 points/tunnels。
+geometry: geometry
+
+# ============================================================================
+# 决策侧话题表：data_source 选择 sim / real，消息类型一致。
+# 导航：决策通过 /navigation_executor/navigate 向 B 提交点 ID；
+# B 使用 /navigate_to_pose 与 /navigate_through_poses（Nav2 action）。
+# 裁判与雷达：决策统一读取 A 的 /referee/state。
+# 未指定的话题使用 types.hpp 中的默认值。
+# ============================================================================
+topics:
+  sim:
+    # 仿真数据源：由 ../27BT-UC-simside/tools/arena_ros_bridge.py 提供仿真模块；电控/裁判经PTY和生产串口桥。
+    odom: /sentry_pose
+    gimbal_angle: /yawmotor_angle
+    fold_state: /fold_state
+    aim_cmd: /sentry/attack_cmd
+    aim_targets: /sentry/aim_targets
+    data_source: /sentry/data_source
+    iface_status: /sentry/iface_status
+
+  real:
+    # 电控桥话题已按 docs/comm_handoff_20261105.md 固定，由接口组实现。
+    # 定位、自瞄发布者及 nav_to_field 实车标定仍需联调验证。
+    odom: /sentry_pose                          # TO_FILL 待接口组确认（实车定位输出）
+    gimbal_angle: /yawmotor_angle        # 正式电控桥输出
+    fold_state: /fold_state       # 正式电控桥输出：UInt8真实0..4状态
+    aim_cmd: /sentry/attack_cmd          # TO_FILL 待接口组确认
+    aim_targets: /sentry/aim_targets     # TO_FILL 待接口组确认
+    data_source: /sentry/data_source     # 数据源声明话题（实车模式下用它挡住仿真数据）
+    iface_status: /sentry/iface_status

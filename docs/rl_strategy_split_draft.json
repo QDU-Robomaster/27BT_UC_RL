@@ -1,0 +1,2208 @@
+{
+  "status": "implementation-design-compatibility-validation-required",
+  "version": "rl-composition-draft-v1",
+  "note": "Frozen label split for first baseline design; not executable until model/package/lineup and behavioral compatibility checks pass. Counts are combinations, not episode budgets.",
+  "ally": {
+    "train": [
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced"
+      }
+    ],
+    "dev": [
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced"
+      }
+    ],
+    "test": [
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced"
+      }
+    ]
+  },
+  "enemy": {
+    "train": [
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "guard"
+      }
+    ],
+    "dev": [
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      }
+    ],
+    "test": [
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "balanced",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "guard",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "assault",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "balanced",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "guard",
+        "4": "guard",
+        "6": "assault",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "guard",
+        "6": "guard",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "balanced",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "guard",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "balanced",
+        "4": "assault",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "balanced",
+        "3": "balanced",
+        "4": "guard",
+        "6": "assault",
+        "7": "assault"
+      },
+      {
+        "1": "guard",
+        "3": "assault",
+        "4": "balanced",
+        "6": "guard",
+        "7": "balanced"
+      },
+      {
+        "1": "assault",
+        "3": "assault",
+        "4": "assault",
+        "6": "guard",
+        "7": "assault"
+      },
+      {
+        "1": "assault",
+        "3": "guard",
+        "4": "assault",
+        "6": "balanced",
+        "7": "guard"
+      },
+      {
+        "1": "guard",
+        "3": "guard",
+        "4": "assault",
+        "6": "assault",
+        "7": "guard"
+      }
+    ]
+  }
+}

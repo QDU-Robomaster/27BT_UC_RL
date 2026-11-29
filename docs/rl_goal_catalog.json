@@ -1,0 +1,148 @@
+{
+  "status": "implementation-design-not-runtime",
+  "version": "hrl-goal-v1",
+  "point_table_sha256": "7aac65d4faf3a6807bccabbc8d6a7fab7154789eb267cb2187a591725b9885b1",
+  "groups": {
+    "OWN_OUTPOST": [
+      30,
+      86,
+      201
+    ],
+    "ENEMY_OUTPOST": [
+      109,
+      114,
+      203
+    ],
+    "HOME": [
+      100
+    ],
+    "OWN_OUTPOST_BUFF": [
+      201
+    ],
+    "OWN_DEFENSE": [
+      34,
+      45,
+      47,
+      51,
+      53,
+      56,
+      57,
+      63,
+      65,
+      75,
+      87,
+      91,
+      97,
+      103,
+      110,
+      119,
+      121,
+      128,
+      136,
+      142,
+      143,
+      205,
+      210
+    ],
+    "ENEMY_HARASS": [
+      9,
+      11,
+      18,
+      27,
+      95,
+      107,
+      207,
+      212
+    ],
+    "PATROL_POINTS": [
+      28,
+      40,
+      70,
+      101
+    ],
+    "ALLY_SUPPORT": null,
+    "NONE": null
+  },
+  "null_group_semantics": "current legal points, no fixed region restriction",
+  "none_input_is_action": false,
+  "goals": [
+    {
+      "id": 1,
+      "intent": "CONTEST_OUTPOST",
+      "target_group": "OWN_OUTPOST",
+      "entity": null
+    },
+    {
+      "id": 2,
+      "intent": "CONTEST_OUTPOST",
+      "target_group": "ENEMY_OUTPOST",
+      "entity": null
+    },
+    {
+      "id": 3,
+      "intent": "HOLD_OUTPOST",
+      "target_group": "OWN_OUTPOST",
+      "entity": null
+    },
+    {
+      "id": 4,
+      "intent": "HOLD_OUTPOST",
+      "target_group": "ENEMY_OUTPOST",
+      "entity": null
+    },
+    {
+      "id": 5,
+      "intent": "ALLY_SUPPORT",
+      "target_group": "ALLY_SUPPORT",
+      "entity": 1
+    },
+    {
+      "id": 6,
+      "intent": "ALLY_SUPPORT",
+      "target_group": "ALLY_SUPPORT",
+      "entity": 3
+    },
+    {
+      "id": 7,
+      "intent": "ALLY_SUPPORT",
+      "target_group": "ALLY_SUPPORT",
+      "entity": 4
+    },
+    {
+      "id": 8,
+      "intent": "RECOVER",
+      "target_group": "HOME",
+      "entity": null
+    },
+    {
+      "id": 9,
+      "intent": "RECOVER",
+      "target_group": "OWN_OUTPOST_BUFF",
+      "entity": null
+    },
+    {
+      "id": 10,
+      "intent": "DEFEND",
+      "target_group": "OWN_DEFENSE",
+      "entity": null
+    },
+    {
+      "id": 11,
+      "intent": "HARASS",
+      "target_group": "ENEMY_HARASS",
+      "entity": null
+    },
+    {
+      "id": 12,
+      "intent": "PATROL_MOBILITY",
+      "target_group": "PATROL_POINTS",
+      "entity": null
+    },
+    {
+      "id": 13,
+      "intent": "PATROL_MOBILITY",
+      "target_group": "NONE",
+      "entity": null
+    }
+  ]
+}

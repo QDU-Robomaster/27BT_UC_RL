@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- 只有RL能生成A/B/C联合动作；暂停不替换或取消既有执行器命令。 -->
+<root BTCPP_format="4" main_tree_to_execute="Decision">
+  <BehaviorTree ID="Decision">
+    <ReactiveFallback name="纯RL决策主树">
+      <ReactiveSequence name="比赛观测与RL动作提交">
+        <IsMatchRunning name="检查比赛进行中"/>
+        <BuildObservation name="构建策略观测" obs="{obs}"/>
+        <BuildMask name="构建执行合法性掩码" obs="{obs}" mask="{mask}"/>
+        <ReadRlDecision name="读取完整RL动作" obs="{obs}" raw="{raw}"/>
+        <GuardDecision name="检查联合动作合法性" obs="{obs}" raw="{raw}" safe="{safe}"/>
+        <SubmitRlDecision name="提交既有执行器接口" obs="{obs}" safe="{safe}"/>
+      </ReactiveSequence>
+      <PausePolicy name="暂停策略新动作" raw="{raw}" safe="{safe}"/>
+    </ReactiveFallback>
+  </BehaviorTree>
+</root>

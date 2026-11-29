@@ -1,0 +1,60 @@
+# 己方决策模板：红蓝均使用相同坐标、战略ID和region；不随阵营旋转。
+# region 必须与 rmuc2027-region-partition.yaml 的判区一致，用 tools/verify_geometry.py 核对。
+points:
+  # 家 = 补给区（同一处，own_low）。己方点表坐标 (2.61, 1.52)。
+  - {id: 100, x: 2.61, y: 1.52, region: own_low, zone: home, phases: [outpost, post, late]}
+  # 已从旧候选点迁移到裁判场地系，来源 ../27BT-UC-simside/docs/field/referee_geometry.yaml；sync_points.py 仅生成候选配置。
+  - {id: 3, x: 11.37, y: 0.66, region: mid, zone: hole, phases: [outpost, post, late]}
+  - {id: 6, x: 11.55, y: 1.58, region: mid, zone: hole, phases: [outpost, post, late]}
+  - {id: 9, x: 22.63, y: 2.22, region: enemy_high, zone: harass, phases: [outpost, post, late]}
+  - {id: 11, x: 17.24, y: 2.37, region: enemy_low, zone: harass, phases: [outpost, post, late]}
+  - {id: 18, x: 21.30, y: 2.51, region: enemy_high, zone: harass, phases: [outpost, post, late]}
+  - {id: 27, x: 17.51, y: 3.55, region: enemy_low, zone: harass, phases: [outpost, post, late]}
+  - {id: 28, x: 14.73, y: 3.61, region: mid, zone: patrol, phases: [outpost, post, late]}
+  - {id: 30, x: 13.69, y: 3.67, region: mid, zone: retake, phases: [outpost, post, late]}
+  - {id: 34, x: 7.57, y: 4.00, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 40, x: 15.40, y: 4.45, region: mid, zone: patrol, phases: [outpost, post, late]}
+  - {id: 45, x: 12.60, y: 4.55, region: mid, zone: defend, phases: [outpost, post, late]}
+  - {id: 47, x: 8.39, y: 4.68, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 51, x: 11.78, y: 5.25, region: mid, zone: defend, phases: [outpost, post, late]}
+  - {id: 53, x: 8.94, y: 5.35, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 56, x: 5.31, y: 5.58, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 57, x: 4.02, y: 5.58, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 63, x: 1.82, y: 5.76, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 65, x: 7.96, y: 6.36, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 70, x: 16.91, y: 7.45, region: mid, zone: patrol, phases: [outpost, post, late]}
+  - {id: 75, x: 4.31, y: 8.05, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 86, x: 11.89, y: 9.50, region: mid, zone: retake, phases: [outpost, post, late]}
+  - {id: 87, x: 5.92, y: 9.54, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 91, x: 2.21, y: 9.77, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 95, x: 19.26, y: 9.99, region: enemy_low, zone: harass, phases: [outpost, post, late]}
+  - {id: 97, x: 7.57, y: 10.05, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 101, x: 16.99, y: 10.19, region: mid, zone: patrol, phases: [outpost, post, late]}
+  - {id: 103, x: 12.71, y: 10.20, region: mid, zone: defend, phases: [outpost, post, late]}
+  - {id: 107, x: 20.66, y: 10.89, region: enemy_low, zone: harass, phases: [outpost, post, late]}
+  - {id: 109, x: 15.69, y: 10.90, region: mid, zone: outpost, phases: [outpost, post, late]}
+  - {id: 110, x: 9.99, y: 10.91, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 114, x: 13.65, y: 11.15, region: mid, zone: outpost, phases: [outpost, post, late]}
+  - {id: 119, x: 6.24, y: 11.78, region: own_high, zone: defend, phases: [outpost, post, late]}
+  - {id: 121, x: 10.62, y: 11.83, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 128, x: 12.87, y: 12.07, region: mid, zone: defend, phases: [outpost, post, late]}
+  - {id: 136, x: 10.70, y: 12.86, region: own_low, zone: defend, phases: [outpost, post, late]}
+  - {id: 142, x: 7.43, y: 13.62, region: own_high, zone: defend, phases: [outpost, post, late]}
+  - {id: 143, x: 5.93, y: 13.74, region: own_high, zone: defend, phases: [outpost, post, late]}
+  - {id: 153, x: 17.80, y: 14.25, region: mid, zone: hole, phases: [outpost, post, late]}
+
+  # 2026-11-08 用户看图确认：保留201/203/210/212，两个堡垒各取中心点。
+  # 每区一个点；zone已确认。官方区域号不等于离散点ID。
+  # zone沿用现有任务用途，区域身份另在说明表记录，不新增增益规划任务。
+  # 己侧前哨增益区[9]，region按用户指定为mid；避开前哨实体中心。
+  - {id: 201, x: 11.15, y: 4.43, region: mid, zone: retake, phases: [outpost, post, late]}
+  # 对侧前哨增益区[9]，与己侧绕场心旋转180°。
+  - {id: 203, x: 16.85, y: 10.57, region: mid, zone: outpost, phases: [outpost, post, late]}
+  # 己方堡垒增益区[7]中心，沿用ID205。
+  - {id: 205, x: 6.571, y: 7.50, region: own_low, zone: defend, phases: [outpost, post, late]}
+  # 对方堡垒增益区[7]中心，沿用ID207。
+  - {id: 207, x: 21.429, y: 7.50, region: enemy_low, zone: harass, phases: [outpost, post, late]}
+  # 己方基地增益区[6]，在实体朝场内一侧；不是家/免费补给区。
+  - {id: 210, x: 3.95, y: 8.00, region: own_low, zone: defend, phases: [outpost, post, late]}
+  # 对方基地增益区[6]。
+  - {id: 212, x: 24.05, y: 7.00, region: enemy_low, zone: harass, phases: [outpost, post, late]}

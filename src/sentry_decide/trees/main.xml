@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!-- 应用层常驻。只重建DecisionTreeHost中的决策子树；A/C节点与接口子树持续运行。 -->
+<root BTCPP_format="4" main_tree_to_execute="Main">
+  <include path="decision.xml"/>
+  <include path="referee_executor.xml"/>
+  <include path="aim_executor.xml"/>
+  <BehaviorTree ID="Main">
+    <Parallel name="常驻应用与执行器" success_count="-1" failure_count="-1">
+      <TickDecisionSubTree name="推进当前决策子树"/>
+      <KeepRunningUntilFailure name="持续推进裁判接口">
+        <ForceSuccess name="请求失败不停止应用">
+          <SubTree ID="RefereeExecutorSubTree" name="裁判执行器接口子树"
+                   referee_state="{referee_state}" referee_results="{referee_results}"/>
+        </ForceSuccess>
+      </KeepRunningUntilFailure>
+      <KeepRunningUntilFailure name="持续推进自瞄接口">
+        <ForceSuccess name="自瞄回执不停止应用">
+          <SubTree ID="AimExecutorSubTree" name="自瞄执行器独立子树"/>
+        </ForceSuccess>
+      </KeepRunningUntilFailure>
+    </Parallel>
+  </BehaviorTree>
+</root>

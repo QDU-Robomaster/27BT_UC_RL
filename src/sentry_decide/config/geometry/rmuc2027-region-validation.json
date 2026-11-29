@@ -1,0 +1,111 @@
+{
+  "frame": "referee_field",
+  "grid_checks": [
+    {
+      "resolution_m": 0.02,
+      "unknown_cells": 0,
+      "regions": {
+        "own_low": {
+          "components": 1,
+          "area_m2": 93.1652,
+          "largest_component_area_m2": 93.1652
+        },
+        "own_high": {
+          "components": 1,
+          "area_m2": 47.0104,
+          "largest_component_area_m2": 47.0104
+        },
+        "mid": {
+          "components": 1,
+          "area_m2": 139.6488,
+          "largest_component_area_m2": 139.6488
+        },
+        "enemy_low": {
+          "components": 1,
+          "area_m2": 93.1652,
+          "largest_component_area_m2": 93.1652
+        },
+        "enemy_high": {
+          "components": 1,
+          "area_m2": 47.0104,
+          "largest_component_area_m2": 47.0104
+        }
+      }
+    },
+    {
+      "resolution_m": 0.01,
+      "unknown_cells": 0,
+      "regions": {
+        "own_low": {
+          "components": 1,
+          "area_m2": 93.5256,
+          "largest_component_area_m2": 93.5256
+        },
+        "own_high": {
+          "components": 1,
+          "area_m2": 46.851,
+          "largest_component_area_m2": 46.851
+        },
+        "mid": {
+          "components": 1,
+          "area_m2": 139.2468,
+          "largest_component_area_m2": 139.2468
+        },
+        "enemy_low": {
+          "components": 1,
+          "area_m2": 93.5256,
+          "largest_component_area_m2": 93.5256
+        },
+        "enemy_high": {
+          "components": 1,
+          "area_m2": 46.851,
+          "largest_component_area_m2": 46.851
+        }
+      }
+    },
+    {
+      "resolution_m": 0.005,
+      "unknown_cells": 0,
+      "regions": {
+        "own_low": {
+          "components": 1,
+          "area_m2": 93.6384,
+          "largest_component_area_m2": 93.6384
+        },
+        "own_high": {
+          "components": 1,
+          "area_m2": 46.784625,
+          "largest_component_area_m2": 46.784625
+        },
+        "mid": {
+          "components": 1,
+          "area_m2": 139.15395,
+          "largest_component_area_m2": 139.15395
+        },
+        "enemy_low": {
+          "components": 1,
+          "area_m2": 93.6384,
+          "largest_component_area_m2": 93.6384
+        },
+        "enemy_high": {
+          "components": 1,
+          "area_m2": 46.784625,
+          "largest_component_area_m2": 46.784625
+        }
+      }
+    }
+  ],
+  "all_regions_connected": true,
+  "blue_is_exact_central_mirror": true,
+  "notes": [
+    "Blue half is generated from red half by one exact point reflection; it is not independently approximated.",
+    "A connected component uses 4-neighbour adjacency on a regular grid; every region has one component at every tested resolution.",
+    "The 4-10 mm seam is owned by mid and no white or unassigned separator is part of the final partition.",
+    "The former isolated red-side low island at x=12.57..14, y=0..1.125 is assigned to mid and mirrored on blue."
+  ],
+  "artifacts": {
+    "rmuc2027-region-map.png": "c7745ff4261c248cf13313a510784f18eec2587b5e916253ca08843e2e7bddd8",
+    "rmuc2027-region-map.svg": "36d13698218e4192f3954474b8a8dbd8d431f9ef66ea45898aa6e41a7b96888f",
+    "rmuc2027-region-partition.yaml": "df63b510b5367d8dd4967189485f5786dd5661d20a9d9d43853bacf48a8a1b40"
+  }
+}

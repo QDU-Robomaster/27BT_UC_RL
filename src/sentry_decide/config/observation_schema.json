@@ -1,0 +1,1969 @@
+{
+  "schema_hash": "sentry-obs-v10-105",
+  "dimension": 105,
+  "metadata_indices": [
+    0,
+    1
+  ],
+  "coordinates": "decision; own-side canonical, 28x15m; A converts official inputs, B applies map similarity calibration; model preserves coordinates",
+  "features": [
+    "seq",
+    "stamp_ms",
+    "t_match_s",
+    "phase_remain_s",
+    "phase",
+    "hp",
+    "hp_max",
+    "shots",
+    "coins",
+    "alive",
+    "pose_known",
+    "pos_x",
+    "pos_y",
+    "region",
+    "nav_state",
+    "ref_age_ms",
+    "radar_state",
+    "radar_age_ms",
+    "aim_age_ms",
+    "own_base_hp",
+    "enemy_base_hp",
+    "ally_control_degree",
+    "enemy_control_degree",
+    "total_damage_ally",
+    "total_damage_enemy",
+    "posture",
+    "posture_strengthened",
+    "posture_remain_s",
+    "out_of_combat",
+    "fortress_allowance",
+    "team_allowance_exchangeable",
+    "remote_ammo_times",
+    "remote_hp_times",
+    "supply_zone_active",
+    "small_energy_state",
+    "big_energy_state",
+    "highland_gain",
+    "supply_rfid",
+    "own_outpost_rfid",
+    "enemy_outpost_rfid",
+    "base_rfid",
+    "fortress_rfid",
+    "dist_home",
+    "dist_nearest_enemy",
+    "action_age_s",
+    "switch_count_5s",
+    "own_outpost_known",
+    "own_outpost_hp",
+    "own_outpost_control",
+    "enemy_outpost_known",
+    "enemy_outpost_hp",
+    "enemy_outpost_control",
+    "mate_1_position_known",
+    "mate_1_hp",
+    "mate_1_dx_map",
+    "mate_1_dy_map",
+    "mate_3_position_known",
+    "mate_3_hp",
+    "mate_3_dx_map",
+    "mate_3_dy_map",
+    "mate_4_position_known",
+    "mate_4_hp",
+    "mate_4_dx_map",
+    "mate_4_dy_map",
+    "enemy_1_known",
+    "enemy_1_visible",
+    "enemy_1_dx_map",
+    "enemy_1_dy_map",
+    "enemy_3_known",
+    "enemy_3_visible",
+    "enemy_3_dx_map",
+    "enemy_3_dy_map",
+    "enemy_4_known",
+    "enemy_4_visible",
+    "enemy_4_dx_map",
+    "enemy_4_dy_map",
+    "enemy_7_known",
+    "enemy_7_visible",
+    "enemy_7_dx_map",
+    "enemy_7_dy_map",
+    "aim_count",
+    "aim_0_tracking",
+    "aim_0_robot_id",
+    "aim_0_distance_m",
+    "aim_0_bearing_camera",
+    "aim_1_tracking",
+    "aim_1_robot_id",
+    "aim_1_distance_m",
+    "aim_1_bearing_camera",
+    "aim_2_tracking",
+    "aim_2_robot_id",
+    "aim_2_distance_m",
+    "aim_2_bearing_camera",
+    "aim_3_tracking",
+    "aim_3_robot_id",
+    "aim_3_distance_m",
+    "aim_3_bearing_camera",
+    "aim_4_tracking",
+    "aim_4_robot_id",
+    "aim_4_distance_m",
+    "aim_4_bearing_camera",
+    "faction",
+    "purchase_pending",
+    "self_weapon_heat_known",
+    "self_17mm_heat_ratio"
+  ],
+  "preprocessing": "raw-f64-onehot-valid-v1",
+  "dtype": "float64",
+  "manifest_version": 1,
+  "field_manifest": [
+    {
+      "index": 0,
+      "name": "seq",
+      "kind": "metadata",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "decision transport metadata",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 1,
+      "name": "stamp_ms",
+      "kind": "metadata",
+      "unit": "ms",
+      "reference_frame": "not-applicable",
+      "source": "decision transport metadata",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 2,
+      "name": "t_match_s",
+      "kind": "continuous",
+      "unit": "s",
+      "reference_frame": "not-applicable",
+      "source": "derived:420-A.stage_remain_time",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 3,
+      "name": "phase_remain_s",
+      "kind": "continuous",
+      "unit": "s",
+      "reference_frame": "not-applicable",
+      "source": "A.stage_remain_time",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 4,
+      "name": "phase",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        2,
+        3
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "No tactical phase generator in pure RL; not a referee game phase"
+    },
+    {
+      "index": 5,
+      "name": "hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.remain_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 6,
+      "name": "hp_max",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.max_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 7,
+      "name": "shots",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "A.bullet_17_remain",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 8,
+      "name": "coins",
+      "kind": "continuous",
+      "unit": "coins",
+      "reference_frame": "not-applicable",
+      "source": "A.remaining_gold_coin",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 9,
+      "name": "alive",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A.referee_alive && A.remain_hp>0",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 10,
+      "name": "pose_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "B.sentry_pose local validity",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 11,
+      "name": "pos_x",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "B.sentry_pose.x",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "pose_known"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 12,
+      "name": "pos_y",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "B.sentry_pose.y",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "pose_known"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 13,
+      "name": "region",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.current_region",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 14,
+      "name": "nav_state",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.nav_state",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2,
+        3
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 15,
+      "name": "ref_age_ms",
+      "kind": "continuous",
+      "unit": "ms",
+      "reference_frame": "not-applicable",
+      "source": "decision A local receive age",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 16,
+      "name": "radar_state",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "derived:A/radar local receive age with 300/1000ms thresholds",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 17,
+      "name": "radar_age_ms",
+      "kind": "continuous",
+      "unit": "ms",
+      "reference_frame": "not-applicable",
+      "source": "Ports.radar_age_ms (A local receipt, not measurement age)",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 18,
+      "name": "aim_age_ms",
+      "kind": "continuous",
+      "unit": "ms",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_age_ms",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 19,
+      "name": "own_base_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.ally_base_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 20,
+      "name": "enemy_base_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.enemy_base_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 21,
+      "name": "ally_control_degree",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "A.ally_control_degree",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 22,
+      "name": "enemy_control_degree",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "A.enemy_control_degree",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 23,
+      "name": "total_damage_ally",
+      "kind": "continuous",
+      "unit": "damage points",
+      "reference_frame": "not-applicable",
+      "source": "A.total_damage_ally",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 24,
+      "name": "total_damage_enemy",
+      "kind": "continuous",
+      "unit": "damage points",
+      "reference_frame": "not-applicable",
+      "source": "A.total_damage_enemy",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 25,
+      "name": "posture",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "A.current_state",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1,
+          255
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        2,
+        3
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 26,
+      "name": "posture_strengthened",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A.posture_strengthened",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 27,
+      "name": "posture_remain_s",
+      "kind": "continuous",
+      "unit": "s",
+      "reference_frame": "not-applicable",
+      "source": "A corresponding normal/strengthened pose timer",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 28,
+      "name": "out_of_combat",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A.out_of_combat",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 29,
+      "name": "fortress_allowance",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A does not provide this legacy reserve-ammo field"
+    },
+    {
+      "index": 30,
+      "name": "team_allowance_exchangeable",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "A.team_allowance_left",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 31,
+      "name": "remote_ammo_times",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "A.exchanged_bullet_times",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 32,
+      "name": "remote_hp_times",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "A.exchanged_blood_times",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 33,
+      "name": "supply_zone_active",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A.supply_zone_active",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 34,
+      "name": "small_energy_state",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "A.small_energy_state",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 35,
+      "name": "big_energy_state",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "A.big_energy_state",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 36,
+      "name": "highland_gain",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A.own_highland_gain",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 37,
+      "name": "supply_rfid",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A has no current robot RFID occupancy field"
+    },
+    {
+      "index": 38,
+      "name": "own_outpost_rfid",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A has no current robot RFID occupancy field"
+    },
+    {
+      "index": 39,
+      "name": "enemy_outpost_rfid",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A has no current robot RFID occupancy field"
+    },
+    {
+      "index": 40,
+      "name": "base_rfid",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A has no current robot RFID occupancy field"
+    },
+    {
+      "index": 41,
+      "name": "fortress_rfid",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A has no current robot RFID occupancy field"
+    },
+    {
+      "index": 42,
+      "name": "dist_home",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "derived:known B position to existing home points",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "pose_known"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 43,
+      "name": "dist_nearest_enemy",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "derived:only fresh valid radar/aim observations",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 44,
+      "name": "action_age_s",
+      "kind": "continuous",
+      "unit": "s",
+      "reference_frame": "not-applicable",
+      "source": "derived:decision submitted-point history",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 45,
+      "name": "switch_count_5s",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "decision submitted-point history",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 46,
+      "name": "own_outpost_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A valid own outpost HP",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 47,
+      "name": "own_outpost_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.outpost_own_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "own_outpost_known"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 48,
+      "name": "own_outpost_control",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "A.outpost_own_control",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 49,
+      "name": "enemy_outpost_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "A valid enemy outpost HP",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 50,
+      "name": "enemy_outpost_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.outpost_enemy_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "enemy_outpost_known"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 51,
+      "name": "enemy_outpost_control",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "A.outpost_enemy_control",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        0,
+        1,
+        2
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 52,
+      "name": "mate_1_position_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 53,
+      "name": "mate_1_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.ally_1_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 54,
+      "name": "mate_1_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "mate_1_position_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 55,
+      "name": "mate_1_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "mate_1_position_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 56,
+      "name": "mate_3_position_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 57,
+      "name": "mate_3_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.ally_3_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 58,
+      "name": "mate_3_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "mate_3_position_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 59,
+      "name": "mate_3_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "mate_3_position_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 60,
+      "name": "mate_4_position_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 61,
+      "name": "mate_4_hp",
+      "kind": "continuous",
+      "unit": "HP",
+      "reference_frame": "not-applicable",
+      "source": "A.ally_4_hp",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 62,
+      "name": "mate_4_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "mate_4_position_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 63,
+      "name": "mate_4_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "mate_4_position_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 64,
+      "name": "enemy_1_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 65,
+      "name": "enemy_1_visible",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "enemy_1_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 66,
+      "name": "enemy_1_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_1_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 67,
+      "name": "enemy_1_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_1_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 68,
+      "name": "enemy_3_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 69,
+      "name": "enemy_3_visible",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "enemy_3_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 70,
+      "name": "enemy_3_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_3_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 71,
+      "name": "enemy_3_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_3_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 72,
+      "name": "enemy_4_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 73,
+      "name": "enemy_4_visible",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "enemy_4_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 74,
+      "name": "enemy_4_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_4_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 75,
+      "name": "enemy_4_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_4_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 76,
+      "name": "enemy_7_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 77,
+      "name": "enemy_7_visible",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "enemy_7_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 78,
+      "name": "enemy_7_dx_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_7_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 79,
+      "name": "enemy_7_dy_map",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "enemy_7_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "A coordinates have no authoritative per-track known/visible/freshness markers"
+    },
+    {
+      "index": 80,
+      "name": "aim_count",
+      "kind": "continuous",
+      "unit": "count",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view filtered ground enemy count",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 81,
+      "name": "aim_0_tracking",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[0].tracking",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 82,
+      "name": "aim_0_robot_id",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[0].robot_id",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "aim_0_tracking"
+      ],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        3,
+        4,
+        7
+      ],
+      "canonicalize": "official-enemy-id-to-role; faction required",
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 83,
+      "name": "aim_0_distance_m",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "Ports.aim_view[0].distance_m",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_0_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 84,
+      "name": "aim_0_bearing_camera",
+      "kind": "continuous",
+      "unit": "rad",
+      "reference_frame": "public-B-camera",
+      "source": "Ports.aim_view[0].bearing_camera",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_0_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 85,
+      "name": "aim_1_tracking",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[1].tracking",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 86,
+      "name": "aim_1_robot_id",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[1].robot_id",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "aim_1_tracking"
+      ],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        3,
+        4,
+        7
+      ],
+      "canonicalize": "official-enemy-id-to-role; faction required",
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 87,
+      "name": "aim_1_distance_m",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "Ports.aim_view[1].distance_m",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_1_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 88,
+      "name": "aim_1_bearing_camera",
+      "kind": "continuous",
+      "unit": "rad",
+      "reference_frame": "public-B-camera",
+      "source": "Ports.aim_view[1].bearing_camera",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_1_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 89,
+      "name": "aim_2_tracking",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[2].tracking",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 90,
+      "name": "aim_2_robot_id",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[2].robot_id",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "aim_2_tracking"
+      ],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        3,
+        4,
+        7
+      ],
+      "canonicalize": "official-enemy-id-to-role; faction required",
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 91,
+      "name": "aim_2_distance_m",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "Ports.aim_view[2].distance_m",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_2_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 92,
+      "name": "aim_2_bearing_camera",
+      "kind": "continuous",
+      "unit": "rad",
+      "reference_frame": "public-B-camera",
+      "source": "Ports.aim_view[2].bearing_camera",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_2_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 93,
+      "name": "aim_3_tracking",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[3].tracking",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 94,
+      "name": "aim_3_robot_id",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[3].robot_id",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "aim_3_tracking"
+      ],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        3,
+        4,
+        7
+      ],
+      "canonicalize": "official-enemy-id-to-role; faction required",
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 95,
+      "name": "aim_3_distance_m",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "Ports.aim_view[3].distance_m",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_3_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 96,
+      "name": "aim_3_bearing_camera",
+      "kind": "continuous",
+      "unit": "rad",
+      "reference_frame": "public-B-camera",
+      "source": "Ports.aim_view[3].bearing_camera",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_3_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 97,
+      "name": "aim_4_tracking",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[4].tracking",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 98,
+      "name": "aim_4_robot_id",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "Ports.aim_view[4].robot_id",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [
+        "aim_4_tracking"
+      ],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        3,
+        4,
+        7
+      ],
+      "canonicalize": "official-enemy-id-to-role; faction required",
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 99,
+      "name": "aim_4_distance_m",
+      "kind": "continuous",
+      "unit": "m",
+      "reference_frame": "decision-own-side",
+      "source": "Ports.aim_view[4].distance_m",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_4_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 100,
+      "name": "aim_4_bearing_camera",
+      "kind": "continuous",
+      "unit": "rad",
+      "reference_frame": "public-B-camera",
+      "source": "Ports.aim_view[4].bearing_camera",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "aim_4_tracking"
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 101,
+      "name": "faction",
+      "kind": "categorical",
+      "unit": "category",
+      "reference_frame": "not-applicable",
+      "source": "startup own_team",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "vocabulary": [
+        "UNKNOWN",
+        1,
+        2
+      ],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 102,
+      "name": "purchase_pending",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "existing A client busy slots",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "AVAILABLE"
+    },
+    {
+      "index": 103,
+      "name": "self_weapon_heat_known",
+      "kind": "binary",
+      "unit": "bool",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": [
+          -1
+        ]
+      },
+      "valid_if": [],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "No authoritative heat validity or initial-value convention"
+    },
+    {
+      "index": 104,
+      "name": "self_17mm_heat_ratio",
+      "kind": "continuous",
+      "unit": "dimensionless heat/limit; may exceed 1",
+      "reference_frame": "not-applicable",
+      "source": "UNAVAILABLE",
+      "missing": {
+        "nonfinite": true,
+        "sentinels": []
+      },
+      "valid_if": [
+        "self_weapon_heat_known"
+      ],
+      "production_availability": "UNAVAILABLE",
+      "unavailable_reason": "Heat validity unresolved; do not infer validity from default 0 or invent 65535 sentinel"
+    }
+  ],
+  "source_profile": "decision-production-v10",
+  "window": {
+    "frames": 5,
+    "period_ms": 100,
+    "tolerance_ms": 25
+  },
+  "source_freshness_ms": {
+    "referee": 2000,
+    "pose": 500,
+    "aim": 300,
+    "radar_stale": 300,
+    "radar_lost": 1000
+  }
+}

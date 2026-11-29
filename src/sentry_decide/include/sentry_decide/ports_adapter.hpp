@@ -1,0 +1,374 @@
+// ROS适配层：业务状态从A的/referee/state读取，采购排入长期RefereeClient。
+// 不直接发布/ref_tx或旧/sentry/buy_*；A是四字段裁判命令的唯一发布者。
+// 导航、过洞、折叠、操作手接管全部由常驻的B执行；这里只经action向B提交目标点ID，
+// 读取B的执行阶段，并按位姿与区域划分自算当前区域。自瞄意图提交给常驻 C，重传和回执由 C 负责。
+// 所有外部输入经ROS话题进入；未知、数据权限及既有决策Guard保持现有语义。
+#pragma once
+
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <std_msgs/msg/float32.hpp>
+#include <std_msgs/msg/int32_multi_array.hpp>
+#include <std_msgs/msg/string.hpp>
+#include <std_msgs/msg/u_int8.hpp>
+
+#include <rm2027_interfaces/action/navigation_target.hpp>
+#include "sentry_decide/referee_client.hpp"
+#include "sentry_decide/aim_client.hpp"
+
+#include <cstdint>
+#include <array>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "sentry_decide/navigation_core.hpp"
+#include "sentry_decide/ports.hpp"
+
+namespace sentry_decide
+{
+
+// ROS 适配层的可配置项：话题名 + 两个需要标定的数值。
+// 全部是值类型，构造 RosPorts 时值拷贝一份，运行期改外面的对象不再影响已建好的适配层。
+// 当前抽象Port与ROS话题的映射；执行器边界见根目录README.md。
+// 换话题名只改这里，行为树与决策逻辑一行都不用动。
+struct RosPortsConfig
+{
+  // 开局人工指定：1 red / 2 blue。裁判 robot_id 不参与确认、覆盖或否决。
+  // 0 是未配置，构造 RosPorts 时拒绝，避免无意猜测敌我。
+  int own_faction = 0;
+  std::string nav_action_name = "/navigation_executor/navigate";  // 向B提交目标点ID的action
+  std::string nav_phase_topic = "/navigation_executor/phase";     // B的执行阶段：UInt8，0空闲/1普通/2过洞/3操作手
+  std::string odom_topic = "/sentry_pose";                // B的decision位姿：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
+  std::string gimbal_angle_topic = "/yawmotor_angle";   // 云台 yaw 实际角：Float32，弧度，可能含零位偏差
+  std::string fold_state_topic = "/fold_state";         // 折叠状态（只读）：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
+  std::string referee_state_topic = "/referee/state";  // A的业务观测出口
+  std::string aim_targets_topic = "/sentry/aim_targets"; // 自瞄跟踪列表：Float64MultiArray，变长，最多 5 组
+  // 数据源声明：String，"sim" / "real"（或空/未知）。
+  // 干什么用：节点参数 data_source=real（实车模式）时，本层会订阅这个话题；一旦听到
+  // 发送方自称 "sim"，说明**仿真数据正在驱动实车**，本层立刻把裁判快照置为无效，
+  // 让既有的 Guard 把车停住，并限流打 ERROR。这是"开关关掉就必须接实车"的硬保护。
+  std::string data_source_topic = "/sentry/data_source";
+  double pose_stale_ms = 500.0;
+  double aim_stale_ms = 300.0;
+  double fold_stale_ms = 1000.0;
+  double ref_stale_ms = 2000.0;
+  double radar_stale_ms = 300.0;
+  double radar_lost_ms = 1000.0;
+
+  double gimbal_zero_offset = 0.0;  // 如果 yawmotor_angle 未减零位，在这里补
+};
+
+// ---------------------------------------------------------------------------
+// 裁判数据的本地镜像结构：字段名沿用旧 typed 消息（下游读取零改动），
+// 业务观测入口是A的 /referee/state，由适配层回调填充。
+// 结构属于适配层私有的过渡形态；决策逻辑只经 Ports 抽象读。
+struct RobotHpState
+{
+  uint16_t ally_1_robot_hp = 0, ally_3_robot_hp = 0, ally_4_robot_hp = 0;
+  int16_t damage_difference = 0;
+  uint16_t ally_base_hp = 0, enemy_base_hp = 0;
+  uint16_t ally_control_degree = 0, enemy_control_degree = 0;
+};
+struct FieldEventState
+{
+  uint8_t supply_zone_active = 0, small_energy_state = 0, big_energy_state = 0;
+  bool own_highland_gain = false;
+  uint8_t outpost_own_control = 0, outpost_enemy_control = 0;
+};
+struct GroundPoint
+{
+  float x = 0.0F, y = 0.0F;
+};
+struct GroundPosState
+{
+  GroundPoint heavy_engineer, standard_3, standard_4;
+  bool valid = false;
+};
+struct SentryInfoState
+{
+  uint16_t remote_allowance_exchange_times = 0;
+  uint16_t remote_hp_exchange_times = 0;
+  bool out_of_combat = false;
+  uint16_t team_allowance_exchangeable = 0;
+  uint8_t posture = 0;
+  bool posture_strengthened = false;
+  uint8_t attack_pose_remain_s = 0, defence_pose_remain_s = 0, move_pose_remain_s = 0;
+  uint8_t strengthened_attack_remain_s = 0, strengthened_defence_remain_s = 0,
+           strengthened_move_remain_s = 0;
+};
+struct OutpostStatusState
+{
+  uint32_t source_age_ms = 0;
+  uint16_t outpost_own_hp = 0, outpost_enemy_hp = 0;
+  uint8_t outpost_own_status = 0, outpost_enemy_status = 0;
+  bool outpost_own_hp_valid = false, outpost_own_status_valid = false;
+  bool outpost_enemy_hp_valid = false, outpost_enemy_status_valid = false;
+  bool outpost_own_activation_known = false, outpost_enemy_activation_known = false;
+  int32_t outpost_own_activation_time_s = 0, outpost_enemy_activation_time_s = 0;
+  uint32_t activation_source_age_ms = 0;
+};
+
+// 单条接口链路的运行统计，用来回答"这条接口现在有没有数据、多久没更新"。
+// 由 RosPorts 内部维护，节点每秒把整张表发到 /sentry/iface_status，
+// tools/iface_monitor.py 把它渲染成一张表——这就是"每条接口都能看到数据流"。
+struct LinkStat
+{
+  std::string name;       // Ports 侧语义名，如 "referee"（与 ports.hpp 的方法名对应）
+  std::string topic;      // 实际话题名
+  std::string msg_type;   // 消息类型，如 "std_msgs/msg/Float64MultiArray"
+  bool outbound = false;  // true = 决策层发布（out），false = 决策层订阅（in）
+  uint64_t count = 0;     // 从启动到现在的累计帧数
+  double last_age_s = -1.0;  // 距最近一帧过去多少秒；-1 = 一帧都没收到过
+  double rate_hz = 0.0;      // 最近一个统计窗口内的实测频率
+  uint64_t dropped = 0;      // 帧到达但因内容非法被丢弃的次数（解析失败/长度不够）
+};
+
+// Ports 的 ROS 2 实现：决策层只认 ports.hpp 的抽象接口，话题名全部走 RosPortsConfig。
+// 线程模型：订阅回调在本类内部加 mtx_ 写缓存，决策线程通过下面的方法加锁读快照，
+//   所以所有 getter 都不阻塞、不等话题，只是把最近一次收到的值拷出来。
+// 语义约定：所有「下发」类接口都是发出去就返回 true，没有确认回合（ack）；真实是否生效
+//   要看对应的状态接口（nav_state / fold_state / aim_view / radar_state 等）。
+class RosPorts : public Ports
+{
+public:
+  // 构造函数：按配置建好所有 publisher，并订阅全部状态类话题。
+  // 参数：node — 非拥有的 ROS 2 节点指针，只用来 create_publisher / create_subscription
+  //             以及取 now()、logger；生命周期由调用方保证，本类不 delete 它；
+  //       cfg — 话题名与零位/底盘模式等标定值，构造时值拷贝到成员 cfg_。
+  // 返回：无。
+  // 副作用：创建实际使用的 publisher、subscription 和 action 客户端（每条回调都在锁内写缓存）；
+  //         最后打一条 RCLCPP_INFO 打印几个关键话题名；构造完成后外部再改 cfg 不会生效。
+  RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg);
+
+  // 导航：只经 action 向 B 提交点 ID；同一目标重复提交是空操作，换目标时取消旧目标再提交。
+  // 不发速度、不发停车、不发折叠指令，这些都不归决策。
+  void nav_submit(int target_point_id, const std::vector<int>& route_point_ids) override;
+  // 取消自己提交的目标（B 自己决定后续，不会收到停车指令）。
+  void nav_clear() override;
+  // 已提交目标的状态：Idle 无目标或被拒绝 / Running 在途 / Success 已到达。
+  GoalState nav_state() override;
+  // B 的执行阶段（来自 nav_phase_topic，取消目标后仍然有效）；没收到过为 Idle。
+  int nav_phase() override;
+
+  // 读最近一帧里程计缓存的位姿快照。
+  // 参数：无。
+  // 返回：BasePose 值拷贝，x/y 单位米、yaw 单位弧度、stamp_ms 毫秒时间戳、
+  //       valid 表示是否收到过至少一帧 odom（没收到前为 false，坐标全 0 不可信）。
+  // 副作用：仅加锁读 pose_；stamp_ms 为本机接收毫秒，过期定位valid=false。
+  BasePose base_pose() override;
+
+  // 读云台相对底盘的 yaw 偏角。
+  // 参数：无。
+  // 返回：double，单位弧度，已经减过 cfg.gimbal_zero_offset；没收到过 /yawmotor_angle 时是 0.0。
+  // 副作用：仅加锁读 gimbal_rel_。
+  double gimbal_relative() override;
+
+  // 应用长期持有的A话题客户端。
+  std::shared_ptr<RefereeClient> referee_client() const { return referee_client_; }
+  std::shared_ptr<AimClient> aim_client() const { return aim_client_; }
+  // 远程买弹一次（rounds须为100）；返回true仅表示新意图已入队。
+  // 同槽未完成时返回false；兑换终态由/referee/result确认。
+  bool buy_ammo(int rounds) override;
+  // 远程买血一次（hp须为1）；不等待约6秒后的实际回血。
+  bool buy_hp(int hp) override;
+
+  // 读缓存里的折叠状态。
+  // 参数：无。
+  // 返回：int，0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开（对应 ports.hpp 的 kFold* 枚举）。
+  // 副作用：仅加锁读 fold_state_；没收到过 /fold_state 时是 0（kFoldUnknown），
+  //         所以流程里别把 0 当成「已展开」。
+  int fold_state() override;
+
+  // 裁判
+  // 读最近一次裁判摘要的快照。
+  // 参数：无。
+  // 返回：RefereeSnapshot 值拷贝，字段含义见 ports.hpp（game_progress、hp、hp_max、shots、coins、
+  //       own_outpost_hp、outpost_state、outpost_state_valid、stage_remain_s、stamp_ms、valid）。
+  // 副作用：仅加锁读 ref_。注意适配层没填 battery_ratio 与 power_limit_w，这两个字段一直是 -1（未知）；
+  //         没收到过 /referee/state 时 valid 为 false。
+  RefereeSnapshot referee() override;
+  std::array<OutpostState, 2> outpost_status() override;
+
+  // 读雷达健康状态。
+  // 参数：无。
+  // 返回：int，0 kRadarOk 正常 / 1 kRadarStale 数据陈旧 / 2 kRadarLost 丢数据；
+  //       未收到快照前为 kRadarLost。
+  // 副作用：仅加锁读最近快照的单调时钟年龄。
+  int radar_state() override;
+
+  // 读雷达数据年龄，用来判断上面的状态是不是真的新鲜。
+  // 参数：无。
+  // 返回：double，单位毫秒；未收到快照前为 1e9。
+  // 副作用：仅加锁读快照时间缓存。
+  double radar_age_ms() override;
+  int kills() override;
+  std::array<Observation::Enemy, 5> radar_enemies() override;
+  RadarTeamState radar_team_state() override;
+  std::array<Observation::Mate, 5> radar_mates() override;
+  std::array<Observation::Outpost, 2> radar_outposts() override;
+
+  void configure_radar(double stale_ms, double lost_ms);
+
+  // 自瞄
+  // 下发自瞄目标与开火开关。
+  // 参数：type — 目标类型（装甲/前哨等，编码由自瞄侧定义），uint8，取值 0–255；
+  //       id — 目标编号（通常是机器人 ID），uint16，取值 0–65535；
+  //       fire — 是否允许开火，true 发 1 / false 发 0；
+  //       free_fire — 是否允许自由开火（不管命中率阈值），true 发 1 / false 发 0。
+  // 返回：无。
+  // 副作用：内容变化时向 /aim_executor/intent 提交 AimCommand；
+  //         长期AimClient保存去重与编号，重建Decision不重置。
+  void aim_set(uint8_t type, uint16_t id, bool fire, bool free_fire) override;
+
+  // 读自瞄跟踪结果的快照。
+  // 参数：无。
+  // 返回：AimView 值拷贝，count 为有效目标数（0–5），targets[0..count-1] 每个含
+  //       id、tracking、distance_m（米）、bearing_body（B 系方位角，弧度）、stamp_us（曝光微秒）；
+  //       只保留已确认敌方的地面跟踪目标，紧凑排列；valid 表示至少有一个目标。
+  //       自瞄过期时返回空视图；敌我按开局人工配置过滤，不依赖裁判身份。
+  // 副作用：仅加锁读缓存，数据来自 /sentry/aim_targets。
+  AimView aim_view() override;
+  TacticalState tactical_state() override;
+  double aim_age_ms() override;
+
+  // 取单调时钟的当前时间，给决策/超时计时用（不走 ROS 时钟，避免被仿真时间影响）。
+  // 参数：无。
+  // 返回：double，秒，steady_clock 起的单调秒，只保证差值有意义。
+  // 副作用：无。
+  double now_s() override;  // 单调秒
+
+  // ---------------------------------------------------------------- 当前区域
+  // 按位姿与区域划分自算当前区域（不订阅 /current_region，导航只提供位姿）。
+  // 洞中（B 反馈 phase=2）冻结为出发侧，避免洞体内几何判区翻面。
+  // 返回：Region 0..4；-1 = 位姿无效或未配置区域划分，决策层用自己的开局记账兜底。
+  int current_region() override;
+  // 配置区域划分（构造后调用一次）。
+  void configure_regions(std::shared_ptr<const nav::RegionMap> map);
+
+  // ---------------------------------------------------------------- 局面量
+  // 读己方基地血量（来源：A 的 /referee/state）。
+  // 参数：无。
+  // 返回：double — 血量点数；-1 = 发送方没给这个字段（未知），绝不是"基地满血"。
+  // 副作用：无，只加锁读 base_hp_。
+  double own_base_hp() override;
+
+  // 读己方前哨的阵地控制度（来源：A 的 /referee/state）。
+  // 参数：无。
+  // 返回：double — 控制度（量纲以裁判协议 0x0101 的定义为准）；-1 = 未知。
+  // 副作用：无，只加锁读 control_deg_。
+  double own_control_deg() override;
+
+  // ---------------------------------------------------------------- 接口统计
+  // 取全部接口链路的数据流统计快照（供 1 Hz 发到 /sentry/iface_status）。
+  // 参数：无。
+  // 返回：std::vector<LinkStat>，按注册顺序（先出后入），每条含帧数/频率/年龄/丢弃数。
+  // 副作用：会推进内部的统计窗口（每次调用代表"一个统计窗口结束"），所以别高频调用；
+  //         节点里固定 1 Hz 调一次。
+  std::vector<LinkStat> iface_report();
+
+  // ---------------------------------------------------------------- 数据源守卫
+  // 开启"实车模式"守卫：订阅 cfg_.data_source_topic，一旦发送方自称 "sim"，
+  // 就把裁判快照置为无效（ref_.valid = false），让 Guard 立刻停车，并限流打 ERROR。
+  // 为什么要它：节点参数 data_source=real 表示"这台上的是实车"，此时任何仿真数据
+  // 都不许驱动它。开关不能只是"选话题"这么软，必须有一条硬保护。
+  // 参数：无。
+  // 返回：无。
+  // 副作用：创建一条 String 订阅；此后收到 "sim" 会持续把 ref_.valid 压成 false。
+  void enable_data_source_guard();
+
+  // 查"是否听到过自称仿真"的发送方（供节点启动日志/接口统计展示）。
+  // 参数：无。
+  // 返回：true = 至少收到过一次 "sim" 声明。
+  // 副作用：仅加锁读。
+  bool sim_source_seen();
+
+
+private:
+  // 做一条链路的注册与计数。三条都是内部工具，调用方不用管。
+  // 参数：name — Ports 侧语义名（与 ports.hpp 方法名一致，如 "referee"）；
+  //       topic — 实际话题名；msg_type — 消息类型字符串；outbound — true = 发布，false = 订阅
+  // 返回：无
+  // 副作用：往 links_ 里追加一项
+  void register_link(const std::string& name, const std::string& topic,
+                     const std::string& msg_type, bool outbound);
+  // 记一次"收到一帧"。**调用方必须已持有 mtx_**（名字里的 locked 就是这个意思）。
+  // 参数：name — register_link 时用的语义名
+  // 返回：无
+  // 副作用：count 自增、窗口计数自增、刷新最近到达时刻
+  void note_rx_locked(const std::string& name);
+  // 记一次"发出/丢弃一帧"，内部自己加锁。
+  // 参数：name — register_link 时用的语义名；dropped — true 表示这帧因内容非法被丢弃
+  // 返回：无
+  // 副作用：count（或 dropped）自增、刷新最近时刻
+  void note_tx(const std::string& name, bool dropped = false);
+  // 按语义名找链路，找不到返回 end()。调用方必须已持有 mtx_。
+  std::vector<LinkStat>::iterator find_link_locked(const std::string& name);
+
+  rclcpp::Node* node_;  // 非拥有节点指针，用来建 pub/sub 和取 now()/logger，调用方保证存活
+  RosPortsConfig cfg_;  // 构造时的配置副本；改这个成员不影响已建好的 publisher
+
+  // 下面 10 个 publisher 都在构造函数里按 cfg_ 建好，话题名见各自注释。
+  using NavigationTarget = rm2027_interfaces::action::NavigationTarget;
+  using NavHandle = rclcpp_action::ClientGoalHandle<NavigationTarget>;
+  rclcpp_action::Client<NavigationTarget>::SharedPtr nav_client_;  // 向 B 提交目标点 ID
+  std::shared_ptr<AimClient> aim_client_;  // C意图、编号去重和最新匹配回执
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
+
+  // 下面全部是通过订阅回调更新的状态缓存，读写都要加 mtx_。
+  mutable std::mutex mtx_;  // mutable：getter 是 const 语义也要能加锁；构造后不可拷贝
+  BasePose pose_{};         // 位姿缓存：x/y 米、yaw 弧度、stamp_ms 为本机接收毫秒、valid 由 odom 回调置 true
+  // 云台相对偏角，rad，= /yawmotor_angle 减去 cfg.gimbal_zero_offset
+  // 仅供内部过洞对正判定；v6 的 RL 观测不包含此角度。
+  double gimbal_rel_ = 0.0;
+  int fold_state_ = kFoldUnknown;  // 0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
+  // 已提交给 B 的目标。nav_gen_ 区分每次提交，旧提交的迟到回调按代次丢弃。
+  GoalState nav_state_ = kGoalIdle;  // Idle 无目标或被拒绝 / Running 在途 / Success 已到达
+  bool nav_has_goal_ = false;        // 是否有未取消的提交
+  bool nav_sent_ = false;            // 当前提交是否已成功发给 B（B 未就绪时下一 tick 重试）
+  int nav_target_ = -1;
+  std::vector<int> nav_route_;
+  std::shared_ptr<NavHandle> nav_handle_;
+  uint64_t nav_gen_ = 0;
+  int nav_phase_ = kNavPhaseIdle;    // B 的执行阶段
+  int frozen_region_ = -1;           // 洞外最近一次判区，洞中沿用
+  std::shared_ptr<const nav::RegionMap> region_map_;
+  RobotHpState robot_hp_;
+  bool have_robot_hp_ = false;
+  FieldEventState field_event_;
+  OutpostStatusState outpost_status_;
+  GroundPosState ground_pos_;
+  SentryInfoState sentry_info_;
+  RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
+  AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
+  std::array<Observation::Enemy, 5> radar_enemies_{};
+  std::array<Observation::Mate, 5> radar_mates_{};
+  std::array<Observation::Outpost, 2> radar_outposts_{};
+  int radar_kills_ = -1;
+  std::chrono::steady_clock::time_point radar_received_{};
+  bool radar_received_valid_ = false;
+  RadarTeamState radar_team_;
+  double radar_age_locked() const;
+  double input_age_locked(const char* name) const;
+  bool request_purchase(bool ammo, int amount);
+  std::shared_ptr<RefereeClient> referee_client_;
+
+  // 局面量，来自 /referee/summary 的可选字段；-1 = 发送方没给（未知）。
+  double base_hp_ = -1.0;
+  double control_deg_ = -1.0;
+
+  // 接口数据流统计（与 links_ 等长，下标一一对应）。
+  std::vector<LinkStat> links_;      // 对外报出去的那张表
+  std::vector<double> link_last_s_;  // 每条链路最近一帧的单调秒；<0 = 一帧都没收到过
+  std::vector<uint64_t> link_win_;   // 当前统计窗口里收到的帧数（算 rate_hz 用）
+  double link_win_start_s_ = 0.0;    // 当前统计窗口的起点，单调秒
+
+  // 数据源守卫状态。
+  bool sim_source_seen_ = false;   // 是否听到过发送方自称 "sim"
+  bool guard_enabled_ = false;     // 是否已开启守卫（enable_data_source_guard 置位）
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr source_sub_;  // 数据源声明订阅
+};
+
+}  // namespace sentry_decide

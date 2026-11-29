@@ -1,0 +1,65 @@
+<?xml version="1.0"?>
+<!--
+  B（NavigationExecutor）执行树。
+  只有成功与取消两种终态：导航到点即成功，取消由决策换目标触发。
+  洞中不换任务：目标变更只暂存，当前洞走到对侧对正点、展开和ROTOR确认后才生效。
+-->
+<root BTCPP_format="4" main_tree_to_execute="NavigationExecutor">
+  <BehaviorTree ID="NavigationExecutor">
+    <ReactiveSequence name="B每tick">
+      <ReadNavInputs name="读取输入"/>
+      <ReactiveFallback name="比赛或待机">
+        <ReactiveSequence name="比赛执行">
+          <IsMatchRunning name="比赛进行中"/>
+          <ObserveOperator name="更新到点后连续脱战计时"/>
+          <ReactiveFallback name="目标优先级">
+            <Sequence name="操作手任务">
+              <HasOperatorTask name="有人工任务"/>
+              <ReactiveFallback name="释放或保持">
+                <ForceFailure name="释放后继续本帧">
+                  <Sequence name="到点连续脱战满10秒">
+                    <OperatorClearDue name="脱战计时到"/>
+                    <ConsumeOperator name="释放人工任务"/>
+                  </Sequence>
+                </ForceFailure>
+                <Sequence name="继续执行人工任务">
+                  <HasOperatorTask name="人工任务仍在"/>
+                  <SelectOperatorTarget name="选择人工目标"/>
+                </Sequence>
+              </ReactiveFallback>
+            </Sequence>
+            <SelectDecisionTarget name="选择决策目标"/>
+          </ReactiveFallback>
+          <ReactiveFallback name="执行">
+            <ReactiveSequence name="过洞路线">
+              <NeedsTunnel name="需要过洞"/>
+              <PrepareTunnel name="准备过洞"/>
+              <Sequence name="过洞全程">
+                <NavigateEntry name="去入口对正点"/>
+                <SetFollow name="切换FOLLOW并确认"/>
+                <ReactiveFallback name="折叠确认">
+                  <Folded name="已折叠"/>
+                  <RequestFold name="请求折叠"/>
+                </ReactiveFallback>
+                <TraverseTunnel name="穿洞到对侧对正点"/>
+                <ReactiveFallback name="展开确认">
+                  <Unfolded name="已展开"/>
+                  <RequestUnfold name="请求展开"/>
+                </ReactiveFallback>
+                <SetRotor name="切换ROTOR并确认"/>
+                <CompleteTunnel name="完成本次过洞"/>
+              </Sequence>
+            </ReactiveSequence>
+            <ReactiveSequence name="普通导航">
+              <NoTunnelNeeded name="不需要过洞"/>
+              <HasTarget name="有目标"/>
+              <NavigateToPoint name="导航到目标"/>
+            </ReactiveSequence>
+            <Standby name="兜底取消导航"/>
+          </ReactiveFallback>
+        </ReactiveSequence>
+        <Standby name="非比赛待机"/>
+      </ReactiveFallback>
+    </ReactiveSequence>
+  </BehaviorTree>
+</root>

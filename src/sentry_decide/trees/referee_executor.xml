@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- A的常驻发送与判定由独立ROS Node执行；这里仅处理话题接口。 -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="RefereeExecutorSubTree">
+    <ReactiveSequence name="刷新观测提交意图与等待结果">
+      <ReadRefereeState name="读取A裁判业务状态" state="{referee_state}"/>
+      <SubmitRefereeIntent name="提交本代尚未发布的新意图"/>
+      <WaitRefereeResult name="非阻塞等待本代请求结果" results="{referee_results}"/>
+    </ReactiveSequence>
+  </BehaviorTree>
+</root>
