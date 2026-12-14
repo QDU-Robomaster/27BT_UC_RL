@@ -1,51 +1,53 @@
 # 决策如何调用 A、B、C
 
-> 2026-11-26 最新指令：只保留完整RL，不保存保底、半RL或多模式仲裁；桥及A/B/C不改。决策侧第一批实现与验收范围见[纯RL迁移记录](pure_rl_migration_20261126.md)。旧模式、旧树和旧采购路径的过期描述已于2026-11-29删除。完整HRL、观测与训练仍须按总方案验收，不能把动作接线当作RL已完成。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
 
-更新日期：2026-11-29。本文按当前代码说明决策层调用入口、返回含义与状态归属，作为下一轮修改决策的接入基线；消息字段以[通信约定](communication_design.md)为准，执行器实现状态见[README](../README.md)，后续业务见[实施规划](roadmap.md)。
+> **私有仓库 `QDU-Robomaster/bsp-linux-autoaim` 使用边界（所有者 2026-12-05 定）**：自瞄仓库 `QDU-Robomaster/bsp-linux-autoaim` 为**私有上游仓库，严格只读**——严禁修改上游仓库内的任何内容，严禁向其提交、推送或上传任何东西，也不得将其私有代码或衍生内容上传至任何 GitHub 或公开位置；只允许在本地副本修改，绝不上传。本文档中涉及自瞄的任何需求、设计或联调步骤均受此边界约束。
+
+> **2026-12-06 唯一规范基线**：只保留完整 RL + 固定开局 `fixed_opening` + 三级开火安全优先级；保底、半 RL、旧 10s 采购路径与原 `Standby` 节点已全部移除。位置估计、RL I/O v2、开局自卫与云台预瞄总方案见 [gimbal_cue_and_track_estimator_design_20261206.md](gimbal_cue_and_track_estimator_design_20261206.md)。
+
+更新日期：2026-12-06。本文按当前代码及已定 2026-12-06 方案说明决策层调用入口、返回含义与状态归属，作为下一轮修改决策的接入基线；消息字段以[通信约定](communication_design.md)为准，执行器实现状态见[README](../README.md)，后续业务见[实施规划](roadmap.md)，位置估计与云台粗指向预瞄总方案见 [gimbal_cue_and_track_estimator_design_20261206.md](gimbal_cue_and_track_estimator_design_20261206.md)，电控对接清单见 [ec_interface_requirements_20261206.md](ec_interface_requirements_20261206.md)。
 
 ## 1. 进程、树与调用层次
 
-`sentry_decide_node` 在 `main.cpp` 创建 `sentry_decide`、`referee_executor`（A）、`aim_executor`（C）三个普通 ROS 节点，放入同一个 `SingleThreadedExecutor`。B由 `navigation_executor_node` 独立启动，自己持有执行树和tick。单线程中的回调依次运行；下面的并行指行为树分支共同推进，不保证阻塞回调期间定时器仍能执行。
+决策（D，`sentry_decide_node`）、A（`referee_executor_node`）、B（`navigation_executor_node`）、C（`aim_executor_node`）各自作为独立常驻进程启动（对齐 BBT 四进程架构），彼此仅经 ROS 话题 / action 交互。D 的 `Main` 树仅持有决策子树与 A 话题接口子树；C 由独立进程自驱 `AimExecutorSubTree` 与 20 ms 重传定时器；B 由独立进程自持导航、过洞执行树与 50 ms tick。
 
 ```text
-Main（常驻；默认20 Hz）
+Main（D 进程常驻；默认20 Hz）
 └─ Parallel
    ├─ TickDecisionSubTree → DecisionTreeHost中的Decision（可替换）
+   │  ├─ 三级开火安全优先级（独立硬撤火 / 断联与人工交权，见第 5 节）
    │  └─ ReactiveFallback「纯RL决策主树」
    │     ├─ ReactiveSequence：IsMatchRunning → BuildObservation → BuildMask
-   │     │  → ReadRlDecision → GuardDecision → SubmitRlDecision（输出safe并统一提交）
-   │     └─ PausePolicy：无新鲜合法动作时暂停新提交，不替换在途命令
-   ├─ KeepRunningUntilFailure → ForceSuccess → RefereeExecutorSubTree
-   │  └─ ReadRefereeState → SubmitRefereeIntent → WaitRefereeResult
-   └─ KeepRunningUntilFailure → ForceSuccess → AimExecutorSubTree
-      └─ ReadAimIntent → ForwardAimCommandUntilReceived → ReportAimReceipt
+   │     │  → ReadRlDecision（首次毁站前由 fixed_opening 接管）→ GuardDecision → SubmitRlDecision
+   │     └─ PausePolicy：无新鲜合法动作时暂停新提交，不替换在途B/A命令
+   └─ KeepRunningUntilFailure → ForceSuccess → RefereeExecutorSubTree
+      └─ ReadRefereeState → SubmitRefereeIntent → WaitRefereeResult
 
-A节点：独立33.3 ms发送与结果窗口
-B节点：独立执行树、Nav2、机构及人工接管
-C节点：独立20 ms ROS timer重传；匹配回执即停止
+独立执行器进程（均经 ROS 接口与 D 解耦）：
+├─ A节点（referee_executor_node）：独立33.3 ms发送与结果窗口
+├─ B节点（navigation_executor_node）：独立执行树、Nav2、机构及人工接管
+└─ C节点（aim_executor_node）：独立自驱 AimExecutorSubTree 与 20 ms 重传定时器；匹配回执即停止；高频预瞄流 aim_cue 由 D 无回执直发
 ```
 
-A接口树负责客户端读写；C子树通过C节点的缓存与方法推进发送和上报。决策到A/C仍经ROS话题提交，C的当前命令、回执和重传定时器均不属于Decision。
+A接口树负责D侧客户端读写；C的当前命令、回执、独立子树和重传定时器均完全隔离在 `aim_executor_node` 进程内，决策重建或暂停不影响A/B/C。
 
 | 执行器 | 决策提交什么 | 决策侧入口 | 对外接口 | 返回信息实际表示什么 |
 |---|---|---|---|---|
-| A | 一次采购或姿态请求 | `SubmitRlDecision`的safe字段；完整能力为`RefereeClient::enqueue` | `/referee/intent`、`/referee/state`、`/referee/result` | 业务回读达到目标，或A窗口/参数失败 |
+| A | 一次采购或姿态请求 | `SubmitRlDecision`经`RefereeClient::enqueue` | `/referee/intent`、`/referee/state`、`/referee/result` | 业务回读达到目标，或A窗口/参数失败 |
 | B | 最终点ID及有序途经点ID | `SubmitRlDecision` → `Ports::nav_submit` | `/navigation_executor/navigate` action；`/navigation_executor/phase` | 已到最终决策点；取消由action表示 |
-| C | 目标类型、目标编号、fire、free_fire | `SubmitRlDecision` → `Ports::aim_set` → `AimClient` | `/aim_executor/intent`、`/aim_executor/result` | 自瞄收到了当前编号，不能据此认定命中、击杀或任务完成 |
+| C | 离散目标/开火意图（`target_type=0/1/2`）；及高频水平预瞄角流 | `SubmitRlDecision` / `fixed_opening` → `Ports::aim_set` → `AimClient`（及 `RobotTrackEstimator` + `GimbalCueSolver`） | `/aim_executor/intent`、`/aim_executor/result`（及 `/aim_executor/cue`） | 自瞄收到了当前编号，不能据此认定命中、击杀或任务完成 |
 
-完整RL是唯一候选来源：`ReadRlDecision`读取联合动作，`GuardDecision`按观测与掩码校验后输出`safe`，由`SubmitRlDecision`统一调用执行器；保底、半RL及旧profile仲裁已删除，无新鲜合法动作时暂停新提交。
+首次毁站前由 `fixed_opening` 控制，之后完整RL是唯一候选来源：`ReadRlDecision`读取联合动作，`GuardDecision`按观测与掩码校验后输出`safe`，由`SubmitRlDecision`统一调用执行器；无新鲜合法动作时对B/A暂停新提交，对C按第5节三级安全优先级处理。
 
 ## 2. 调用 A：采购与姿态
 
 ### 当前自动路径
 
 ```text
-safe.buy_ammo / safe.buy_hp
-→ SubmitRlDecision
-→ Ports::buy_ammo / buy_hp
-→ RosPorts::request_purchase
-→ RefereeClient::enqueue（分配request_id并记录decision_epoch）
+safe.ammo_mode / local_ammo_units / heal_mode / posture_action
+→ SubmitRlDecision（按 obs_seq 去重）
+→ ctx->submit_referee (RefereeClient::enqueue，分配request_id并记录decision_epoch)
 → Main的SubmitRefereeIntent发布/referee/intent
 → A按最新回读冻结累计目标，独立发送/ref_tx
 → /referee/result
@@ -53,9 +55,7 @@ safe.buy_ammo / safe.buy_hp
 → WaitRefereeResult写根黑板referee_results
 ```
 
-当前端口仅接受远程买弹参数100、远程买血参数1，分别映射`REMOTE_AMMO`、`REMOTE_HP`；这两个参数是当前适配调用约定，不是让决策计算裁判累计目标。两类采购各有10秒节拍，时间保存在长期Context；成功入队才更新时间。`SubmitRlDecision`提交失败不阻塞决策tick，不能把它作为购买成功条件。
-
-### 已具备但当前Decision尚未自动调用的能力
+现行代码已完全移除旧 `Ports::buy_ammo(100)/buy_hp(1)` 10 秒规则节拍；`SubmitRlDecision` 直接按每次有效 RL 动作经 `RefereeClient::enqueue` 接入全部四种 `operation`（`REMOTE_AMMO`、`LOCAL_AMMO`、`REMOTE_HP`、`POSTURE 1..6`），其中本地购弹站点资格由 `business_arrival` 到位事实（见 [业务点到位记录](business_arrival_20261126.md)）判定。`SubmitRlDecision`提交失败不阻塞决策tick，不能把它作为购买成功条件。
 
 | operation | 调用方有效载荷 | A自行生成的实际目标 |
 |---|---|---|
@@ -64,7 +64,7 @@ safe.buy_ammo / safe.buy_hp
 | `REMOTE_HP` | 无增量字段 | 远程买血成功次数+1 |
 | `POSTURE` | 基础`posture`为1/2/3及`strengthened` | 对应姿态编码1..6 |
 
-决策侧可通过长期`ros_ports->referee_client()`取得既有客户端，调用`enqueue(intent)`；返回`optional<uint64_t>`，有值是本地接受并分配的ID，无值表示没有排入。此处是现有能力说明，主动姿态和LOCAL_AMMO何时触发仍需在决策中实现，不需要为此改A或直接发布`/ref_tx`。
+决策侧通过长期`ros_ports->referee_client()`调用`enqueue(intent)`；返回`optional<uint64_t>`，有值是本地接受并分配的ID，无值表示没有排入。下一步工作是如何消费 `/referee/result` 终态，而不是为此改A或直接发布`/ref_tx`。
 
 A有ammo/hp/posture三槽FIFO；长期客户端每槽最多保留一笔，不能因A有FIFO就假定客户端能连续排多笔同槽请求。未发现A订阅者时保留未发布意图，由主树后续tick再提交。
 
@@ -86,7 +86,7 @@ safe.target_point
 → Ports::nav_state / nav_phase
 ```
 
-当前`SubmitRlDecision`以`nav_submit(safe.target_point, {})`提交，所以Decision只提交最终点，途经点数组为空。B的action和端口已支持有序`route_point_ids`，将来完整路线如何编码为这些点仍需在决策层明确，不能把支持数组等同于已经实现0～4次有向过洞动作合同。
+现行`SubmitRlDecision`在 `nav_mode == 0` 时调用 `nav_submit(d.target_point, d.route_point_ids)`，已直接向 B 提交最多 0～4 个有序途经点；在 `nav_mode != 0` 时调用 `nav_clear()` 取消自己的目标。B的action和端口负责最终点、途经点与自行选洞逻辑。
 
 | 决策操作或输入 | 当前行为 |
 |---|---|
@@ -100,24 +100,29 @@ safe.target_point
 
 B的反馈phase：0空闲、1普通导航、2过洞（含模式/折叠/展开确认）、3人工占用。决策可从`Ports::nav_phase()`读取；现有Guard依赖这类执行事实禁火，下一轮修改应保留对应安全事实。B只向决策报告成功或取消，不让决策接管折叠、洞内阶段或底层速度。
 
-## 4. 调用 C：目标与开火意图
+## 4. 调用 C：目标、开火与水平预瞄角流
 
 ```text
-safe.target_type / target_id / fire_allowed / free_fire
-→ SubmitAimIntent
+离散意图（低频变更，带回执）：
+safe.target_type (0无 / 1机器人 / 2前哨) / target_id / fire_allowed / free_fire
+→ SubmitRlDecision / fixed_opening / 安全门控
 → Ports::aim_set(type, id, fire, free_fire)
 → 长期AimClient按四字段去重，内容变化生成新request_id
-→ /aim_executor/intent（AimCommand）
-→ C缓存最新命令，20 ms重复/aim_executor/command
-→ 自瞄回/aim_executor/receipt（AimReceipt，只有request_id）
-→ C匹配当前编号后立即停止发送
-→ Main的ReportAimReceipt发布一次/aim_executor/result
-→ AimClient关联并缓存匹配结果
+→ /aim_executor/intent → C缓存并 20 ms 重传 /aim_executor/command → 自瞄回执 /aim_executor/receipt → /aim_executor/result
+
+高频水平预瞄流（2026-12-06 已定，仅 target_yaw，无回执只认最新帧）：
+RobotTrackEstimator(FRESH / COASTING 敌车位置) + 前哨坐标
+→ GimbalCueSolver（经硬安全门控）→ /aim_executor/cue → 独立 UDP 自瞄桥 autoaim_bridge_node → 本地自瞄
+→ 本地自瞄在视觉未捕获时执行 CUE_SLEW → 到位保持 1.0 s → ±15° 同格式扫视；视觉捕获后 5 ms 内无缝接管
 ```
 
-`SubmitAimIntent`始终RUNNING，是为每帧读取新意图，并不等待回执；如果在当前Parallel中返回SUCCESS，后续tick会被跳过。AimClient只在四字段内容变化时生成新编号；同内容不重复发布已提交意图。未发现订阅者时保留待提交状态，后续`aim_set`再尝试发送。
+生产树由 `SubmitRlDecision`（以及毁站前的 `fixed_opening`、硬安全门控）直接调用 `Ports::aim_set`，`SubmitAimIntent` 仅用于独立联调测试（返回 `SUCCESS`）。`AimClient`只在四字段内容变化时生成新编号；同内容不重复发布已提交意图。未发现订阅者时保留待提交状态，后续`aim_set`再尝试发送。
 
-C收到新编号后替换当前命令；重复当前编号不重启已完成流程；不匹配的receipt忽略。收到匹配receipt即停止定时发送，结果发布需等C子树下一次tick。没有匹配receipt就一直重传，不产生失败、超时或置信度分支。
+**固定开局（`fixed_opening`）自瞄调用规则（2026-12-06 已定）**：前往 `153` 及低血/低弹恢复途中（非过洞、未折叠、活着有弹）下发 `(0,0,fire=true,free_fire=true)` 且 `cue.valid=false` 由自瞄遇敌自主自卫；进洞/折叠立刻由优先级 1 撤火；到达 `153` 且敌方前哨可打时切为 `(target_type=2, target_id=1, fire=true, free_fire=false)` 并同步输出敌方前哨预瞄流 `aim_cue`。
+
+**`free_fire` 与视觉回传（2026-12-06 已定）**：只要 `allowed_targets`（`FRESH / COASTING / 相机跟踪`，剔除无敌 `2/3` 及对方装配/补给区未知敌重装）为空且满足基础开火前提，即允许 RL 选 `free_fire=true`（不再卡死在 `radar_state == kRadarLost`）。自瞄回传 `/sentry/aim_targets` 导出 `TrackSet` 最多 5 个视觉跟踪目标及当前云台绝对偏航角 `gimbal_yaw`（`rad`, `[-π, π]`），统一方位角为相对云台光轴前向 `0`、左正右负 `atan2(-x, y)`，不捎带枪口热量（热量直走 `sentry_ref → /referee/state`）；`aim_cue` 仅发 `(request_id, valid, target_yaw)`，不传俯仰角。此外，决策 `CombatSpinController` 复用现有裁判/视觉信号与无超时缓存的 `/chassis_mode`，20 Hz 发布 `/sentry/spin_omega`（`std_msgs/Float32`）给导航栈合成 `(vx, vy, ω)`。
+
+C收到新编号后替换当前命令；重复当前编号不重启已完成流程，若已上报过终态回执则补发一次 `/aim_executor/result`（对齐 A 的幂等重放契约）；不匹配的receipt忽略。收到匹配receipt即停止定时发送，结果发布需等C进程树下一次tick。没有匹配receipt就一直重传，不产生失败、超时或置信度分支。
 
 结果读取入口是`ros_ports->aim_client()->result()`，返回`optional<AimReceipt>`；新内容提交会清空旧缓存，旧编号结果不能完成新命令。`/result`与客户端缓存是同一条反馈链的发布端和接收端，当前没有根黑板`aim_results`键，也没有把该回执用于任务完成判定。
 
@@ -130,14 +135,16 @@ C收到新编号后替换当前命令；重复当前编号不重启已完成流�
 | 场景 | A | B | C |
 |---|---|---|---|
 | 仅halt或重建Decision | 已发布请求继续，未发布旧代请求丢弃；旧代结果只释放槽 | 导航及当前洞继续，长期客户端不取消goal | 当前命令及重传继续，同内容保留编号 |
-| 新Decision产生不同动作 | 仍须遵守每槽在途约束与新请求节拍 | 新点/路线替换目标，B决定洞中/人工交接时机 | 四字段变化生成新编号并替换当前命令 |
-| 显式进入Standby | 比赛阶段4时不生成新采购、既有请求继续；非比赛阶段按上述规则清理并停发 | Standby本身不调用nav_clear；比赛状态由B自行处理 | 下位机明确报告`referee_alive=false`且`game_progress=4`时提交`(0,0,true,true)`，其余提交`(0,0,false,false)`，由C完成送达 |
+| 新Decision产生不同动作 | 仍须遵守每槽在途约束与新请求节拍 | 新点/路线替换目标，B决定洞中/人工交接时机 | 四字段变化生成新编号并替换当前命令，预瞄流平滑切换 |
+| 触发优先级1硬撤火（非赛/阵亡/过洞折叠/未收裁判） | 非比赛阶段按上述规则清理并停发；过洞/阵亡期间既有A继续 | 保持原行为 | **必须绕过静默 PausePolicy**，显式提交 `(0,0,false,false)` 且置 `cue.valid=false` |
+| 触发优先级2（断联 `referee_alive=false && game_progress=4` 或操作手接管 `nav_phase=3` 且可开火） | 断联时按A现有逻辑处理 | 人工或既有导航继续 | 显式提交 `(0,0,true,true)` 且置 `cue.valid=false`，交由自瞄自主开火自卫（一进洞/折叠立即切回优先级1撤火） |
+| 软暂停（`PausePolicy`，缺新鲜RL动作等） | 不产生新请求，既有请求继续 | 不调用 `nav_clear`，保留在途导航 | B/A 不打断，C 按当时安全优先级维持或撤火 |
 | 显式`nav_clear()` | 不受影响 | 取消调用方自己的目标，不发送速度命令 | 不受影响 |
-| 决策tick抛异常 | 主树停止推进，A已发请求仍由节点处理 | 当前异常处理显式调用nav_clear | 当前异常处理显式提交禁火；C定时器仍处理命令，主树停止期间不推进结果上报 |
+| 决策tick抛异常 | 主树停止推进，A已发请求仍由节点处理 | `main.cpp` 停定时器并 `haltTree` | 已显式撤火 `(0,0,false,false)`、置 `cue.valid=false` 及 `spin_omega=0` |
 
 `DecisionTreeHost`只替换局部树和局部黑板；Context、PlanState、帧序号、采购节拍、RosPorts、RefereeClient、AimClient及执行器实例长期保留。旧RL输出在重建时作废。以上是进程内重建保证，不能推定进程重启有持久恢复。
 
-Standby的裁判死亡例外直接交出目标选择和开火权，不等待导航到点、不增加过洞或折叠门控。未收到裁判数据、被实车仿真数据源守卫拦截，以及其他比赛阶段仍禁火；正常比赛的Guard规则不变。该判断只在决策侧执行，不改变A/B/C消息或执行器。
+原 `Standby` 节点已从行为树删除；上述三级开火安全优先级（优先级 1 硬撤火 > 优先级 2 断联/人工自主自卫 > 优先级 3 正常控制）只在决策侧执行，不改变现有 A/B 消息或执行器。
 
 ## 6. 下一轮修改决策时的入口
 
@@ -150,7 +157,7 @@ Standby的裁判死亡例外直接交出目标选择和开火权，不等待导�
 | B任务保持、结束和完整路线 | `SubmitRlDecision`的B字段及既有nav端口 | 使用点ID/途经点ID，显式取消，不接管洞内流程 |
 | C目标、自由选择和许可开火 | `SubmitRlDecision`的C字段及既有aim端口 | 命令送达与战斗结果分开，重传继续归C |
 
-先确定任务输入、输出、保持/结束/抢占、结果消费，再修改模型接线。主动姿态、LOCAL_AMMO、完整路线与任务反馈仍属于决策待接入业务；只保留完整RL，保底、半RL及多模式仲裁不再实现，算法研究不自动构成实现或训练授权。转接桥与A/B代码、接口、执行树、运行配置继续受根目录AGENTS约束。
+先确定任务输入、输出、保持/结束/抢占、结果消费，再实施源码改造。后续待接入业务重点为：A 采购/姿态终态结果消费，以及按 [总设计方案](gimbal_cue_and_track_estimator_design_20261206.md) 落地三段卡尔曼轨迹、RL I/O v2、三级安全撤火与云台粗指向预瞄。只保留完整RL，保底、半RL及多模式仲裁不再实现，算法研究不自动构成实现或训练授权。转接桥与A/B代码、接口、执行树、运行配置继续受根目录 [AGENTS.md](../AGENTS.md) 约束。
 
 代码定位：上述相对源码入口均位于`src/sentry_decide/`；消息位于`src/rm2027_interfaces/`。本次说明据代码核对，没有修改执行器。
 

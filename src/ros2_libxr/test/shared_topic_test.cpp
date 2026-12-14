@@ -78,5 +78,16 @@ int main()
   bool rejected = false;
   try { SharedTopicParser too_small(0); } catch (const std::invalid_argument &) { rejected = true; }
   check(rejected, "small parser buffer rejected");
+  const auto bad_before_reset = parser.frames_bad();
+  parser.push(golden.data(), 10);
+  parser.reset();
+  parser.set_handler([&](const SharedTopicParser::Frame & f) {
+    check(f.payload_len == 3 && std::equal(payload.begin(), payload.end(), f.payload),
+          "clean frame after reset");
+    ++count;
+  });
+  parser.push(golden.data(), golden.size());
+  check(count == 5 && parser.frames_bad() == bad_before_reset,
+        "reset clears partial frame without counting bad frames");
   std::cout << "PASS native LibXR golden bytes, LE24/LE48, split/coalesced frames, CRC/version/resync\n";
 }

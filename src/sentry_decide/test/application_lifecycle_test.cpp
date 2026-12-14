@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -22,12 +23,11 @@ int main(int argc, char** argv)
   {
     auto node = std::make_shared<rclcpp::Node>("application_lifecycle_test");
     auto executor_a = std::make_shared<RefereeExecutor>(rclcpp::NodeOptions().parameter_overrides({rclcpp::Parameter("own_team", "red")}));
-    auto executor_c = std::make_shared<AimExecutor>();
     auto client = std::make_shared<RefereeClient>(*node);
     auto context = std::make_shared<Context>();
     BT::BehaviorTreeFactory factory;
     register_nodes(factory, context);
-    register_application_nodes(factory, context, client, executor_c);
+    register_application_nodes(factory, context, client);
     factory.registerBehaviorTreeFromFile(SENTRY_MAIN_TREE_FILE);
     // The exact permanent production application surrounds a minimal decision
     // probe, so the test isolates lifecycle from tactical policy/physical IO.
@@ -52,6 +52,11 @@ int main(int argc, char** argv)
     auto root = host->root_blackboard();
     auto pub = node->create_publisher<rm2027_interfaces::msg::RefereeSummary>("/referee/summary", 1);
     std::vector<RefereeClient::Intent> intents;
+    auto unique_intent_ids = [&]() {
+      std::set<std::uint64_t> ids;
+      for (const auto& intent : intents) ids.insert(intent.request_id);
+      return ids;
+    };
     std::vector<rm2027_interfaces::msg::SentryCommand> commands;
     auto intent_sub = node->create_subscription<RefereeClient::Intent>("/referee/intent", 10,
         [&](RefereeClient::Intent::ConstSharedPtr value) { intents.push_back(*value); });
@@ -60,7 +65,6 @@ int main(int argc, char** argv)
     rclcpp::executors::SingleThreadedExecutor ros;
     ros.add_node(node);
     ros.add_node(executor_a);
-    ros.add_node(executor_c);
     auto pump = [&](int milliseconds) {
       auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
       do {
@@ -90,7 +94,7 @@ int main(int argc, char** argv)
           "A keeps sending while decision tree is not ticking");
 
     context->plan.last_point = 7;
-    context->plan.last_kill_count = 5;
+    context->plan.switch_count = 5;
     context->seq = 123;
     context->last_submitted_seq = 42;
     context->rl_valid = true;
@@ -103,21 +107,29 @@ int main(int argc, char** argv)
     check(host->decision_blackboard()->get<std::shared_ptr<Context>>("context") == context &&
               host->decision_blackboard()->get<std::uint64_t>("decision_epoch") == host->epoch(),
           "explicit parent remapping exposes permanent state without inheriting frame actions");
-    check(context->plan.last_point == 7 && context->plan.last_kill_count == 5 && context->seq == 123 &&
+    check(context->plan.last_point == 7 && context->plan.switch_count == 5 && context->seq == 123 &&
               context->last_submitted_seq == 42, "match memory, seq and consumed RL sequence survive");
     check(!context->rl_valid && context->rl_min_seq == 123, "old inference invalidated");
     auto fresh = host->decision_blackboard()->get<Decision>("safe");
     check(!fresh.buy_ammo && !fresh.fire_allowed, "old actions are not inherited");
     check(client->busy() && !client->waiting(), "old submitted request survives but is not a new wait");
     submit = true; pump(50);
-    check(!queued && intents.size() == 1, "new tree cannot duplicate an in-flight purchase");
+    {
+      const auto ids = unique_intent_ids();
+      check(!queued && ids.size() == 1 && ids.count(old_id) == 1,
+            "new tree cannot duplicate an in-flight purchase");
+    }
     summary.exchanged_bullet_times = 301;
     pub->publish(summary); pump(80);
     check(!client->busy() && client->results().empty(), "old result releases busy but never enters new epoch");
     check(root->get<std::vector<RefereeClient::Result>>("referee_results").empty(),
           "old result absent from permanent blackboard's new epoch view");
     submit = true; pump(80);
-    check(queued && *queued > old_id && intents.size() == 2, "IDs keep increasing after rebuild");
+    {
+      const auto ids = unique_intent_ids();
+      check(queued && *queued > old_id && ids.size() == 2 && ids.count(*queued) == 1,
+            "IDs keep increasing after rebuild");
+    }
     check(commands.back().remote_buy_bullet_times == 302, "new request observes completed old purchase");
     pump(1150);
     check(client->results().size() == 1 && client->results()[0].status == RefereeClient::Result::FAILED,

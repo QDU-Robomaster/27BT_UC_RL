@@ -91,10 +91,13 @@ def render(data, recv_count, age_s, stale_warn, width):
     副作用：无（纯函数）。
     """
     if data is None:
+        hint = (
+            "决策层没起来？试试：ros2 run sentry_decide sentry_decide_node "
+            "--ros-args -p own_team:=red -p data_source:=sim -p config_file:=<decision.yaml>"
+        )
         return (f"{BOLD('哨兵接口数据流')}\n"
                 f"  等待 /sentry/iface_status …（收到 {recv_count} 帧）\n"
-                f"  {DIM('决策层没起来？试试：ros2 run sentry_decide sentry_decide '
-                        '--ros-args -p data_source:=sim')}")
+                f"  {DIM(hint)}")
 
     src = data.get("data_source", "?")
     # guard_triggered 由决策层判定：只有实车模式下听到 "sim" 才算危险

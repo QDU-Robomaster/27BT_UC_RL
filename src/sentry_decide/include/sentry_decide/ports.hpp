@@ -45,6 +45,7 @@ struct BasePose
   // 不是底盘/云台物理 yaw，不可用来旋转相机或底盘相对目标；v6 不将它送入 RL。
   double yaw = 0.0;
   uint32_t stamp_ms = 0;   // 该位姿的时间戳，单位 ms（单调时钟）；0 = 未填
+  double stamp_s = -1.0;   // 单调秒接收时刻（优先使用，避免 uint32 溢出）；<0 回退 stamp_ms
   bool valid = false;      // 位姿是否可信；false 时别拿 x/y/yaw 算距离，退化为按 id 选点
 };
 
@@ -57,8 +58,6 @@ struct RefereeSnapshot
   int hp_max = 1;             // 血量上限（点）；默认 1 只是防除零，不是真实上限
   int shots = 0;              // 剩余可发弹数（点）；0 = 打不出去
   int coins = -1;             // 金币/经济，用来买弹买血；-1 = 未知
-  double battery_ratio = -1.0; // 电量比例 0–1；-1 = 未知（TO_FILL：等电控/裁判接口）
-  double power_limit_w = -1.0; // 底盘功率上限；-1 未知
   int enemy_outpost_hp = -1;  // 对方前哨血量，来自裁判 0x0003
   double source_age_ms = 0.0;  // 摘要发布时最旧必需字段的年龄
   int own_outpost_hp = -1;    // 己方前哨血量，-1 未知
@@ -70,6 +69,7 @@ struct RefereeSnapshot
   // 为什么不用发送方的采样时刻：GEN-03 规定"每字段带 local_rx，跨源不比时间戳"，
   // 发送方（仿真/桥/裁判板）的时钟基准与本机无关，直接相减会算出天文数字的年龄。
   uint32_t stamp_ms = 0;
+  double stamp_s = -1.0;      // 单调秒接收时刻（优先使用，避免 uint32 溢出）；<0 回退 stamp_ms
   // 发送方原始采样时刻，单位 ms，仅用于对账/排查延迟，**不参与新鲜度判定**。
   uint32_t source_stamp_ms = 0;
   bool valid = false;         // 整份快照是否有效；false 时上层应退化成保底（规则）决策
@@ -77,23 +77,24 @@ struct RefereeSnapshot
   std::optional<bool> referee_alive;
 };
 
-// 自瞄跟踪输出（对应 target_frame 的 ArmorTrackerTarget 子集）
-// position 在“公开 B 系”：x 向右、y 向前、z 向上；yaw 以前向 0、左转为正
+// 自瞄跟踪输出（对应 TrackSet 目标子集，统一相对云台光轴前向 0、左正右负）
 struct AimTarget
 {
   uint16_t id = 0;            // 装甲号（机器人 ID）
   bool tracking = false;      // 是否正被稳定跟踪；false 时下面几个字段可能是旧值
   double distance_m = 0.0;    // |position|
-  double bearing_body = 0.0;  // B 系方位：atan2(y, x)
+  double bearing_body = 0.0;  // 云台光轴系水平方位角 bearing_gimbal：atan2(-x, y) (rad)
   uint64_t stamp_us = 0;      // image_timestamp_us（曝光时刻）
 };
 
-// 自瞄视角：一帧里最多 5 个候选目标，顺序由自瞄侧给，不一定按距离排。
+// 自瞄视角：一帧里最多 5 个候选目标，顺序由自瞄侧给，不一定按距离排；另带云台当前绝对偏航角。
 struct AimView
 {
   AimTarget targets[5];  // 固定容量 5 的候选目标数组；只读前 count 个
   int count = 0;         // 有效目标个数，取值 0–5；读到 [count, 5) 是默认值
-  bool valid = false;    // 整帧自瞄数据是否有效；false 时整帧丢弃，别用 count
+  bool valid = false;    // 整帧自瞄目标是否有效（至少 1 个目标）
+  double gimbal_yaw = 0.0;     // 当前云台绝对偏航角（rad，[-pi, pi]，零点 +X 左正右负）
+  bool gimbal_yaw_valid = false;
 };
 
 // 折叠状态
@@ -136,14 +137,6 @@ public:
   // 返回值：BasePose — x/y 单位 m，yaw 单位 rad；先看 valid 再用
   // 副作用：无（只读）
   virtual BasePose base_pose() = 0;
-  // 读云台相对底盘的偏角。
-  // 参数：无
-  // 返回值：double — 偏角，单位 rad，语义是"云台朝向 - 底盘朝向"，左转为正
-  // 副作用：无（只读）
-  // 用于过洞对正时判断云台是否已摆正（decision.yaml 的 gimbal_zero_offset 就是零位）。
-  // v6 的 RL 观测不发布此角度；导航虚拟 yaw 也不表示底盘或云台朝向。
-  // 决策层从不据此下发云台角——瞄哪个目标由自瞄/云台组决定。
-  virtual double gimbal_relative() = 0;  // 云台相对底盘偏角（rad）
 
   // 云台归自瞄控制，决策层不下发云台指令
 
@@ -195,11 +188,6 @@ public:
   // 返回值：double — 单位 ms；0 = 刚更新（默认实现未接线时恒 0）
   // 副作用：无（只读）
   virtual double radar_age_ms() { return 0.0; }
-  // 雷达按对方灯条判定的累计击杀数（TO_FILL：雷达侧接口未接，返回 -1 = 未知）
-  // 参数：无
-  // 返回值：int — 击杀数，单位"个"；-1 = 未知（绝不能当成 0 次击杀）
-  // 副作用：无（只读）
-  virtual int kills() { return -1; }
   // Optional truth/radar inputs. Missing values remain unknown; ingest before
   // computing combat distances and masks (same path in training and deployment).
   // 读雷达给出的敌方列表（固定 5 槽，下标就是槽位，不是排名）。
@@ -209,16 +197,6 @@ public:
   // 副作用：无（只读）；训练与实车走同一条路，调用方统一从这里灌数据
   virtual std::array<Observation::Enemy, 5> radar_enemies() { return {}; }
   virtual RadarTeamState radar_team_state() { return {}; }
-  // 读雷达给出的队友列表（固定 5 槽）。
-  // 参数：无
-  // 返回值：std::array<Observation::Mate, 5> — 含 alive/known/rel（相对位置，单位 m）/lane
-  // 副作用：无（只读）
-  virtual std::array<Observation::Mate, 5> radar_mates() { return {}; }
-  // 读两块前哨的状态（下标 0 = 己方，1 = 对方）。
-  // 参数：无
-  // 返回值：std::array<Observation::Outpost, 2> — 含 owner/hp/control/alive/known
-  // 副作用：无（只读）
-  virtual std::array<Observation::Outpost, 2> radar_outposts() { return {}; }
   // 读己方基地血量。
   // 参数：无
   // 返回值：double — 血量点数；-1 = 未知
@@ -240,11 +218,23 @@ public:
   // 返回值：无
   // 副作用：改写自瞄当前目标，云台会转过去甚至立刻打弹
   virtual void aim_set(uint8_t type, uint16_t id, bool fire, bool free_fire) = 0;
+  // 下发水平粗指向预瞄（高频流，仅 target_yaw，无俯仰角）
+  virtual void aim_cue_set(uint64_t request_id, bool valid, double target_yaw)
+  {
+    (void)request_id;
+    (void)valid;
+    (void)target_yaw;
+  }
+  virtual uint64_t aim_request_id() { return 0; }
   // 读自瞄当前看到的目标。
   // 参数：无
   // 返回值：AimView — 最多 5 个候选目标 + count + valid
   // 副作用：无（只读）
   virtual AimView aim_view() = 0;
+  // 只读缓存底盘模式（0 RELAX / 1 INDEPENDENT / 2 ROTOR / 3 FOLLOW，未知 -1，无超时）
+  virtual int chassis_mode() { return -1; }
+  // 发布交战底盘自转期望角速度（rad/s，20 Hz 给导航合成 (vx, vy, omega)）
+  virtual void spin_omega_set(float omega_rad_s) { (void)omega_rad_s; }
   virtual TacticalState tactical_state() { return {}; }
   virtual double aim_age_ms() { return -1.0; }
 
@@ -269,9 +259,6 @@ public:
   // 返回零位姿（valid=false 的默认值）。
   // 参数：无；返回值：BasePose{}；副作用：无
   BasePose base_pose() override { return BasePose{}; }
-  // 返回 0 偏角。
-  // 参数：无；返回值：0.0 rad；副作用：无
-  double gimbal_relative() override { return 0.0; }
 
   // 不买弹：恒 false。
   // 参数：rounds（不使用）；返回值：false；副作用：无
@@ -318,7 +305,6 @@ public:
   GoalState goal = kGoalIdle;  // 模拟导航状态，nav_state() 返回它；默认空闲
   double goal_set_s = 0.0;     // 最近一次下发导航目标的时刻，单位 s（auto_arrive_s 用）
   double auto_arrive_s = 0.0;  // >0 时表示"下发后这么多秒自动到达"；0 = 永远 running
-  double gimbal_rel = 0.0;     // 云台相对底盘偏角，单位 rad；gimbal_relative() 返回它
   int fold = kFoldUnfolded;    // 折叠状态，取值同 FoldState；默认"已展开"
   int buy_count = 0;         // 买弹次数（调试用）
   int buy_rounds = 0;        // 累计买弹发数
@@ -333,6 +319,13 @@ public:
   int goal_count = 0;        // nav_submit 实际生效（非重复）的累计次数
   int cancel_count = 0;      // nav_clear 被调用的累计次数
   int phase = kNavPhaseIdle; // nav_phase() 返回它；测试里手动设
+  uint64_t cue_request_id = 0;
+  bool cue_valid = false;
+  double cue_target_yaw = 0.0;
+  int cue_count = 0;
+  int chassis_mode_val = 2;
+  float last_spin_omega = 0.0f;
+  int spin_count = 0;
 
   // 记录提交的目标并进入 running，等于"假装 B 收下了"。同一目标重复提交是空操作。
   void nav_submit(int target_point_id, const std::vector<int>& route_point_ids) override
@@ -366,9 +359,6 @@ public:
   // 返回注入的位姿。
   // 参数：无；返回值：pose；副作用：无（只读）
   BasePose base_pose() override { return pose; }
-  // 返回注入的云台偏角。
-  // 参数：无；返回值：gimbal_rel，单位 rad；副作用：无（只读）
-  double gimbal_relative() override { return gimbal_rel; }
 
   // 假装买弹成功并记账。
   // 参数：rounds — 买的发数，单位"发"，可以是负数（测试里解约）
@@ -422,9 +412,23 @@ public:
     last_aim_fire = fire;
     last_aim_free = free_fire;
   }
+  void aim_cue_set(uint64_t request_id, bool valid, double target_yaw) override
+  {
+    cue_request_id = request_id;
+    cue_valid = valid;
+    cue_target_yaw = target_yaw;
+    ++cue_count;
+  }
+  uint64_t aim_request_id() override { return cue_request_id; }
   // 返回注入的自瞄视角。
   // 参数：无；返回值：aim；副作用：无（只读）
   AimView aim_view() override { return aim; }
+  int chassis_mode() override { return chassis_mode_val; }
+  void spin_omega_set(float omega_rad_s) override
+  {
+    last_spin_omega = omega_rad_s;
+    ++spin_count;
+  }
   TacticalState tactical_state() override { return tactical; }
 
   // 返回可手动推进的模拟时钟。

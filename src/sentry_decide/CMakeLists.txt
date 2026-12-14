@@ -22,7 +22,13 @@ find_package(ament_index_cpp REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 # 纯逻辑库：不依赖 ROS，训练环境也可以直接链接
-add_library(sentry_decide_core src/core.cpp src/observation_wire.cpp src/rl_action.cpp)
+add_library(sentry_decide_core
+  src/core.cpp
+  src/observation_wire.cpp
+  src/rl_action.cpp
+  src/track_estimator.cpp
+  src/gimbal_cue.cpp
+  src/combat_spin.cpp)
 target_include_directories(sentry_decide_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -64,7 +70,7 @@ add_library(sentry_decide_ros src/ports_adapter.cpp)
 target_link_libraries(sentry_decide_ros sentry_decide_core sentry_referee_client sentry_navigation_core sentry_aim_executor)
 ament_target_dependencies(sentry_decide_ros rclcpp rclcpp_action std_msgs geometry_msgs nav_msgs rm2027_interfaces)
 
-# A 常驻执行器：由统一程序长期持有，另提供独立调试入口。
+# A 常驻执行器：独立进程 referee_executor_node。
 add_library(sentry_referee_executor src/referee_executor.cpp src/referee_state.cpp)
 target_include_directories(sentry_referee_executor PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -93,7 +99,6 @@ target_link_libraries(sentry_decide_node
   sentry_decide_core
   sentry_decide_config
   sentry_decide_ros
-  sentry_referee_executor
   behaviortree_cpp::behaviortree_cpp)
 ament_target_dependencies(sentry_decide_node rclcpp std_msgs std_srvs ament_index_cpp rm2027_interfaces)
 
@@ -108,6 +113,7 @@ install(TARGETS sentry_decide_core sentry_decide_config sentry_navigation_core s
 install(TARGETS sentry_decide_node referee_executor_node navigation_executor_node aim_executor_node RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY trees config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(FILES NAVIGATION_EXECUTOR_PLAN.md DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY tools DESTINATION share/${PROJECT_NAME})
 
@@ -132,7 +138,8 @@ if(BUILD_TESTING)
   add_executable(sentry_aim_executor_tests test/aim_executor_test.cpp)
   target_link_libraries(sentry_aim_executor_tests sentry_decide_bt sentry_decide_ros)
   target_compile_definitions(sentry_aim_executor_tests PRIVATE
-    SENTRY_MAIN_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/main.xml")
+    SENTRY_MAIN_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/main.xml"
+    SENTRY_AIM_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/aim_executor.xml")
   add_test(NAME aim_executor_test COMMAND sentry_aim_executor_tests)
   set_tests_properties(aim_executor_test PROPERTIES TIMEOUT 20
     ENVIRONMENT "ROS_DOMAIN_ID=195;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
@@ -149,17 +156,29 @@ if(BUILD_TESTING)
   set_tests_properties(referee_executor_integration_test PROPERTIES TIMEOUT 20
     ENVIRONMENT "ROS_DOMAIN_ID=198;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
   add_test(NAME decision_node_integration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/node_integration_test.py $<TARGET_FILE:sentry_decide_node>)
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/node_integration_test.py
+    $<TARGET_FILE:sentry_decide_node> $<TARGET_FILE:referee_executor_node> $<TARGET_FILE:aim_executor_node>)
   set_tests_properties(decision_node_integration_test PROPERTIES TIMEOUT 35)
   add_test(NAME coordinate_chain_integration_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test/coordinate_chain_integration_test.py
-    $<TARGET_FILE:sentry_decide_node> $<TARGET_FILE:navigation_executor_node>)
+    $<TARGET_FILE:sentry_decide_node> $<TARGET_FILE:navigation_executor_node> $<TARGET_FILE:referee_executor_node>)
   set_tests_properties(coordinate_chain_integration_test PROPERTIES TIMEOUT 45
     ENVIRONMENT "ROS_DOMAIN_ID=194;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
   add_test(NAME map_calibration_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test/map_calibration_test.py)
   add_test(NAME inference_contract_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/inference_contract_test.py)
   add_test(NAME hrl_runtime_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hrl_runtime_test.py)
+  execute_process(COMMAND ${Python3_EXECUTABLE} -c "import torch"
+    RESULT_VARIABLE _SENTRY_HAS_TORCH OUTPUT_QUIET ERROR_QUIET)
+  if(_SENTRY_HAS_TORCH EQUAL 0)
+    add_test(NAME hrl_torch_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test/hrl_torch_test.py)
+    set_tests_properties(hrl_torch_test PROPERTIES TIMEOUT 30)
+    add_test(NAME hrl_inference_integration_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test/hrl_inference_integration_test.py)
+    set_tests_properties(hrl_inference_integration_test PROPERTIES TIMEOUT 45
+      ENVIRONMENT "ROS_DOMAIN_ID=193;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
+  endif()
   add_executable(sentry_decide_ports_tests test/ports_regression_test.cpp)
   target_link_libraries(sentry_decide_ports_tests sentry_decide_ros sentry_referee_executor)
   ament_target_dependencies(sentry_decide_ports_tests rclcpp std_msgs nav_msgs geometry_msgs rm2027_interfaces)
@@ -179,6 +198,10 @@ if(BUILD_TESTING)
   target_link_libraries(sentry_decide_tests sentry_decide_core sentry_decide_bt
     behaviortree_cpp::behaviortree_cpp)
   add_test(NAME sentry_decide_core_test COMMAND sentry_decide_tests)
+
+  add_executable(sentry_track_cue_spin_tests test/track_cue_spin_test.cpp)
+  target_link_libraries(sentry_track_cue_spin_tests sentry_decide_core)
+  add_test(NAME sentry_track_cue_spin_test COMMAND sentry_track_cue_spin_tests)
 
   add_executable(sentry_decide_config_tests test/config_test.cpp)
   target_link_libraries(sentry_decide_config_tests sentry_decide_config)
@@ -201,7 +224,8 @@ if(BUILD_TESTING)
   add_test(NAME navigation_executor_integration_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/test/navigation_executor_integration_test.py
     $<TARGET_FILE:navigation_executor_node>)
-  set_tests_properties(navigation_executor_integration_test PROPERTIES TIMEOUT 40)
+  set_tests_properties(navigation_executor_integration_test PROPERTIES TIMEOUT 40
+    ENVIRONMENT "ROS_DOMAIN_ID=191;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
 endif()
 
 ament_package()

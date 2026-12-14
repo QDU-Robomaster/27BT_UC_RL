@@ -95,8 +95,18 @@ class TorchPairTests(unittest.TestCase):
             # Independent pair loads preserve same-input logits/value exactly.
             other=rt.TorchScriptPair(root,POINTS)
             np.testing.assert_array_equal(other.manager(x)[0],logits)
+            # Audited training-side preprocessing_fingerprint loads identically, while unknown fingerprints fail.
+            metadata=json.loads((root/'manifest.json').read_text())
+            metadata['input_provenance']['preprocessing_fingerprint']='630f8640115f64418c874f5062c64599aad4aa02d3c189e5b9693d01c18a7c4a'
+            (root/'manifest.json').write_text(json.dumps(metadata))
+            trainer_pair=rt.TorchScriptPair(root,POINTS)
+            np.testing.assert_array_equal(trainer_pair.manager(x)[0],logits)
+            metadata['input_provenance']['preprocessing_fingerprint']='0'*64
+            (root/'manifest.json').write_text(json.dumps(metadata))
+            with self.assertRaises(ValueError):rt.TorchScriptPair(root,POINTS)
             # Guard against mismatched pair metadata and bytes.
-            metadata=json.loads((root/'manifest.json').read_text());metadata['dtype']='float32'
+            metadata=write_pair(root)
+            metadata['dtype']='float32'
             (root/'manifest.json').write_text(json.dumps(metadata))
             with self.assertRaises(ValueError):rt.TorchScriptPair(root,POINTS)
             metadata['dtype']='float64';(root/'manifest.json').write_text(json.dumps(metadata))

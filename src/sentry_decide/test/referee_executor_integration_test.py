@@ -204,6 +204,16 @@ def main():
         wait_for(lambda: len(commands) > mark)
         assert commands[-1].buy_bullet_num == commands[-1].remote_buy_bullet_times == commands[-1].remote_buy_hp_times == 0
         assert commands[-1].state == 3
+        # current_state == 0 with posture_strengthened=True must encode state=0, never 3
+        summary.current_state = 0
+        summary.posture_strengthened = True
+        mark_zero = len(commands)
+        observe()
+        wait_for(lambda: len(commands) > mark_zero)
+        assert commands[-1].state == 0, f'expected state=0 for unknown current_state, got {commands[-1].state}'
+        summary.current_state = 3
+        summary.posture_strengthened = False
+        observe()
         intent_pub.publish(RefereeIntent(request_id=13, operation=RefereeIntent.REMOTE_HP))
         wait_for(lambda: commands[-1].remote_buy_hp_times == 1)
         intent_pub.publish(RefereeIntent(request_id=8, operation=RefereeIntent.REMOTE_HP))

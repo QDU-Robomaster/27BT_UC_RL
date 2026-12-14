@@ -197,5 +197,11 @@ void operator_release(OperatorState& st)
   st.pending.reset();
 }
 
+void operator_clear_last(OperatorState& st)
+{
+  st.has_last = false;
+  st.last = Vec2{};
+}
+
 }  // namespace nav
 }  // namespace sentry_decide

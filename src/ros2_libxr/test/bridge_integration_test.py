@@ -2,12 +2,16 @@
 """新架构桥集成测试：伪终端上模拟下位机。
 
 验证：
-  sentry_ref → /referee/summary 全字段搬运（全部为具名业务字段）
-  fold_state → /fold_state
-  /ref_tx  → 4 条串口哨兵指令话题（一字段一帧）
+  sentry_ref → /referee/summary 全字段搬运（全部为具名业务字段，含 NaN 坐标透传）
+  fold_state → /fold_state（含非法值 >4 拦截）
+  /ref_tx  → 4 条串口哨兵指令话题（一字段一帧，含越界 sentry_state 拦截）
   /fold_cmd → fold_cmd；非法值（>2）不下发
+  chassis_mode ↔ /chassis_mode, /chassis_mode_cmd（双向 0..3 及非法值拦截）
 """
 import os
+os.environ.setdefault('ROS_DOMAIN_ID', '191')
+os.environ.setdefault('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+
 import math
 import pty
 import struct
@@ -89,7 +93,7 @@ class Parser:
                 self.buf = self.buf[i:]
                 return
             frame = self.buf[i:i + 17 + n]
-            if crc8(frame[:-1]) == frame[-1] and crc8(head[:15]) == head[15]:
+            if head[14] == 0x01 and crc8(frame[:-1]) == frame[-1] and crc8(head[:15]) == head[15]:
                 self.frames.append((int.from_bytes(head[4:8], 'little'),
                                     frame[16:16 + n]))
             self.buf = self.buf[i + 17 + n:]
@@ -236,9 +240,19 @@ def assert_summary(message, expected):
     for name, value in expected.items():
         actual = getattr(message, name)
         if isinstance(value, tuple):
-            assert list(actual) == list(value), (name, actual, value)
+            assert len(actual) == len(value), (name, actual, value)
+            for a, v in zip(actual, value):
+                if isinstance(v, float) and math.isnan(v):
+                    assert math.isnan(a), (name, actual, value)
+                elif isinstance(v, float):
+                    assert math.isclose(a, v, abs_tol=1e-6), (name, actual, value)
+                else:
+                    assert a == v, (name, actual, value)
         elif isinstance(value, float):
-            assert math.isclose(actual, value, abs_tol=1e-6), (name, actual, value)
+            if math.isnan(value):
+                assert math.isnan(actual), (name, actual, value)
+            else:
+                assert math.isclose(actual, value, abs_tol=1e-6), (name, actual, value)
         else:
             assert actual == value, (name, actual, value)
 
@@ -263,7 +277,8 @@ def main():
 
     proc = subprocess.Popen(
         [str(exe), '--ros-args', '-p', f'port:={os.ttyname(slave)}'],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=os.environ.copy())
 
     def spin(seconds):
         end = time.monotonic() + seconds
@@ -274,8 +289,29 @@ def main():
             except BlockingIOError:
                 pass
 
+    def wait_until(predicate, timeout, label):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if predicate():
+                return
+            spin(0.02)
+        assert predicate(), f'timeout waiting for {label}'
+
     try:
-        spin(0.5)
+        wait_until(
+            lambda: (
+                proc.poll() is None
+                and node.count_publishers('/referee/summary') >= 1
+                and node.count_publishers('/fold_state') >= 1
+                and node.count_publishers('/chassis_mode') >= 1
+                and ref_tx_pub.get_subscription_count() >= 1
+                and fold_cmd_pub.get_subscription_count() >= 1
+                and mode_pub.get_subscription_count() >= 1
+            ),
+            5.0,
+            'bridge DDS discovery',
+        )
+        spin(0.1)
         assert proc.poll() is None, 'bridge died'
 
         payload, expected = build_pack()
@@ -283,7 +319,7 @@ def main():
         assert payload[-11:-8] == bytes([7, 2, 0])
         os.write(master, encode('sentry_ref', payload))
         os.write(master, encode('fold_state', bytes([3])))
-        spin(0.5)
+        wait_until(lambda: bool(summaries) and bool(folds), 2.0, 'initial downlink')
         assert summaries, 'no /referee/summary received'
         assert_summary(summaries[-1], expected)
 
@@ -327,6 +363,22 @@ def main():
         assert_summary(summaries[-1], expected)
 
         assert folds and folds[-1].data == 3, 'no /fold_state'
+        previous_folds = len(folds)
+        os.write(master, encode('fold_state', bytes([5])))
+        spin(0.2)
+        assert len(folds) == previous_folds, 'invalid fold_state=5 accepted'
+
+        # NaN 坐标应原样透传至 /referee/summary
+        nan = float('nan')
+        payload, expected = build_pack({
+            'heavy_x': nan,
+            'enemy_x': (nan, 2.5, nan, 27.0),
+        })
+        previous = len(summaries)
+        os.write(master, encode('sentry_ref', payload))
+        spin(0.3)
+        assert len(summaries) == previous + 1
+        assert_summary(summaries[-1], expected)
 
         # 上行：一条 /ref_tx → 4 帧串口话题
         parser.frames.clear()
@@ -334,12 +386,26 @@ def main():
                                          remote_buy_bullet_times=301,
                                          remote_buy_hp_times=514,
                                          state=2))
-        spin(0.5)
+        wait_until(lambda: len(parser.frames) >= 4, 2.0, 'initial /ref_tx uplink')
         got = {crc: payload for crc, payload in parser.frames}
         assert got.get(topic_crc('sentry_buy_bullet_num')) == struct.pack('<H', 100)
         assert got.get(topic_crc('sentry_remote_buy_bullet_times')) == struct.pack('<H', 301)
         assert got.get(topic_crc('sentry_remote_buy_hp_times')) == struct.pack('<H', 514)
         assert got.get(topic_crc('sentry_state')) == bytes([2])
+
+        # 越界 sentry_state (0 / 7) 仅跳过 sentry_state，其余购买字段照常下发
+        for bad_state in (0, 7):
+            parser.frames.clear()
+            ref_tx_pub.publish(SentryCommand(buy_bullet_num=120,
+                                             remote_buy_bullet_times=302,
+                                             remote_buy_hp_times=515,
+                                             state=bad_state))
+            spin(0.3)
+            got = {crc: payload for crc, payload in parser.frames}
+            assert got.get(topic_crc('sentry_buy_bullet_num')) == struct.pack('<H', 120)
+            assert got.get(topic_crc('sentry_remote_buy_bullet_times')) == struct.pack('<H', 302)
+            assert got.get(topic_crc('sentry_remote_buy_hp_times')) == struct.pack('<H', 515)
+            assert topic_crc('sentry_state') not in got, f'invalid sentry_state={bad_state} sent'
 
         # fold_cmd 合法值下发、非法值拦截
         parser.frames.clear()
@@ -371,8 +437,8 @@ def main():
         spin(0.2)
         assert not parser.frames and len(modes) == previous
 
-        print('PASS: bridge pure mapping (sentry_ref/fold_state downlink, '
-              'ref_tx/fold_cmd uplink)')
+        print('PASS: bridge pure mapping (sentry_ref/fold_state/chassis_mode downlink, '
+              'ref_tx/fold_cmd/chassis_mode uplink)')
     finally:
         if proc.poll() is None:
             proc.terminate()

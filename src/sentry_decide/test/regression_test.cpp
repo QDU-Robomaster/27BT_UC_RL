@@ -12,22 +12,24 @@ int main() {
     Observation o;
     o.seq=42; o.stamp_ms=1000; o.alive=true; o.hp=100; o.hp_max=400; o.shots=20;
     o.coins=500; o.pose_valid=true; o.pos={10,20}; o.t_match_s=120;
+    o.navigation_phase=1; o.fold_state=4; o.dist_home=-1.0;
     o.tactical.out_of_combat=1; o.tactical.exchangeable=100;
     o.tactical.remote_ammo_times=0; o.tactical.remote_hp_times=0;
     o.tactical.mates_known=true; o.tactical.mate_position_known[0]=true; o.tactical.mate_pos[0]={13,24};
     o.tactical.mate_hp[0]=300;
-    o.enemies[0].known=true; o.enemies[0].visible=true; o.enemies[0].rel={11,22};
+    o.enemies[0].known=true; o.enemies[0].visible=true; o.enemies[0].track_state=kTrackFresh; o.enemies[0].age_s=0.0;
+    o.enemies[0].rel={11,22}; o.enemies[0].vel={0.5,-0.25}; o.enemies[0].hp=280; o.enemies[0].major_status=0;
     o.tactical.total_damage_ally=4294967295.; o.tactical.total_damage_enemy=4294967294.;
     o.tactical.self_weapon_heat_known=true; o.tactical.self_17mm_heat_ratio=1.25;
     auto v=observation_wire(o);
-    check(v[23]==4294967295. && v[24]==4294967294., "uint32 damage precision preserved without normalization");
-    check(v[103]==1 && v[104]==1.25, "heat ratio definition permits values above one when validity is established");
-    check(v.size()==105 && v[0]==42 && v[1]==1000, "v6 dimension/metadata");
-    check(v[52]==1 && v[53]==300 && v[54]==3 && v[55]==4, "mate map displacement");
-    check(v[64]==1 && v[66]==1 && v[67]==2 && v[80]==0, "enemy slots and aim offset");
-    o.chassis_yaw=2.5; o.gimbal_relative=-0.5;
+    check(v[22]==4294967295. && v[23]==4294967294., "uint32 damage precision preserved without normalization");
+    check(v[147]==1 && v[148]==1.25, "heat ratio definition permits values above one when validity is established");
+    check(v.size()==149 && v[0]==42 && v[1]==1000 && v[14]==1 && v[15]==4 && v[35]==-1, "v11 dimension/metadata/nav/fold/dist_home");
+    check(v[47]==1 && v[48]==300 && v[49]==3 && v[50]==4, "mate map displacement");
+    check(v[59]==1 && v[60]==1 && v[61]==kTrackFresh && v[63]==1 && v[64]==2 && v[65]==0.5 && v[66]==-0.25 && v[67]==280 && v[124]==0, "enemy track/attrs and aim offset");
+    o.chassis_yaw=2.5;
     check(v==observation_wire(o), "virtual yaw must not rotate observations");
-    check(v[70]==-1 && v[71]==-1, "unknown coordinates sentinel");
+    check(v[75]==0 && v[79]==-1 && v[80]==-1, "unknown enemy slot sentinel");
     Config cfg; PlanState plan; Decision d; d.target_point=7; d.fire_allowed=true; d.buy_hp=true;
     o.pose_valid=false;
     auto safe=apply_guard(d,o,cfg,plan);
@@ -86,16 +88,16 @@ int main() {
     auto match=factory.createTreeFromText(R"(<root BTCPP_format="4"><BehaviorTree ID="G"><IsMatchRunning/></BehaviorTree></root>)",bb);
     ports->ref.valid=true; ports->ref.game_progress=4; ports->ref.stamp_ms=3200;
     check(match.tickOnce()==BT::NodeStatus::SUCCESS,"valid match");
-    ctx->plan.last_kill_count=5;
+    ctx->plan.last_point=5;
     ports->ref.valid=false;
-    check(match.tickOnce()==BT::NodeStatus::FAILURE && ctx->plan.last_kill_count==5,"dropout stops but does not reset match");
+    check(match.tickOnce()==BT::NodeStatus::FAILURE && ctx->plan.last_point==5,"dropout stops but does not reset match");
     ports->ref.valid=true;ports->ref.game_progress=5;match.tickOnce();
     ports->ref.game_progress=4;match.tickOnce();
-    check(ctx->plan.last_kill_count==5,"single non-running frame must not reset match");
+    check(ctx->plan.last_point==5,"single non-running frame must not reset match");
     ports->ref.game_progress=2; match.tickOnce();
     ports->time_s+=2.1; ports->ref.stamp_ms=static_cast<uint32_t>(ports->time_s*1000); match.tickOnce();
     ports->ref.game_progress=4; match.tickOnce();
-    check(ctx->plan.last_kill_count==-1,"confirmed prematch resets phase and purchase history");
+    check(ctx->plan.last_point==-1,"confirmed prematch resets phase and purchase history");
     // 换点防抖仍在；洞改由 B 推导，决策侧任何 tunnel_id 都被清成 -1。
     Config gc;gc.strategy=1;gc.caps.has_fold=true;
     gc.points={PointDef{1,{1,1},kOwnLow,kZoneHome,0xFu,false},PointDef{2,{5,1},kMid,kZoneHome,0xFu,false}};
@@ -123,7 +125,7 @@ int main() {
     check(accepted.aim_count==2 && accepted.aim[0].id==101 && accepted.aim[1].id==103 &&
           !accepted.aim[2].tracking,"observation compacts ground enemy aim slots");
     const auto aim_wire=observation_wire(accepted);
-    check(aim_wire[80]==2 && aim_wire[82]==101 && aim_wire[86]==103 && aim_wire[89]==0,
+    check(aim_wire[124]==2 && aim_wire[126]==101 && aim_wire[130]==103 && aim_wire[133]==0,
           "wire count and slots describe only accepted aim targets");
     Observation mixed; mixed.alive=true;mixed.pose_valid=true;mixed.shots=100;mixed.tactical.faction=1;
     mixed.aim_count=5;

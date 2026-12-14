@@ -553,13 +553,12 @@ bool point_usable(const Observation& obs, const Config& cfg, const PlanState& pl
 
 // ---------------------------------------------------------------- 观测
 // 组装一帧观测：把 Ports 里的裁判 / 位姿 / 雷达 / 自瞄数据拍平成 Observation，
-// 同时更新 PlanState 里的记账（当前区域、补给节奏、掉血时间、击杀时间）。
+// 同时更新 PlanState 里的记账（当前区域、掉血时间）。
 // 参数：ports — 数据端口（裁判、位姿、云台、雷达、自瞄、导航状态）；
 //       cfg — 配置（阈值与点表）；plan — 计划状态，本函数会读写它；
 //       seq — 本帧观测序号（由调用方递增）；now_s — 当前时间（比赛秒，用于算各 since_* 字段）。
 // 返回：组装好的 Observation。
-// 副作用：写 plan（current_region / last_kill_s / last_kill_count / last_supply_s /
-//         last_shots / last_hp / last_hp_drop_s）。
+// 副作用：写 plan（current_region / last_hp / last_hp_drop_s）。
 Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan,  // ports — 数据端口
                               uint32_t seq, double now_s)  // seq — 帧序号；now_s — 比赛秒
 {
@@ -572,9 +571,18 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
   o.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(now_s * 1000.0));
 
   const RefereeSnapshot ref = ports.referee();
-  o.battery_ratio = ref.battery_ratio;
-  o.power_limit_w = ref.power_limit_w;
-  o.ref_age_ms = ref.valid ? std::max(0.0, static_cast<double>(static_cast<uint32_t>(static_cast<uint64_t>(now_s * 1000.0)) - ref.stamp_ms)) + ref.source_age_ms : 1e9;
+  if (!ref.valid)
+  {
+    o.ref_age_ms = 1e9;
+  }
+  else if (ref.stamp_s >= 0.0)
+  {
+    o.ref_age_ms = std::max(0.0, (now_s - ref.stamp_s) * 1000.0) + ref.source_age_ms;
+  }
+  else
+  {
+    o.ref_age_ms = std::max(0.0, static_cast<double>(o.stamp_ms - ref.stamp_ms)) + ref.source_age_ms;
+  }
   o.hp = ref.hp;
   o.hp_max = std::max(1, ref.hp_max);
   o.shots = ref.shots;
@@ -591,17 +599,17 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
   o.pos = Vec2{pose.x, pose.y};
   o.pose_valid = pose.valid && std::isfinite(pose.x) && std::isfinite(pose.y);
   o.chassis_yaw = pose.yaw;
-  o.gimbal_relative = ports.gimbal_relative();
+  const int nav_phase = ports.nav_phase();
   const int fold_state = ports.fold_state();
+  o.navigation_phase = nav_phase;
+  o.fold_state = fold_state;
   o.folded = fold_state == kFoldFolded;
   // 洞中或折叠过程中（B 反馈 phase=2）一律不算 fold_ready，禁火。
-  o.fold_ready = ports.nav_phase() != kNavPhaseTunnel &&
+  o.fold_ready = nav_phase != kNavPhaseTunnel &&
                  (!cfg.caps.has_fold || fold_state == kFoldUnfolded);
   o.region = plan.current_region;
   const auto enemies = ports.radar_enemies();
-  const auto mates = ports.radar_mates();
   std::copy(enemies.begin(), enemies.end(), o.enemies);
-  std::copy(mates.begin(), mates.end(), o.mates);
   o.base_hp = ports.own_base_hp();
   o.control_deg = ports.own_control_deg();
   o.on_high = o.pose_valid && in_high_ground(cfg, o.pos);
@@ -648,40 +656,15 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
       else o.tactical.enemy_outpost_control = control;
     }
   }
-  const auto posts = ports.radar_outposts();
-  for (size_t i = 0; i < posts.size(); ++i)
-    if (!o.outposts[i].known && posts[i].known) o.outposts[i] = posts[i];
 
   o.radar_state = ports.radar_state();
   o.radar_age_ms = ports.radar_age_ms();
-
-  // 击杀：雷达按灯条判死；未接雷达时 kills() 返回 -1，两个维度保持 -1（未知）
-  const int kills = ports.kills();
-  o.kill_count = kills;
-  if (kills >= 0 && plan.last_kill_count >= 0 && kills > plan.last_kill_count)
-  {
-    plan.last_kill_s = now_s;
-  }
-  if (kills >= 0) plan.last_kill_count = kills;
-  o.since_kill_s = (plan.last_kill_s > -1e8) ? (now_s - plan.last_kill_s) : -1.0;
 
   // 区域由 Ports 按位姿与分区自算（不再订阅 /current_region），洞中保持出发侧不翻面。
   // 返回 -1（位姿无效等）时才用决策层自己的记账兜底：开局 start_region。
   const int nav_region = ports.current_region();
   if (nav_region >= 0 && nav_region < kRegionCount) plan.current_region = nav_region;
   o.region = plan.current_region;
-
-  // 补给节奏：弹数跳增 = 领到了（官方不给"可领取"字段，只能自己估）
-  if (plan.last_shots >= 0 && o.shots >= plan.last_shots + cfg.supply_claim_delta &&
-      o.tactical.supply_rfid == 1 && !o.tactical.purchase_busy)
-  {
-    plan.last_supply_s = o.t_match_s;
-    plan.last_supply_credit_s = std::floor(o.t_match_s / cfg.supply_cooldown_s) * cfg.supply_cooldown_s;
-  }
-  plan.last_shots = o.shots;
-  o.since_supply_s = (plan.last_supply_s < 0) ? -1.0 : o.t_match_s - plan.last_supply_s;
-  const double last_claim = plan.last_supply_credit_s;
-  o.supply_ready = o.t_match_s >= last_claim + cfg.supply_cooldown_s - cfg.supply_lead_s;
 
   // 掉血时间（估算是否脱战）
   if (plan.last_hp >= 0.0 && o.hp < plan.last_hp - 0.5) plan.last_hp_drop_s = o.t_match_s;
@@ -704,11 +687,13 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
   }
 
 
-  // 最近敌人（雷达可见 + 自瞄跟踪取最小）
+  // 最近敌人（FRESH/COASTING 估计轨迹 + 自瞄跟踪取最小，MEMORY/LOST 不计入）
   double dmin = -1.0;
   for (const auto& e : o.enemies)
   {
-    if (!o.pose_valid || !e.known || !e.visible || e.type == 6) continue;
+    const bool active_track = e.visible || e.track_state == kTrackFresh || e.track_state == kTrackCoasting;
+    if (!o.pose_valid || !e.known || !active_track || e.type == 6) continue;
+    if (!std::isfinite(e.rel.x) || !std::isfinite(e.rel.y)) continue;
     const double d = dist(o.pos, enemy_world_pos(o, cfg, e.rel));
     dmin = (dmin < 0 || d < dmin) ? d : dmin;
   }
@@ -757,6 +742,36 @@ Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan, 
 // 返回：Mask（allowed_points / allowed_tunnels / allowed_targets /
 //        allow_free_fire / allow_fire / allow_buy_ammo / allow_buy_hp）。
 // 副作用：无。
+FireSafetyTier evaluate_fire_safety(const RefereeSnapshot& ref, int nav_phase, int fold_state,
+                                    bool has_fold)
+{
+  const bool ref_received = ref.valid || ref.referee_alive.has_value();
+  const bool ref_alive = ref.referee_alive.value_or(ref.valid);
+  if (!ref_received || ref.game_progress != 4 || ref.hp <= 0 ||
+      nav_phase == kNavPhaseTunnel || (has_fold && fold_state != kFoldUnfolded))
+  {
+    return kFireTierHardCease;
+  }
+  if (!ref_alive || nav_phase == kNavPhaseOperator)
+  {
+    return kFireTierAutoDefense;
+  }
+  return kFireTierNormal;
+}
+
+bool is_target_q91_blocked(const Observation::Enemy& e, const Observation& obs, const Config& cfg)
+{
+  if (e.major_status == 2 || e.major_status == 3) return true;
+  if (e.major_status == 0) return false;
+  if (e.major_status < 0 && e.type == 1 && e.known &&
+      std::isfinite(e.rel.x) && std::isfinite(e.rel.y))
+  {
+    const Vec2 wp = enemy_world_pos(obs, cfg, e.rel);
+    return cfg.enemy_supply_zone.contains(wp) || cfg.enemy_assembly_zone.contains(wp);
+  }
+  return false;
+}
+
 Mask build_mask(const Observation& obs, const Config& cfg, const PlanState& plan)  // obs/cfg/plan
 {
   Mask m;
@@ -780,29 +795,50 @@ Mask build_mask(const Observation& obs, const Config& cfg, const PlanState& plan
     }
   }
 
-  // 可打目标 = 雷达已知 ∪ 自瞄当前跟踪到的
+  // 可打目标 = (FRESH/COASTING/visible 估计轨迹 ∪ 自瞄当前跟踪) \ (阵亡 ∪ Q91 无敌/重装装配补给区禁火)
   std::set<int> ids;
+  const auto slot_blocked = [&](int robot_id) -> bool {
+    for (const auto& e : obs.enemies)
+    {
+      if (e.id != robot_id) continue;
+      if (e.alive_known && !e.alive) return true;
+      if (is_target_q91_blocked(e, obs, cfg)) return true;
+    }
+    return false;
+  };
   for (const auto& e : obs.enemies)
   {
     if (e.type == 6 || (e.alive_known && !e.alive)) continue;
-    if (e.known && e.visible && is_attackable_enemy_robot(e.id, obs.tactical.faction)) ids.insert(e.id);
+    const bool in_range_state = e.visible || e.track_state == kTrackFresh || e.track_state == kTrackCoasting;
+    if (e.known && in_range_state && is_attackable_enemy_robot(e.id, obs.tactical.faction) &&
+        !is_target_q91_blocked(e, obs, cfg))
+    {
+      ids.insert(e.id);
+    }
   }
   for (int i = 0; i < obs.aim_count && i < 5; ++i)
   {
-    if (obs.aim[i].tracking && is_attackable_enemy_robot(obs.aim[i].id, obs.tactical.faction)) ids.insert(obs.aim[i].id);
+    const int aid = obs.aim[i].id;
+    if (obs.aim[i].tracking && is_attackable_enemy_robot(aid, obs.tactical.faction) &&
+        !slot_blocked(aid))
+    {
+      ids.insert(aid);
+    }
   }
   // 前哨**不进** allowed_targets：RL 用 target_type=2 + target_id=0/1 选前哨，
   // 掩码列表保持"只装机器人 id"，这样动作头语义不变、也不需要 token 解码。
   m.allowed_targets.assign(ids.begin(), ids.end());
-  // 没有任何可命名的目标，才退化成"自瞄自选"
+  // 新规则：满足基本开火前提且 allowed_targets 为空时，允许 RL 选择 free_fire 警戒反击（不死锁在 kRadarLost）
   const bool faction_known = obs.tactical.faction == 1 || obs.tactical.faction == 2;
-  m.allow_free_fire = faction_known && (obs.radar_state == kRadarLost) && m.allowed_targets.empty();
+  const bool can_fire_base = faction_known && obs.alive && obs.fold_ready && !obs.folded &&
+                             obs.navigation_phase != kNavPhaseTunnel && obs.shots > 0;
+  m.allow_free_fire = can_fire_base && m.allowed_targets.empty();
 
   // 现在能不能扣扳机：有目标可打（指定或自由），且活着、没折叠、有弹
   bool hostile_outpost = false;
   for (const auto& post : obs.outposts)
     hostile_outpost |= post.known && post.alive && post.control == 2;
-  m.allow_fire = faction_known && obs.alive && obs.fold_ready && !obs.folded && obs.shots > 0 &&
+  m.allow_fire = can_fire_base &&
                  (m.allow_free_fire || !m.allowed_targets.empty() || hostile_outpost);
 
   // 买弹 / 买血：只在与规则一致时才允许（RL 选了也要过 Guard）
@@ -827,6 +863,7 @@ Decision apply_guard(const Decision& in, const Observation& obs, const Config& c
     valid = valid && contains(mask.allowed_points, d.target_point) && d.route_point_ids.size() <= 4;
     for (int id : d.route_point_ids) valid = valid && contains(mask.allowed_points, id);
   }
+  if (d.target_type >= 3 || (d.free_fire && d.target_type != 0)) valid = false;
   if (d.fire_allowed && !mask.allow_fire) valid = false;
   if (d.free_fire && !mask.allow_free_fire) valid = false;
   if (d.target_type == 1 && !contains(mask.allowed_targets, d.target_id)) valid = false;

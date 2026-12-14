@@ -1,250 +1,72 @@
-# RL I/O Contract v1
+# RL I/O Contract v2
 
-本版已冻结，只记录观测、动作和输入输出关联。奖励与算法不写入本版。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
 
-## 观测
+> **私有仓库 `QDU-Robomaster/bsp-linux-autoaim` 使用边界（所有者 2026-12-05 定）**：自瞄仓库 `QDU-Robomaster/bsp-linux-autoaim` 为**私有上游仓库，严格只读**——严禁修改上游仓库内的任何内容，严禁向其提交、推送或上传任何东西，也不得将其私有代码或衍生内容上传至任何 GitHub 或公开位置；只允许在本地副本修改，绝不上传。本文档中涉及自瞄的任何需求、设计或联调步骤均受此边界约束。
 
-模型输入只来自 A、B、C。采用最近 **5 帧**，不额外注入速度、变化率等派生状态。
+更新日期：2026-12-06。本版作为**唯一现行 RL I/O 规范**，记录模型输入观测、输出联合动作及预瞄分工边界；奖励与算法见 [奖励设计 v1](rl_reward_design.md)，实现与训练配置见 [完整 HRL 首版实现与训练总方案](rl_training_implementation_spec.md)，总架构与轨迹估计/预瞄细节见 [敌方位置估计、RL 观测升级与云台粗指向预瞄设计方案](gimbal_cue_and_track_estimator_design_20261206.md)。
 
-### A：裁判
+---
 
-```text
-AObservation
-├─ frame
-│  ├─ game_progress
-│  └─ stage_remain_time
-├─ self
-│  ├─ robot_level
-│  ├─ remain_hp, max_hp
-│  ├─ bullet_17_remain
-│  ├─ current_state
-│  ├─ posture_strengthened
-│  ├─ attack_remain_s
-│  ├─ defence_remain_s
-│  ├─ move_remain_s
-│  ├─ strengthened_attack_remain_s
-│  ├─ strengthened_defence_remain_s
-│  ├─ strengthened_move_remain_s
-│  ├─ out_of_combat
-│  ├─ out_of_combat_countdown
-│  ├─ remaining_gold_coin
-│  ├─ team_allowance_left
-│  ├─ can_remote_heal
-│  ├─ can_remote_ammo
-│  ├─ own_mech_state
-│  ├─ exchanged_bullet_num
-│  ├─ exchanged_bullet_times
-│  └─ exchanged_blood_times
-├─ allies[3]
-│  ├─ id: [1, 3, 4]
-│  └─ per slot
-│     ├─ x, y
-│     ├─ hp
-│     └─ remaining_ammo
-├─ enemies[4]
-│  ├─ id: [1, 3, 4, 7]
-│  └─ per slot
-│     ├─ position_known
-│     ├─ x, y
-│     ├─ hp
-│     ├─ hp_unknown
-│     ├─ remaining_ammo
-│     ├─ ammo_unknown
-│     ├─ healing_buff
-│     ├─ cooling_buff
-│     ├─ defence_buff
-│     ├─ neg_defence_buff
-│     ├─ attack_buff
-│     ├─ major_status
-│     └─ major_status_unknown
-├─ enemy_sentry
-│  ├─ posture
-│  └─ posture_unknown
-├─ enemy_economy
-│  ├─ coins_remaining
-│  └─ coins_cumulative
-├─ field
-│  ├─ ally_base_hp
-│  ├─ enemy_base_hp
-│  ├─ outpost_own_hp
-│  ├─ outpost_enemy_hp
-│  ├─ ally_base_status
-│  ├─ enemy_base_status
-│  ├─ ally_base_shield
-│  ├─ enemy_base_shield
-│  ├─ base_own_control
-│  ├─ base_enemy_control
-│  ├─ outpost_own_control
-│  ├─ outpost_enemy_control
-│  ├─ ally_control_degree
-│  ├─ enemy_control_degree
-│  ├─ total_damage_ally
-│  ├─ total_damage_enemy
-│  ├─ supply_zone_active
-│  ├─ small_energy_state
-│  ├─ big_energy_state
-│  ├─ fortress_own_state
-│  ├─ fortress_enemy_state
-│  ├─ base_gain_own_state
-│  ├─ base_gain_enemy_state
-│  ├─ own_highland_gain
-│  ├─ central_highland_own_state
-│  ├─ central_highland_enemy_state
-│  ├─ outpost_gain_own_state
-│  ├─ outpost_gain_enemy_state
-│  └─ mechanisms
-│     ├─ fortress own/enemy: active, time
-│     ├─ base own/enemy: active, time
-│     └─ outpost own/enemy: active, time
-├─ temporary
-│  ├─ injury_total_damage
-│  ├─ injury_killer_robot_id
-│  ├─ latest_event_id
-│  ├─ latest_event_param_1
-│  ├─ latest_event_param_2
-│  ├─ buff_robot_id
-│  ├─ buff_type
-│  ├─ buff_level
-│  ├─ buff_max_time
-│  ├─ buff_left_time
-│  ├─ tech_core_max_difficulty
-│  ├─ tech_core_basic_state
-│  ├─ tech_core_putin_state
-│  ├─ tech_core_move_state
-│  ├─ tech_core_rotate_state
-│  ├─ enemy_tech_core_status
-│  ├─ tech_core_remain_time_all
-│  ├─ tech_core_remain_time_step
-│  ├─ has_operator_target
-│  └─ operator_target_x, operator_target_y
-└─ results[4]
-   ├─ operation order:
-   │  1. REMOTE_AMMO
-   │  2. LOCAL_AMMO
-   │  3. REMOTE_HP
-   │  4. POSTURE
-   └─ per slot:
-      ├─ present
-      ├─ status: NONE | SUCCEEDED | FAILED
-      ├─ target_value
-      ├─ observed_value
-      ├─ target_strengthened
-      └─ observed_strengthened
-```
+## 1. 观测输入
 
-字段定义来自 [RefereeState.msg](../src/rm2027_interfaces/msg/RefereeState.msg) 和 [RefereeResult.msg](../src/rm2027_interfaces/msg/RefereeResult.msg)。
+模型输入来自 A（裁判）、B（导航）、C（自瞄），采用 **10 Hz** 节拍取样的最近 **5 帧**历史窗口，并在两层入口拼接当前活动 `Goal` 三字段 one-hot。不引入未在本文定义的仿真隐藏真值。
 
-`referee_alive` 不作为策略输入特征。它为 `false` 时作为整帧有效性条件处理，不能把其余字段继续当作当前比赛事实。
+- **已移除的旧废槽**：不再保留 310 字节 `sentry_ref` 中并不存在的 `phase`、`fortress_allowance` 与 5 个 `*_rfid` 空槽，也不采用已撤回的固定缩放常数。
 
-### B：导航
+### A：裁判与统一敌方轨迹估计器输出
 
-```text
-BObservation
-├─ self_x
-├─ self_y
-├─ self_yaw
-├─ navigation_phase
-│  ├─ 0 IDLE
-│  ├─ 1 NORMAL_NAVIGATION
-│  ├─ 2 TUNNEL
-│  └─ 3 OPERATOR_OCCUPIED
-└─ navigation_status
-   ├─ NONE
-   ├─ RUNNING
-   ├─ SUCCEEDED
-   └─ CANCELLED
-```
+1. **自身与全局战局**：
+   - `t_match_s`、`phase_remain_s`、`remain_hp`、`max_hp`、`bullet_17_remain`、`remaining_gold_coin`、`alive`；
+   - `current_state`（1/2/3）、`posture_strengthened`、`posture_remain_s`、`out_of_combat`、`team_allowance_left`、`exchanged_bullet_times`、`exchanged_blood_times`、`purchase_pending`、`faction`；
+   - `self_weapon_heat_known`、`self_17mm_heat_ratio`（直走 `sentry_ref → /referee/state`；`referee_alive && fresh && self_shooter_barrel_heat_limit > 0` 判有效，比值允许 `> 1` 不裁剪）；
+   - `ally_control_degree`、`enemy_control_degree`、`total_damage_ally`、`total_damage_enemy`；
+   - 己方/敌方前哨：`known`、`hp`、`alive`、`control`（0/1/2）；
+   - 场上状态：`supply_zone_active`、`small_energy_state`、`big_energy_state`、`own_highland_gain`、`dist_home`（仅在 `pose_known && dist_home >= 0` 时有效）、`dist_nearest_enemy`（合并 `FRESH/COASTING` 敌方与视觉目标）。
+2. **队友 3 槽（1、3、4 号，服务 `ALLY_SUPPORT` 协同 Goal）**：
+   - 协议约定：无效/未收到定位时电控填 **IEEE 754 `NaN`**；
+   - 每槽输入：`position_known`、`hp`、相对己方坐标 `dx_map, dy_map`。
+3. **敌方 4 槽（1、3、4、7 号，经全系统共用 `RobotTrackEstimator` 2D CV-KF）**：
+   - 协议约定：敌方雷达不可见/无有效定位时电控填 **IEEE 754 `NaN`**；属性未知沿用 `65535`（HP/弹量）/ `255`（状态/姿态）哨兵。
+   - **三段四态轨迹估计**：
+     - `FRESH`（当前帧雷达有效或自瞄视觉锁定）：输出滤波 `(dx, dy, vx, vy)`、`visible=1`、`track_state=FRESH`、`age_s=0`；
+     - `COASTING`（丢失 `0 < age_s <= 1.5 s`）：阻尼外推 `(dx, dy, vx, vy)`（位置裁剪至 `[0,28]×[0,15]`）、`visible=0`、`track_state=COASTING`、`age_s`；
+     - `MEMORY`（丢失 `1.5 s < age_s <= 15.0 s`）：停止外推、定格 `1.5 s` 末位置、`vx=vy=0`、`visible=0`、`track_state=MEMORY`、`age_s`（**仅作 RL 长时战术记忆，不进可打名单与预瞄**）；
+     - `LOST`（`age_s > 15.0 s`、未初始化或阵亡）：`known=0`，清空速率与协方差。
+   - **随槽敌方战斗属性**：`enemy_hp`、`enemy_bullet_17_remain`、`enemy_major_status`、关键攻防 Buff（回血/冷却/防御/负防/攻击增益）与全局 `enemy_sentry_posture`。
 
-自身位姿来自 B 的 `/sentry_pose`。导航阶段和终态来自 B 的 feedback 与 action result。B 没有回传当前路线，模型不接收不存在的路线进度。
+### B：导航与机构状态
 
-### C：自瞄
+- `pose_known`、`self_x`、`self_y`（来自 B 发布的 `decision` 系 `/sentry_pose`；`/sentry_pose` 的虚拟 `yaw` 不代表云台物理朝向，不用于旋转控制）；
+- `region`、`nav_state`（0 idle / 1 running / 2 success / 3 failure）；
+- `navigation_phase`（0 IDLE / 1 NORMAL / 2 TUNNEL 过洞 / 3 OPERATOR 人工接管，来自 `/navigation_executor/phase`）；
+- `fold_state`（0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开，来自 `/fold_state`）；
+- 策略节奏统计：`action_age_s`、`switch_count_5s`。
 
-```text
-CObservation
-└─ current_command_acknowledged
-```
+### C：自瞄视觉跟踪
 
-该值表示当前 `request_id` 已收到 C 回执，只表示命令送达。[AimReceipt.msg](../src/rm2027_interfaces/msg/AimReceipt.msg)
+- 最多 **5 个**来自同机自瞄 `TrackSet` 的实时视觉跟踪目标（`aim_count` + `aim_0..4`），每槽含：
+  - `tracking`、`robot_id`（官方红蓝 ID：`101/103/104/107` 或 `1/3/4/7`）、`distance_m`、`bearing_gimbal`（统一定义为**相对云台光轴前向 `0`、左正右负 `atan2(-x, y)`**）；
+- 帧龄指标：`ref_age_ms`、`radar_age_ms`、`radar_state`、`aim_age_ms`（仅作局部新鲜度门限；`aim_age > 300 ms` 时清空视觉槽位并同步刷新可打名单与 `dist_nearest_enemy`）。
 
-## 去重与编码
+来源消息定义见 [RefereeState.msg](../src/rm2027_interfaces/msg/RefereeState.msg) 与 [RefereeResult.msg](../src/rm2027_interfaces/msg/RefereeResult.msg)。`referee_alive` 作为比赛/有效性与安全优先级门控条件处理。
 
-- `ally_7_hp` 不输入，自身血量统一使用 `remain_hp`。
-- `damage_difference` 不输入，以双方总伤害为完整来源。
-- 所有 `request_id` 不进入模型输入，只用于关联请求、结果和奖励去重。
-- 自身位置不使用原始 `/odom`，统一使用 B 的 `/sentry_pose`。
-- 敌方位置必须同时保留 `position_known` 和坐标。未知时坐标置中性值，不能把 `(0,0)` 当真实位置。
-- 敌方 HP、弹量 `65535` 转成未知标志；主要状态、哨兵姿态 `255` 转成未知类别。
-- HP、弹量为 `0` 是真实零值。
-- `latest_event_*` 表示最近事件快照；连续多帧相同，不代表事件重复发生。
-- `game_progress`、姿态、控制状态、主要状态、Buff 类型等离散量使用类别编码，不按连续数值处理。
+---
 
-## RL 输出
+## 2. RL 输出与云台预瞄职责划分
 
-RL 一次推理输出完整的 A/B/C 联合动作，现有客户端负责分配 `request_id` 和发送。
+RL 一次推理输出完整的 A/B/C 联合动作（18 个 `int32`），现有长期客户端负责分配 `request_id` 与发送：
 
-```text
-RLAction
-├─ A
-│  ├─ ammo_mode
-│  │  ├─ NONE
-│  │  ├─ REMOTE_AMMO
-│  │  └─ LOCAL_AMMO
-│  ├─ local_ammo_units
-│  │  └─ 1..6553，实际发送 ammo_amount = 10 * units
-│  ├─ heal_mode
-│  │  ├─ NONE
-│  │  └─ REMOTE_HP
-│  └─ posture
-│     ├─ NONE
-│     ├─ ATTACK_NORMAL
-│     ├─ ATTACK_STRENGTHENED
-│     ├─ DEFENCE_NORMAL
-│     ├─ DEFENCE_STRENGTHENED
-│     ├─ MOVE_NORMAL
-│     └─ MOVE_STRENGTHENED
-├─ B
-│  ├─ nav_mode
-│  │  ├─ SUBMIT_ROUTE
-│  │  └─ CANCEL
-│  ├─ target_point_id
-│  ├─ route_length
-│  │  └─ 0..4
-│  └─ route_point_ids[0..4]
-└─ C
-   ├─ target_type
-   ├─ target_id
-   ├─ fire
-   └─ free_fire
-```
+- **A（采购与姿态）**：`ammo_mode`（NONE / REMOTE_AMMO / LOCAL_AMMO）、`local_ammo_units`（`ammo_amount = 10 * units`）、`heal_mode`（NONE / REMOTE_HP）、`posture`（0 NONE、1..6 基础/强化姿态）；
+- **B（导航路线）**：`nav_mode`（SUBMIT_ROUTE / CANCEL）、`target_point_id`、`route_length`（0..4）、`route_point_ids[0..4]`（Goal 只约束最终点 `target_point_id`，途经点来自所有合法离散点）；
+- **C（离散战斗意图）**：
+  - `target_type`：**`0` NONE / `1` 敌方地面机器人 / `2` 前哨（`0` 己侧、`1` 敌侧）**；
+  - `target_id`：`target_type=1` 选处于 `FRESH / COASTING / 视觉锁定` 中的合法机器人 ID；`target_type=2` 选敌方控制中的前哨；
+  - `fire`：开火许可（仍受优先级 1 硬撤火门控：非赛/阵亡/过洞/折叠必为 `false`）；
+  - `free_fire`：当 `allowed_targets` 为空且满足基本开火前提时允许 RL 选择 `free_fire = 1` 交由自瞄警戒反击。
 
-映射到执行器时：
+### 关键设计边界：RL 不直接输出云台欧拉角
 
-| RL 输出 | 下发给执行器的字段 |
-|---|---|
-| `REMOTE_AMMO` | `operation=REMOTE_AMMO` |
-| `LOCAL_AMMO` | `operation=LOCAL_AMMO`，`ammo_amount=10*local_ammo_units` |
-| `REMOTE_HP` | `operation=REMOTE_HP` |
-| 姿态 | `operation=POSTURE`，`posture=1/2/3`，`strengthened=bool` |
-| B 路线 | `nav_submit(target_point_id, route_point_ids)` |
-| B 取消 | 取消决策端提交给 B 的目标 |
-| C | `aim_set(target_type, target_id, fire, free_fire)` |
-
-B 的点、终点和途经点都来自固定点表。途经点按数组顺序先到达，允许为空、重复或绕行，最多 4 个。每次输出一条完整路线；相同路线由现有导航端口去重。
-
-C 的目标选择按 A 提供的敌方实体建立，一对一映射成现有 `target_type + target_id`，映射本身不包含额外策略。无目标使用现有 `(0,0)` 组合。
-
-## 输入输出关联
-
-| 输出 | 使用的观测 |
-|---|---|
-| A 远程买弹 | 当前弹量、金币、队伍额度、远程买弹资格、最近买弹结果 |
-| A 本地买弹 | 当前弹量、金币、队伍额度、累计兑换信息、最近买弹结果 |
-| A 远程买血 | 当前 HP、最大 HP、金币、远程买血资格、最近买血结果 |
-| A 姿态 | 当前姿态、强化状态、六个姿态计时、脱战状态、最近姿态结果 |
-| B 路线 | B 自身位姿和导航阶段；A 的队友和敌方位置、建筑控制、增益点、机制、科技核心、事件及操作手目标 |
-| B 取消 | B 当前导航阶段和导航终态；当前 A 比赛状态 |
-| C 目标 | 敌方位置和位置已知性、HP、主要状态、弹量、Buff、敌方哨兵姿态 |
-| C 开火字段 | C 目标观测、B 导航阶段、上一命令是否收到回执 |
-| 下一轮 A 动作 | 上一轮 A 请求结果及之后变化的实时资源 |
-| 下一轮 B 动作 | B 位姿、导航阶段、导航终态及变化后的 A 状态 |
-| 下一轮 C 动作 | C 当前命令回执及变化后的敌方状态 |
+- **RL 只输出上述离散战斗目标**，不增设连续 `yaw/pitch` 动作头；
+- 当 RL 选定视野外 `FRESH/COASTING` 机器人或前哨（`target_type=2`）后，决策确定性模块 `GimbalCueSolver` 计算目标 AHRS 绝对角并经高频 `aim_cue` 下发至本地自瞄；
+- 本地自瞄以 `target_euler` 驱动云台平滑预瞄（`CUE_SLEW`）、到位保持 1.0 s + ±15° 扫视（`CUE_HOLD_AND_SCAN`），视觉捕获后 5 ms 内无缝切回精瞄；到达固定点前哨后并用 `±25°` 角度窗区分己/敌侧前哨。

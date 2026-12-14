@@ -49,20 +49,23 @@ def audit(root):
     events = [row['data'] for row in rows if row['kind']=='engine_event']
     enemy = 'blue' if team=='red' else 'red'
     destroyed = [event for event in events if event.get('type')=='outpost_destroyed' and event.get('team')==enemy]
-    # Raw observation v10 indexes; audit the schema before treating these as facts.
-    schema_ok = any(len(row['obs'])==105 for row in traces) and all(
-        len(row['obs'])==105 or (row['seq']==0 and row['obs']==[]) for row in traces)
-    hp = [row['obs'][50] for row in traces if len(row['obs'])==105 and row['obs'][49]==1]
+    schema = json.loads((Path(__file__).resolve().parents[1]/'src/sentry_decide/config/observation_schema.json').read_text())
+    obs_dim = schema['dimension']
+    feat = {name: i for i, name in enumerate(schema['features'])}
+    schema_ok = any(len(row['obs'])==obs_dim for row in traces) and all(
+        len(row['obs'])==obs_dim or (row['seq']==0 and row['obs']==[]) for row in traces)
+    hp = [row['obs'][feat['enemy_outpost_hp']] for row in traces
+          if len(row['obs'])==obs_dim and row['obs'][feat['enemy_outpost_known']]==1]
     damage = bool(hp) and min(hp)<hp[0]
     released = bool(destroyed) and any(row.get('rl_reason') in ('missing_or_stale','accepted') and
-        row['obs'][2]>=math.ceil(destroyed[0]['time']) for row in traces if len(row['obs'])==105)
+        row['obs'][feat['t_match_s']]>=math.ceil(destroyed[0]['time']) for row in traces if len(row['obs'])==obs_dim)
     mapped = [row['data'] for row in rows if row['kind']=='referee_event_mapped' and
               row['data']['wire']==[2,111 if enemy=='blue' else 11,0]]
     report = dict(scope='physical fixed opening only, SDK Nav2/auto-aim substitutes; not training',
         team=team,run=str(root),error=status['error'],source_mismatch=mismatch,
         physics_frames=len(physics),physics_continuous=physics_continuous,
         physical_distances_m=distance,navigation_passed=route_passed,
-        schema_v10_shape=schema_ok,designated_fire_commanded=commanded_fire,
+        schema_hash=schema['schema_hash'],schema_shape_ok=schema_ok,designated_fire_commanded=commanded_fire,
         enemy_outpost_initial_hp=hp[0] if hp else None,enemy_outpost_min_hp=min(hp) if hp else None,
         enemy_outpost_damage_observed=damage,engine_destruction_events=destroyed,
         mapped_destruction_events=mapped,post_opening_reason_observed=released)

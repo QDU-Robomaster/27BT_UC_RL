@@ -37,6 +37,10 @@ class ReadNavInputs : public BT::SyncActionNode
     }
 
     // 操作手新坐标：洞中只暂存，洞外直接建立/替换人工任务。
+    if (in.referee_alive && !in.has_operator)
+    {
+      operator_clear_last(c.op);
+    }
     if (in.has_operator &&
         operator_is_new(c.op, in.referee_alive, in.operator_field.x, in.operator_field.y))
     {
@@ -46,8 +50,8 @@ class ReadNavInputs : public BT::SyncActionNode
         operator_assign(c.op, in.operator_field);
     }
 
-    // 区域记账：过洞期间冻结，避免洞内判区中途翻面。
-    if (!c.ex.tunnel.active && in.pose_valid)
+    // 区域记账：到达入口进入过洞后冻结，与 phase=2 及 D 侧冻结时机一致，避免洞内判区中途翻面。
+    if (!(c.ex.tunnel.active && c.ex.tunnel.entry_arrived) && in.pose_valid)
     {
       const int r = c.regions.classify(in.pose_field, c.own_faction);
       if (r >= 0) c.current_region = r;
@@ -648,6 +652,38 @@ class NavigateToPoint : public BT::StatefulActionNode
   std::shared_ptr<NavContext> ctx_;
 };
 
+// 无目标时兜底取消；有目标但因缺少定位等条件暂无法执行时保留目标等待。
+class HoldPending : public BT::SyncActionNode
+{
+ public:
+  HoldPending(const std::string& n, const BT::NodeConfig& c, std::shared_ptr<NavContext> ctx)
+      : BT::SyncActionNode(n, c), ctx_(std::move(ctx)) {}
+  static BT::PortsList providedPorts() { return {}; }
+  Status tick() override
+  {
+    auto& c = *ctx_;
+    if (!c.ex.have_target)
+    {
+      if (c.ex.nav_sent || c.ex.tunnel.active)
+      {
+        ctx_->io->cancel_navigation();
+        c.ex = {};
+      }
+      return Status::SUCCESS;
+    }
+    if (c.ex.nav_sent)
+    {
+      ctx_->io->cancel_navigation();
+      c.ex.nav_sent = false;
+      c.ex.purpose = 0;
+    }
+    return Status::SUCCESS;
+  }
+
+ private:
+  std::shared_ptr<NavContext> ctx_;
+};
+
 // 不在比赛或无法继续：取消自己的导航，B 不发速度。
 class Standby : public BT::SyncActionNode
 {
@@ -696,6 +732,7 @@ void register_navigation_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr
   factory.registerNodeType<TraverseTunnel>("TraverseTunnel", ctx);
   factory.registerNodeType<CompleteTunnel>("CompleteTunnel", ctx);
   factory.registerNodeType<NavigateToPoint>("NavigateToPoint", ctx);
+  factory.registerNodeType<HoldPending>("HoldPending", ctx);
   factory.registerNodeType<Standby>("Standby", ctx);
 }
 

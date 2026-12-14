@@ -572,6 +572,47 @@ int main()
       ++count;
     }
 
+    // 跨区目标提交时 /odom 短暂无效：保留目标待命，定位恢复后自动进入过洞并完成。
+    {
+      Harness h(kOwnLow);
+      h.ctx->in.pose_valid = false;
+      h.submit(2);
+      h.tick();
+      check(h.ctx->ex.have_target && h.io->calls.empty(), "无定位时不吞目标也不乱发导航");
+      h.ctx->in.pose_valid = true;
+      h.tick();
+      check(h.io->calls.size() == 1 && is(h.io->last().poses[0], 4.0, 3.0),
+            "定位恢复后自动继续跨区过洞");
+      h.arrive(); h.tick(); h.ctx->in.fold = kFoldFolded; h.tick();
+      h.arrive(); h.tick(); h.ctx->in.fold = kFoldUnfolded; h.tick();
+      h.tick();
+      check(is(h.io->last().poses[0], 12.0, 6.0), "定位恢复后最终到达目标点");
+      h.arrive(); h.tick(); h.tick();
+      check(h.finished == 1, "定位恢复后的跨区目标正常完成");
+      ++count;
+    }
+
+    // 操作手释放后且电控坐标归零 (0,0) 后，再次点击相同坐标可正常触发。
+    {
+      Harness h(kOwnLow);
+      h.operator_point(4.0, 4.0);
+      h.tick();
+      h.arrive(); h.tick(); h.tick();
+      h.ctx->in.out_of_combat = true;
+      h.run_for(10.5);
+      check(!h.ctx->op.active, "连续脱战 10 s 释放操作手任务");
+      // 模拟电控将小地图坐标归零 (0,0)
+      h.ctx->in.has_operator = false;
+      h.tick();
+      check(!h.ctx->op.has_last, "收到归零 (0,0) 后清去重记录");
+      // 再次点击相同坐标 (4.0, 4.0) 应重新激活
+      h.operator_point(4.0, 4.0);
+      h.tick();
+      check(h.ctx->op.active && is(h.io->last().poses[0], 4.0, 4.0),
+            "归零后再次点击同坐标可重新触发");
+      ++count;
+    }
+
     std::cout << "PASS: " << count << " navigation-executor cases\n";
     return 0;
   }

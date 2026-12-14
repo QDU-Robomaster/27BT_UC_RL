@@ -55,7 +55,7 @@
               <HasTarget name="有目标"/>
               <NavigateToPoint name="导航到目标"/>
             </ReactiveSequence>
-            <Standby name="兜底取消导航"/>
+            <HoldPending name="等待定位或暂挂目标"/>
           </ReactiveFallback>
         </ReactiveSequence>
         <Standby name="非比赛待机"/>

@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- C节点长期缓存命令并以20 ms定时器重传；本子树由Main调用，推进匹配回执的上报。 -->
+<!-- C节点长期缓存命令并以20 ms定时器重传；本子树由独立 aim_executor_node 进程自驱，推进匹配回执的上报。 -->
 <root BTCPP_format="4">
   <BehaviorTree ID="AimExecutorSubTree">
     <ReactiveSequence name="读取自瞄意图转发并上报回执">

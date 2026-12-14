@@ -13,15 +13,18 @@
 #include <std_msgs/msg/u_int8.hpp>
 
 #include <rm2027_interfaces/action/navigation_target.hpp>
+#include <rm2027_interfaces/msg/aim_cue.hpp>
 #include "sentry_decide/referee_client.hpp"
 #include "sentry_decide/aim_client.hpp"
 
 #include <cstdint>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "sentry_decide/navigation_core.hpp"
@@ -42,10 +45,12 @@ struct RosPortsConfig
   std::string nav_action_name = "/navigation_executor/navigate";  // 向B提交目标点ID的action
   std::string nav_phase_topic = "/navigation_executor/phase";     // B的执行阶段：UInt8，0空闲/1普通/2过洞/3操作手
   std::string odom_topic = "/sentry_pose";                // B的decision位姿：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
-  std::string gimbal_angle_topic = "/yawmotor_angle";   // 云台 yaw 实际角：Float32，弧度，可能含零位偏差
   std::string fold_state_topic = "/fold_state";         // 折叠状态（只读）：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   std::string referee_state_topic = "/referee/state";  // A的业务观测出口
   std::string aim_targets_topic = "/sentry/aim_targets"; // 自瞄跟踪列表：Float64MultiArray，变长，最多 5 组
+  std::string aim_cue_topic = "/aim_executor/cue";       // 水平粗指向预瞄：AimCue
+  std::string spin_omega_topic = "/sentry/spin_omega";   // 交战底盘自转：Float32，20 Hz
+  std::string chassis_mode_topic = "/chassis_mode";      // 电控底盘模式只读缓存：UInt8，无超时
   // 数据源声明：String，"sim" / "real"（或空/未知）。
   // 干什么用：节点参数 data_source=real（实车模式）时，本层会订阅这个话题；一旦听到
   // 发送方自称 "sim"，说明**仿真数据正在驱动实车**，本层立刻把裁判快照置为无效，
@@ -57,8 +62,6 @@ struct RosPortsConfig
   double ref_stale_ms = 2000.0;
   double radar_stale_ms = 300.0;
   double radar_lost_ms = 1000.0;
-
-  double gimbal_zero_offset = 0.0;  // 如果 yawmotor_angle 未减零位，在这里补
 };
 
 // ---------------------------------------------------------------------------
@@ -98,14 +101,17 @@ struct SentryInfoState
   uint8_t attack_pose_remain_s = 0, defence_pose_remain_s = 0, move_pose_remain_s = 0;
   uint8_t strengthened_attack_remain_s = 0, strengthened_defence_remain_s = 0,
            strengthened_move_remain_s = 0;
+  uint16_t barrel_heat = 0, barrel_heat_limit = 0;
+  uint32_t injury_total_damage = 0;
+  bool has_weapon_heat = false;
+  bool has_injury_damage = false;
 };
 struct OutpostStatusState
 {
   uint32_t source_age_ms = 0;
   uint16_t outpost_own_hp = 0, outpost_enemy_hp = 0;
-  uint8_t outpost_own_status = 0, outpost_enemy_status = 0;
-  bool outpost_own_hp_valid = false, outpost_own_status_valid = false;
-  bool outpost_enemy_hp_valid = false, outpost_enemy_status_valid = false;
+  bool outpost_own_hp_valid = false;
+  bool outpost_enemy_hp_valid = false;
   bool outpost_own_activation_known = false, outpost_enemy_activation_known = false;
   int32_t outpost_own_activation_time_s = 0, outpost_enemy_activation_time_s = 0;
   uint32_t activation_source_age_ms = 0;
@@ -160,12 +166,6 @@ public:
   // 副作用：仅加锁读 pose_；stamp_ms 为本机接收毫秒，过期定位valid=false。
   BasePose base_pose() override;
 
-  // 读云台相对底盘的 yaw 偏角。
-  // 参数：无。
-  // 返回：double，单位弧度，已经减过 cfg.gimbal_zero_offset；没收到过 /yawmotor_angle 时是 0.0。
-  // 副作用：仅加锁读 gimbal_rel_。
-  double gimbal_relative() override;
-
   // 应用长期持有的A话题客户端。
   std::shared_ptr<RefereeClient> referee_client() const { return referee_client_; }
   std::shared_ptr<AimClient> aim_client() const { return aim_client_; }
@@ -187,8 +187,7 @@ public:
   // 参数：无。
   // 返回：RefereeSnapshot 值拷贝，字段含义见 ports.hpp（game_progress、hp、hp_max、shots、coins、
   //       own_outpost_hp、outpost_state、outpost_state_valid、stage_remain_s、stamp_ms、valid）。
-  // 副作用：仅加锁读 ref_。注意适配层没填 battery_ratio 与 power_limit_w，这两个字段一直是 -1（未知）；
-  //         没收到过 /referee/state 时 valid 为 false。
+  // 副作用：仅加锁读 ref_；没收到过 /referee/state 时 valid 为 false。
   RefereeSnapshot referee() override;
   std::array<OutpostState, 2> outpost_status() override;
 
@@ -204,11 +203,8 @@ public:
   // 返回：double，单位毫秒；未收到快照前为 1e9。
   // 副作用：仅加锁读快照时间缓存。
   double radar_age_ms() override;
-  int kills() override;
   std::array<Observation::Enemy, 5> radar_enemies() override;
   RadarTeamState radar_team_state() override;
-  std::array<Observation::Mate, 5> radar_mates() override;
-  std::array<Observation::Outpost, 2> radar_outposts() override;
 
   void configure_radar(double stale_ms, double lost_ms);
 
@@ -222,6 +218,15 @@ public:
   // 副作用：内容变化时向 /aim_executor/intent 提交 AimCommand；
   //         长期AimClient保存去重与编号，重建Decision不重置。
   void aim_set(uint8_t type, uint16_t id, bool fire, bool free_fire) override;
+  void aim_republish_pending();
+  uint64_t aim_set_count() const;
+  void aim_cue_set(uint64_t request_id, bool valid, double target_yaw) override;
+  uint64_t aim_request_id() override;
+  int chassis_mode() override;
+  void spin_omega_set(float omega_rad_s) override;
+  std::pair<RefereeClient::State::ConstSharedPtr, double> latest_referee_state() const;
+  uint64_t referee_rx_seq() const;
+  uint64_t aim_rx_seq() const;
 
   // 读自瞄跟踪结果的快照。
   // 参数：无。
@@ -315,14 +320,14 @@ private:
   using NavHandle = rclcpp_action::ClientGoalHandle<NavigationTarget>;
   rclcpp_action::Client<NavigationTarget>::SharedPtr nav_client_;  // 向 B 提交目标点 ID
   std::shared_ptr<AimClient> aim_client_;  // C意图、编号去重和最新匹配回执
+  std::atomic<uint64_t> aim_set_calls_{0};
+  rclcpp::Publisher<rm2027_interfaces::msg::AimCue>::SharedPtr aim_cue_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr spin_omega_pub_;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
 
   // 下面全部是通过订阅回调更新的状态缓存，读写都要加 mtx_。
   mutable std::mutex mtx_;  // mutable：getter 是 const 语义也要能加锁；构造后不可拷贝
   BasePose pose_{};         // 位姿缓存：x/y 米、yaw 弧度、stamp_ms 为本机接收毫秒、valid 由 odom 回调置 true
-  // 云台相对偏角，rad，= /yawmotor_angle 减去 cfg.gimbal_zero_offset
-  // 仅供内部过洞对正判定；v6 的 RL 观测不包含此角度。
-  double gimbal_rel_ = 0.0;
   int fold_state_ = kFoldUnknown;  // 0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   // 已提交给 B 的目标。nav_gen_ 区分每次提交，旧提交的迟到回调按代次丢弃。
   GoalState nav_state_ = kGoalIdle;  // Idle 无目标或被拒绝 / Running 在途 / Success 已到达
@@ -344,9 +349,6 @@ private:
   RefereeSnapshot ref_{};   // 裁判快照缓存，字段见 ports.hpp；收到第一帧前 valid=false
   AimView aim_{};           // 自瞄视图缓存：最多 5 个目标，count=0 且 valid=false 表示没数据
   std::array<Observation::Enemy, 5> radar_enemies_{};
-  std::array<Observation::Mate, 5> radar_mates_{};
-  std::array<Observation::Outpost, 2> radar_outposts_{};
-  int radar_kills_ = -1;
   std::chrono::steady_clock::time_point radar_received_{};
   bool radar_received_valid_ = false;
   RadarTeamState radar_team_;
@@ -354,6 +356,11 @@ private:
   double input_age_locked(const char* name) const;
   bool request_purchase(bool ammo, int amount);
   std::shared_ptr<RefereeClient> referee_client_;
+  RefereeClient::State::ConstSharedPtr latest_referee_state_;
+  double latest_referee_state_rx_s_ = -1.0;
+  uint64_t referee_rx_seq_ = 0;
+  uint64_t aim_rx_seq_ = 0;
+  int chassis_mode_ = -1;  // 0..3，无超时，未收到为 -1
 
   // 局面量，来自 /referee/summary 的可选字段；-1 = 发送方没给（未知）。
   double base_hp_ = -1.0;

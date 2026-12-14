@@ -16,7 +16,7 @@ double recovery_distance(const Observation& obs, const Config& cfg, int point_id
   double total = 0.;
   auto distance = [](Vec2 a, Vec2 b) { return std::hypot(a.x-b.x, a.y-b.y); };
   for (size_t count = 0; region != point->region; ++count) {
-    if (!cfg.caps.has_fold || cfg.strategy == 0 || count >= cfg.tunnels.size()) return unknown;
+    if (!cfg.caps.has_fold || count >= cfg.tunnels.size()) return unknown;
     const int id = nav::select_next_tunnel(cfg, region, point->region, position);
     if (id < 0) return unknown;
     const auto& tunnel = cfg.tunnels[id];

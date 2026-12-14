@@ -55,21 +55,28 @@ def audit(root):
     grant_total = sum(grant.get('amount',0) for grant in grants)
     resume_after_grants = bool(grants) and goals[1]['t'] >= max(grant['t'] for grant in grants)
     threshold_reached = scenario_ammo + grant_total >= 150
-    # Recovery must inhibit fire: only the designated command may fire.
+    # Recovery/en-route allows self-defense free_fire (0,0,fire=True,free_fire=True);
+    # designated enemy outpost command must not set free_fire=True; any other named target is disallowed.
     commands = [row['data'] for row in rows if row['kind']=='aim_command']
     designated = [cmd for cmd in commands if cmd['type']==2 and cmd['target']==1 and
                   not cmd['free_fire']]
-    stray_fire = [cmd for cmd in commands if cmd['fire'] and cmd not in designated]
+    self_defense = [cmd for cmd in commands if cmd['type']==0 and cmd['target']==0 and
+                    cmd['fire'] and cmd['free_fire']]
+    stray_fire = [cmd for cmd in commands if cmd['fire'] and cmd not in designated and cmd not in self_defense]
     commanded_fire = any(cmd['fire'] for cmd in designated)
     events = [row['data'] for row in rows if row['kind'] == 'engine_event']
     enemy = 'blue' if team=='red' else 'red'
     destroyed = [event for event in events if event.get('type')=='outpost_destroyed' and event.get('team')==enemy]
-    schema_ok = any(len(row['obs'])==105 for row in traces) and all(
-        len(row['obs'])==105 or (row['seq']==0 and row['obs']==[]) for row in traces)
-    hp = [row['obs'][50] for row in traces if len(row['obs'])==105 and row['obs'][49]==1]
+    schema = json.loads((Path(__file__).resolve().parents[1]/'src/sentry_decide/config/observation_schema.json').read_text())
+    obs_dim = schema['dimension']
+    feat = {name: i for i, name in enumerate(schema['features'])}
+    schema_ok = any(len(row['obs'])==obs_dim for row in traces) and all(
+        len(row['obs'])==obs_dim or (row['seq']==0 and row['obs']==[]) for row in traces)
+    hp = [row['obs'][feat['enemy_outpost_hp']] for row in traces
+          if len(row['obs'])==obs_dim and row['obs'][feat['enemy_outpost_known']]==1]
     damage = bool(hp) and min(hp)<hp[0]
     released = bool(destroyed) and any(row.get('rl_reason') in ('missing_or_stale','accepted') and
-        row['obs'][2]>=math.ceil(destroyed[0]['time']) for row in traces if len(row['obs'])==105)
+        row['obs'][feat['t_match_s']]>=math.ceil(destroyed[0]['time']) for row in traces if len(row['obs'])==obs_dim)
     mapped = [row['data'] for row in rows if row['kind']=='referee_event_mapped' and
               row['data']['wire']==[2,111 if enemy=='blue' else 11,0]]
     report = dict(scope='physical low-ammo recovery only, SDK Nav2/auto-aim substitutes; not training',
@@ -77,7 +84,8 @@ def audit(root):
         source_mismatch=mismatch,physics_frames=len(physics),physics_continuous=physics_continuous,
         physical_distances_m=distance,navigation_passed=route_passed,
         supply_grants=grants,supply_grant_total=grant_total,threshold_150_reached=threshold_reached,
-        resume_after_last_grant=resume_after_grants,schema_v10_shape=schema_ok,
+        resume_after_last_grant=resume_after_grants,schema_hash=schema['schema_hash'],
+        schema_shape_ok=schema_ok,
         designated_fire_commanded=commanded_fire,stray_fire_commands=stray_fire,
         enemy_outpost_initial_hp=hp[0] if hp else None,enemy_outpost_min_hp=min(hp) if hp else None,
         enemy_outpost_damage_observed=damage,engine_destruction_events=destroyed,

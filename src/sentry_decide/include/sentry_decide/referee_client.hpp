@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -34,6 +35,7 @@ class RefereeClient
     Intent intent;
     std::uint64_t epoch;
     bool submitted = false;
+    std::chrono::steady_clock::time_point last_sent{};
     std::optional<Result> result;
   };
   static std::size_t slot(std::uint8_t operation);

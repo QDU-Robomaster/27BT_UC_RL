@@ -35,8 +35,11 @@ int main(int argc, char** argv)
     auto executor_c = std::make_shared<AimExecutor>();
     BT::BehaviorTreeFactory factory;
     register_nodes(factory, context);
-    register_application_nodes(factory, context, ports->referee_client(), executor_c);
+    register_application_nodes(factory, context, ports->referee_client());
+    // C 独立进程自驱接口子树：D 不再进程内托管 C，这里显式注册 C 节点并单独建树。
+    register_aim_executor_nodes(factory, executor_c);
     factory.registerBehaviorTreeFromFile(SENTRY_MAIN_TREE_FILE);
+    factory.registerBehaviorTreeFromFile(SENTRY_AIM_TREE_FILE);
     factory.registerBehaviorTreeFromText(R"(
 <root BTCPP_format="4"><BehaviorTree ID="AimProbe">
   <SubmitAimIntent safe="{safe}"/>
@@ -49,6 +52,7 @@ int main(int argc, char** argv)
     host->decision_blackboard()->set("safe", safe);
     context->tick_decision = [host] { return host->tick(); };
     auto app = factory.createTree("Main", host->root_blackboard());
+    auto c_tree = factory.createTree("AimExecutorSubTree");
 
     std::vector<Command> intents, commands;
     std::vector<Receipt> results;
@@ -72,7 +76,10 @@ int main(int argc, char** argv)
       const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
       do {
         ros.spin_some();
-        if (tick) check(app.tickOnce() == BT::NodeStatus::RUNNING, "main never fails or completes");
+        if (tick) {
+          check(app.tickOnce() == BT::NodeStatus::RUNNING, "main never fails or completes");
+          c_tree.tickOnce();  // C 接口子树独立推进（对齐独立 C 进程自驱）
+        }
         std::this_thread::sleep_for(2ms);
       } while (std::chrono::steady_clock::now() < end);
     };
@@ -134,10 +141,13 @@ int main(int argc, char** argv)
           "decision client receives correlated result");
     previous = commands.size();
     receipt_pub->publish(receipt);
-    intent_pub->publish(intents.front());
-    pump(100);
+    pump(80);
     check(commands.size() == previous && results.size() == 1,
-          "duplicate intent and receipt do not reopen completed command or repeat result");
+          "duplicate receipt does not reopen completed command or repeat result");
+    intent_pub->publish(intents.front());
+    pump(80);
+    check(commands.size() == previous && results.size() == 2 && results.back().request_id == first_id,
+          "duplicate intent does not reopen completed command but replays result");
 
     // Each payload field changes the ID; same payload never creates another request.
     for (int field = 0; field < 4; ++field)
@@ -183,6 +193,27 @@ int main(int argc, char** argv)
     app.haltTree();
     host->halt();
     context->tick_decision = {};
+    c_tree.haltTree();
+
+    // 模拟 ros2 bag 提前订阅且存在短暂重传间隔：AimClient::republish_pending() 按 100 ms 幂等重发同一 request_id，收到 result 后停止。
+    {
+      check(client->submit(1, 104, true, false), "submit with active subscriber");
+      const auto rep_id = client->current_request_id();
+      pump(40, false);
+      const auto before_intents = intents.size();
+      std::this_thread::sleep_for(110ms);
+      check(client->republish_pending(), "republish_pending re-emits unacknowledged command after 100 ms");
+      pump(40, false);
+      check(intents.size() == before_intents + 1 && intents.back().request_id == rep_id,
+            "republished intent preserves request_id");
+      Receipt done;
+      done.request_id = rep_id;
+      result_pub->publish(done);
+      pump(40, false);
+      std::this_thread::sleep_for(110ms);
+      check(!client->republish_pending(), "acknowledged command stops republishing");
+    }
+
     std::cout << "PASS: C topology/QoS, dedup/IDs, 20 ms retry, stale/duplicate receipts, results, rebuild and standby\n";
   }
   catch (const std::exception& error)

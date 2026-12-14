@@ -28,6 +28,18 @@ const PointDef* find_point(const Config& cfg, int id);
 double point_depth(const Observation& obs, const Config& cfg, const PointDef& p);
 bool nearest_enemy_pos(const Observation& obs, const Config& cfg, Vec2& out);
 
+// 三级开火安全优先级（独立于静默 PausePolicy）
+enum FireSafetyTier : int
+{
+  kFireTierHardCease = 1,    // 硬撤火：非赛 / 阵亡 / 过洞 / 未展开 / 未收到合法裁判或触发sim守卫
+  kFireTierAutoDefense = 2,  // 自卫交权：比赛中裁判断联(referee_alive==false) 或 操作手接管(nav_phase==3)
+  kFireTierNormal = 3,       // 正常控制：固定开局或 HRL 决策
+};
+
+FireSafetyTier evaluate_fire_safety(const RefereeSnapshot& ref, int nav_phase, int fold_state,
+                                    bool has_fold);
+bool is_target_q91_blocked(const Observation::Enemy& e, const Observation& obs, const Config& cfg);
+
 // 决策只接受RL；非法联合动作返回 source=Paused，不生成替代意图。
 Observation build_observation(Ports& ports, const Config& cfg, PlanState& plan,
                               uint32_t seq, double now_s);

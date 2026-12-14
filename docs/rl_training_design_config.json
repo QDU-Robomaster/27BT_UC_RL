@@ -3,7 +3,7 @@
   "version": "hrl-first-baseline-v1",
   "training_started": false,
   "observation": {
-    "serialized_schema": "sentry-obs-v10-105",
+    "serialized_schema": "sentry-obs-v11-149",
     "window_frames": 5,
     "sample_period_ms": 100,
     "interval_tolerance_ms": 25,
@@ -37,7 +37,7 @@
     "early_reselect_on_no_endpoint": true,
     "reset_period_after_reselect": true,
     "all_goals_empty": "pause-new-actions",
-    "complete_goal": "NONE-until-next-scheduled-manager",
+    "complete_goal": "immediate-manager-reselect-and-reset-period",
     "clear_window_on_invalid_frame_or_takeover": true
   },
   "ppo": {

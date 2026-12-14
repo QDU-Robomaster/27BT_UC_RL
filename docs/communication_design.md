@@ -1,6 +1,10 @@
 # 01 通信约定
 
-更新日期：2026-11-29。裁判业务字段以 [RefereeSummary.msg](../src/rm2027_interfaces/msg/RefereeSummary.msg) 为准，本文说明其线布局与其他通信约定，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
+
+> **私有仓库 `QDU-Robomaster/bsp-linux-autoaim` 使用边界（所有者 2026-12-05 定）**：自瞄仓库 `QDU-Robomaster/bsp-linux-autoaim` 为**私有上游仓库，严格只读**——严禁修改上游仓库内的任何内容，严禁向其提交、推送或上传任何东西，也不得将其私有代码或衍生内容上传至任何 GitHub 或公开位置；只允许在本地副本修改，绝不上传。本文档中涉及自瞄的任何需求、设计或联调步骤均受此边界约束。
+
+更新日期：2026-12-06。裁判业务字段以 [RefereeSummary.msg](../src/rm2027_interfaces/msg/RefereeSummary.msg) 为准，本文说明其线布局与其他通信约定，电控与上位机须同步使用本版载荷。执行器现状见[执行器与完成状态](../README.md)，后续顺序见[实施规划](roadmap.md)，2026-12-06 位置估计与云台预瞄总方案见 [敌方位置估计与云台粗指向预瞄设计方案](gimbal_cue_and_track_estimator_design_20261206.md)，电控专项对接清单见 [电控接口与配合清单](ec_interface_requirements_20261206.md)。
 
 电控提供已解析的具名业务数值；桥只做LibXR与ROS 2格式转换。上位机不接收、不解析裁判系统原始帧，不从裁判帧位宽推导购买限制。LibXR自己的封包、校验和串口传输属于桥的传输职责。电控与裁判系统之间如何解析、发送，由电控实现。
 
@@ -12,7 +16,7 @@
 
 ## 话题名与方向
 
-下列是 **LibXR话题名**，名称区分大小写，前面不带`/`。使用当前`libxr_def_domain`域、USB CDC串口；上位机默认`/dev/ttyACM0`，波特率参数115200。电控发送侧使用SharedTopicClient，接收侧使用SharedTopic，按自身模块实例化方式接入。
+下列是 **LibXR话题名**（现行共 **8 个串口话题名**，其中 `chassis_mode` 双向，对应 6 上行 + 3 下行），名称区分大小写，前面不带`/`。使用当前`libxr_def_domain`域、USB CDC串口；上位机默认`/dev/ttyACM0`，波特率参数115200。电控发送侧使用SharedTopicClient，接收侧使用SharedTopic，按自身模块实例化方式接入。另外，电控直连本地自瞄进程发送的 `robot_game_ref`（`RefereeTypes::RobotGameRefereePack`）与本文 `ros2_libxr` 的 310 字节 `sentry_ref` 通道相互独立、互不干扰。
 
 | LibXR话题名 | 方向 | 载荷类型 | payload字节数 | ROS2接口及含义 |
 |---|---|---|---:|---|
@@ -22,7 +26,7 @@
 | `sentry_remote_buy_bullet_times` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.remote_buy_bullet_times`，远程买弹累计次数目标 |
 | `sentry_remote_buy_hp_times` | 上位机→电控 | `uint16_t` | 2 | `/ref_tx.remote_buy_hp_times`，远程买血累计次数目标 |
 | `sentry_state` | 上位机→电控 | `uint8_t` | 1 | `/ref_tx.state`，目标姿态1..6 |
-| `chassis_mode` | 双向 | `uint8_t mode` | 1 | 上位机请求模式，电控回传当前模式。0 RELAX / 1 INDEPENDENT / 2 ROTOR / 3 FOLLOW |
+| `chassis_mode` | 双向 | `uint8_t mode` | 1 | `/chassis_mode_cmd`（请求模式）与 `/chassis_mode`（回读当前模式），0 RELAX / 1 INDEPENDENT / 2 ROTOR / 3 FOLLOW |
 | `fold_cmd` | 上位机→电控 | `uint8_t` | 1 | `/fold_cmd`，0保持/1折叠/2展开 |
 
 ## 购买和成功反馈
@@ -44,7 +48,7 @@
 字段顺序与最新版 `RefereeSummary.msg` 的数据字段声明顺序完全一致，共116个字段、310字节。
 数组按字段连续存放，数组元素依次为敌方1号重装、3号步兵、4号步兵、7号哨兵。
 桥逐字段转发，不生成时间戳、不推导未知标志、不计算缺失数据；`ally_7_hp` 也是独立接收的字段。
-未知值按消息注释由电控提供，桥原样转发。`EVENT_*` 是编号常量，不占载荷；事件只传最后三个字节。
+未知值按消息注释由电控提供，桥原样转发。`EVENT_*` 是编号常量，不占载荷；事件占偏移 299..301（3 字节），末尾 8 字节（偏移 302..309）为 17mm 枪管热量遥测。
 例如 `latest_event_id=7, latest_event_param_1=2, latest_event_param_2=0` 表示R侧基地改为蓝方临时控制。
 
 长度与当前布局不符的载荷会被丢弃，不提供旧字段兼容映射；电控与桥须同步使用本版载荷。
@@ -65,7 +69,7 @@
 | 15 | `current_state` | `uint8_t` | 1 | 基础姿态：己方哨兵 |
 | 16 | `own_mech_state` | `uint8_t` | 1 | 己方能量机关当前是否具备进入“正在激活”状态的条件 |
 | 17 | `out_of_combat` | `uint8_t` | 1 | 己方哨兵当前是否处于脱战状态 |
-| 18 | `team_allowance_left` | `uint16_t` | 2 | 己方队伍剩余可兑换的 17mm 允许发弹量 |
+| 18 | `team_allowance_left` | `uint16_t` | 2 | 己方队伍剩余可兑换的 17mm 允许发弹量（65535 表示未知） |
 | 20 | `posture_strengthened` | `uint8_t` | 1 | 己方哨兵当前是否处于强化姿态 |
 | 21 | `attack_pose_remain_s` | `uint8_t` | 1 | 己方哨兵进入进攻姿态后，弱化前剩余时间，单位 s |
 | 22 | `defence_pose_remain_s` | `uint8_t` | 1 | 己方哨兵进入防御姿态后，弱化前剩余时间，单位 s |
@@ -174,14 +178,14 @@
 
 A的 `RefereeState.msg` 含新版汇总除 `map_target_x/y` 外的114个数据字段（R/B侧字段改用own/enemy命名）及全部事件常量，另含 `has_operator_target`、`operator_target_x`、`operator_target_y` 三个操作手目标字段，共117个数据字段；`referee_state.cpp` 完成字段转发与红蓝/坐标转换。`can_remote_heal/ammo` 仅作为观测交给决策，A不据此拦截请求；请求、命令、结果接口及队列、成功回读和超时逻辑保持现状。
 
-决策适配层同步使用新版字段：前哨机制读取 `outpost_r/b_mechanism_time`，基地机制不再用于前哨；敌方弹量读取 `enemy_bullet_17_remain`。已删除的RFID占位、复活资格、装甲和旧四态前哨状态，在旧观察接口中保持未知。新版没有位置有效标志和未知坐标约定，因此旧敌方观察中的 `known/visible` 保持未知，坐标在A状态中完整保留，旧观察的 `rel` 也原样保存；后续位置可用性策略由决策确定。本地接收年龄按每份A状态更新，不再使用已删除的雷达序号或源年龄，不代表服务器源数据的新鲜度。
+决策适配层同步使用新版字段：前哨机制读取 `outpost_own_mechanism_time` / `outpost_enemy_mechanism_time`，基地机制不再用于前哨；敌方弹量读取 `enemy_bullet_17_remain`。已删除的RFID占位、复活资格、装甲和旧四态前哨状态从旧接口移除，不再作为有效输入。按 2026-12-06 约定，电控对不可见敌方及无效队友坐标填 `NaN`，热量按 `limit > 0` 判有效；决策侧 `RobotTrackEstimator` 对敌方做 `FRESH / COASTING(0~1.5s) / MEMORY(1.5~15s) / LOST` 统一轨迹估计（[总方案](gimbal_cue_and_track_estimator_design_20261206.md)）。本地接收年龄按每份A状态更新，不再使用已删除的雷达序号或源年龄，不代表服务器源数据的新鲜度。
 
 以下消息均属于`rm2027_interfaces/msg`，折叠接口除外。A内部队列只通过话题接收请求，不与决策树共享内存请求表。
 
 | ROS话题 | 类型 | 发布方→订阅方 | 内容 |
 |---|---|---|---|
 | `/referee/summary` | `RefereeSummary` | 桥→A | 完整业务状态，含操作手坐标 |
-| `/referee/state` | `RefereeState` | A→决策/客户端 | summary除去`map_target_x/y`的其余业务字段 |
+| `/referee/state` | `RefereeState` | A→决策/B/客户端 | 含己方坐标变换后的业务字段及 `has_operator_target`、`operator_target_x/y`（共 117 数据字段） |
 | `/referee/intent` | `RefereeIntent` | 应用客户端→A | 每条一个业务动作 |
 | `/referee/result` | `RefereeResult` | A→应用客户端 | 按request_id关联终态 |
 | `/ref_tx` | `SentryCommand` | A→桥 | 完整四字段累计目标及姿态 |
@@ -214,20 +218,29 @@ FAILED的目标字段按失败阶段解释：参数非法或累计目标不可�
 
 当前业务观测从A出口供决策使用；操作手坐标由A转换到己方决策系，人工占用及交还由B处理，RosPorts不再承担操作手任务。B的NavigationTarget action和C的四话题接口均已实现；决策侧调用、结果读取与重建行为见[决策调用A/B/C](decision_executor_contract.md)。
 
-裁判链路失效沿用现有字段，不增加通道：只有下位机明确给出`referee_alive=false`且保留的`game_progress=4`时，决策`Standby`向C提交`(target_type=0,target_id=0,fire=true,free_fire=true)`，立即把目标选择和开火权交给自瞄。其他阶段、尚未收到裁判数据或被实车仿真数据源守卫拦截时，`Standby`仍提交全禁火值。桥、A、B、C均不重新解释该组合。
+裁判链路失效沿用现有字段，不增加通道，并按 2026-12-06 确认的**三级开火安全优先级**执行（已取代旧 `Standby` 节点）：
+1. **优先级 1（硬安全撤火）**：非比赛阶段（`game_progress != 4`）、自身阵亡（`remain_hp == 0`）、过洞/折叠中（`nav_phase == 2` 或 `caps.has_fold && fold_state != kFoldUnfolded`）、尚未收到裁判或数据源守卫拦截时，决策显式向 C 提交 `(0,0,false,false)` 且禁用预瞄流（`cue.valid = false`）；
+2. **优先级 2（断联/人工自主自卫，前提是未触发优先级 1）**：下位机明确上报 `referee_alive=false` 且 `game_progress=4` 时，或操作手接管导航（`nav_phase == 3`）且处于非过洞/未折叠的可开火状态时，决策提交 `(0,0,true,true)` 且置 `cue.valid = false`，交由自瞄自主选敌开火；
+3. **优先级 3（正常控制）**：按固定开局或 HRL 提交，由 [决策调用 A、B、C](decision_executor_contract.md) 与 [总方案第 4 节](gimbal_cue_and_track_estimator_design_20261206.md#4-free_fire-规则与三级开火安全优先级第-2-项已全部闭环) 定义。
 
 ## B导航执行器ROS接口
 
+B为独立常驻节点（`navigation_executor_node`），完整执行树和设计见 [B计划](../src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)，几何真源位于 `src/sentry_decide/config/geometry/`。
+
 | 方向 | 接口 | 类型 | 含义 |
 |---|---|---|---|
-| 决策→B | `/navigation_executor/navigate` | `rm2027_interfaces/action/NavigationTarget` | Goal含`int32 target_point_id`和`int32[] route_point_ids`；有序途经点可为空 |
+| 决策→B | `/navigation_executor/navigate` | `rm2027_interfaces/action/NavigationTarget` | Goal含`int32 target_point_id`和`int32[] route_point_ids`（支持 0～4 个有序途经点） |
 | B→决策 | 同一action的feedback | `uint8 phase` | 0空闲/1普通导航/2过洞/3人工占用 |
-| B→决策 | 同一action的result | 空Result | 已接受任务仅成功或取消，无FAILED；调用身份使用ROS action goal身份 |
+| B→决策 | 同一action的result | 空Result | 已接受任务仅`SUCCEEDED`或`CANCELED`，无FAILED；调用身份使用ROS action goal身份 |
 | B→决策 | `/navigation_executor/phase` | `std_msgs/msg/UInt8` | 持续发布阶段，取消后仍可读取真实洞内阶段 |
+| A→B | `/referee/state` | `rm2027_interfaces/msg/RefereeState` | 读取已换边且已转至`decision`系的 `has_operator_target / operator_target_x/y`、`out_of_combat`、`game_progress` 等 |
+| 定位→B→决策 | `/odom` → `/sentry_pose` | `nav_msgs/msg/Odometry` / `geometry_msgs/msg/PoseStamped` | B订阅 `map` 系 `/odom`，经相似变换 `T` 发布 `decision` 系 `/sentry_pose` |
 
-非法最终点或途经点在接受阶段拒绝，不进入任务执行。当前决策叶只传最终点及空途经数组；不要据action已支持数组就认定完整RL路线已接入。负点ID不是B的停车指令，决策的无目标值由端口转为取消自己的goal。B自行处理Nav2、模式、机构、人工优先与洞中交接，详见[B设计](../src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)。
+非法最终点或途经点在接受阶段直接 REJECT，不进入任务执行；B 不使用 `/current_region`、`/goal_pose`、`/nav_status`、`/nav_cancel` 或 `/cmd_vel`，不发速度命令。负点ID不是B的停车指令，决策无目标时由端口取消自己的goal。人工任务期间新决策请求只保留最新，洞内等对侧对正点到达并展开及`ROTOR`确认后切换，人工到点后连续脱战满10秒交还（无60秒超时）。B自行处理Nav2、模式、机构、人工优先与洞中交接。
 
 ## 坐标与身份
+
+裁判车辆 ID 中的“红方”和“蓝方”指车辆所属阵营。对 1、3、4、7 号车，红车 ID 分别为 `1/3/4/7`，蓝车 ID 分别为 `101/103/104/107`。同一辆车的 ID 不随观察方改变。
 
 人工显式指定 `own_team:=red|blue`。桥保持官方固定场地坐标；A将红蓝转换为己方/敌方以及己方决策坐标；B负责map相似标定与位姿发布；决策不做坐标变换。
 
@@ -240,6 +253,12 @@ A的 `/referee/state` 含己方坐标的队友、敌人和操作手目标，红�
 当前桥使用LibXR v1：16字节头+payload+1字节尾CRC8。头依次为前缀1字节、长度LE24、话题CRC32 LE32、时间戳微秒LE48、版本1字节、头CRC8；版本1，前缀0x5A。头CRC8覆盖前15字节，尾CRC8覆盖头和payload。CRC8反射多项式0x8C、初值0xFF；话题CRC32反射多项式0xEDB88320、初值0xFFFFFFFF、无最终取反。
 
 电控使用同版本LibXR原生封包。完整`sentry_ref`包327字节，其中payload310字节；这些是LibXR传输信息，不能用于判断兑换成功。
+
+## 2026-12-06 新增线语义约定（不改 310 字节载荷）
+
+1. **敌方与队友坐标不可见或超 `1.0 s` 未更新填 IEEE 754 `NaN`**：在现行 310 字节 `sentry_ref` 中，当某敌方（`enemy_x[i], enemy_y[i]`）不可见/无有效定位或超过 `1.0 s` 未收到新有效定位，或某己方队友（`heavy_x/y`, `standard_3_x/y`, `standard_4_x/y`）未收到/定位无效/超时时，电控必须将对应 `float` 填为 **IEEE 754 `NaN`**（不再填默认 `0.0f` 或无限重发旧缓存）。蓝方 `28 - x, 15 - y` 变换后仍为 `NaN`，不会产生 `(28, 15)` 假坐标。**注意：操作手 `map_target_x/y` 不适用 `NaN` 规则，无目标时仍保持 `(0, 0)`，严禁填 `NaN`。**
+2. **17mm 枪口热量有效性约定**：`self_17mm_barrel_heat` 与 `self_shooter_barrel_heat_limit`（载荷偏移 302～305）直走 `sentry_ref → ros2_libxr → /referee/state` 送达决策（不绕行自瞄）。电控未收到裁判系统首包热量上限前保持 `self_shooter_barrel_heat_limit = 0`；收到后正常填入 `> 0` 的上限与当前热量。决策侧仅在 `referee_alive == true && fresh && limit > 0` 时认定热量有效并解算比值（保留 `> 1` 超限值）。
+3. **姿态反馈**：电控通过 `ahrs_quaternion` 上报姿态，无需提供 `ahrs_yaw_offset`。见[电控清单第 6 项](ec_interface_requirements_20261206.md#L20)。
 
 ## 电控联合验收清单
 
@@ -391,27 +410,6 @@ _Static_assert(sizeof(RefereePackWire) == 310, "sentry_ref payload must be 310 b
 #endif
 ```
 
-## B导航执行器ROS接口
-
-B为独立常驻节点；执行树和完整设计见 [B计划](../src/sentry_decide/NAVIGATION_EXECUTOR_PLAN.md)。本节不改变上述A或LibXR线协议。
-
-| 方向 | 名称 | 类型 | 语义 |
-|---|---|---|---|
-| 决策→B | /navigation_executor/navigate | rm2027_interfaces/action/NavigationTarget | Goal: int32 target_point_id，int32[] route_point_ids；Result为空；Feedback: uint8 phase |
-| B→决策 | /navigation_executor/phase | std_msgs/UInt8 | 0空闲、1普通导航、2过洞（含折叠/展开确认）、3人工占用；无活动决策请求时仍发布 |
-| 定位→B | /odom | nav_msgs/Odometry | header.frame_id=map，按标定换至referee_field后判区；导航不返回region |
-| 桥→B | /referee/summary | rm2027_interfaces/RefereeSummary | map_target_x/y、referee_alive、out_of_combat、game_progress |
-| 桥→B | /fold_state | std_msgs/UInt8 | 0未知/1折叠中/2已折叠/3展开中/4已展开 |
-| B→桥 | /fold_cmd | std_msgs/UInt8 | 1折叠/2展开；每个tick持续发送，反馈目标状态后停止 |
-| B→Nav2 | /navigate_to_pose | nav2_msgs/action/NavigateToPose | 对正点、决策目标/途经点ID、人工坐标 |
-| B→Nav2 | /navigate_through_poses | nav2_msgs/action/NavigateThroughPoses | 一次提交[洞中心,对侧对正点]；中心不停 |
-
-B只以SUCCEEDED和CANCELED结束。非法最终点或途经点ID在接受阶段REJECT；不进执行，不产生FAILED。决策等待节点仅在最终目标成功时返回SUCCESS，其余等待均RUNNING；取消由发起方处理，没有失败分支。Result为空的原因是只有成功和取消，不需要状态字段。
-
-人工任务持续期间新决策请求保留最新，不能提前成功；洞中新目标等对侧对正点到达并展开及ROTOR确认后才执行。人工到点后连续脱战满10秒交还（中断清零），交还后把最新决策点交导航判到达。折叠或展开始终未确认，phase持续为2，保持当前阶段并持续发送对应命令，直到反馈确认。
-
-B不使用/current_region、/goal_pose、/nav_status、/nav_cancel或/cmd_vel；不发布Twist或任何速度。替换和取消只针对B自己持有的Nav2 goal handle，旧回调按generation隔离。几何真源位于src/sentry_decide/config/geometry/。
-
 ## 底盘模式闭环
 
 桥新增 ROS 话题 `/chassis_mode_cmd` 和 `/chassis_mode`，消息载荷均为 `std_msgs/msg/UInt8`。`/chassis_mode_cmd` 由导航执行器 B 发布，`2` 请求 ROTOR，`3` 请求 FOLLOW。桥将该字节原样发送到 LibXR 话题 `chassis_mode`。
@@ -422,9 +420,9 @@ B不使用/current_region、/goal_pose、/nav_status、/nav_cancel或/cmd_vel；
 
 B 的 ROS 命令 `/chassis_mode_cmd` 与反馈 `/chassis_mode` 均为 `std_msgs/msg/UInt8`，字段为 `data`，对应线上的 `uint8_t mode`。B 缓存最近一次模式和折叠反馈，不要求连续发帧，不附加反馈超时。模式、折叠、展开等待节点每个 tick（50 ms）先检查状态，未达目标则发送，确认后停止发送。折叠中仍发折叠，展开中仍发展开。
 
-## C自瞄执行器ROS接口
+## C自瞄执行器与 2026-12-06 自瞄预瞄桥规划
 
-C为独立普通ROS节点 `aim_executor`；主程序持有节点，主树调用 `AimExecutorSubTree`，Decision只提交意图。此接口不经过电控桥。
+现行 C 节点（`aim_executor`）为决策树内的 ROS 节点；现行四话题离散命令接口不经电控串口桥：
 
 | 方向 | 话题 | 消息 |
 |---|---|---|
@@ -436,7 +434,7 @@ C为独立普通ROS节点 `aim_executor`；主程序持有节点，主树调用 
 ```text
 # AimCommand.msg
 uint64 request_id
-int32 target_type
+int32 target_type   # 0无 / 1敌方地面车(官方红蓝ID) / 2前哨(0己/1敌)
 int32 target_id
 bool fire
 bool free_fire
@@ -447,6 +445,24 @@ uint64 request_id
 
 全部使用 `rclcpp::QoS(rclcpp::KeepLast(10)).reliable().durability_volatile()`。决策内容变化生成新request_id；C持续以20 ms周期发送当前命令，收到相同request_id回执后停止，由主树C子树上报一次result。新命令替换旧命令，不匹配回执忽略；重复当前ID不重置已完成状态。回执仅表示“收到”，不表示命中或开火完成，不定义失败、超时及置信度判断。
 
-普通待机由决策提交`(0,0,false,false)`。只有A转发到下位机明确给出的`referee_alive=false`且`game_progress=4`时，决策`Standby`才提交`(0,0,true,true)`，立即把目标选择和开火权交给自瞄；未收到裁判数据、实车仿真数据源守卫触发或其他比赛阶段仍提交全禁火值。C只转发决策生成的命令，不自行判断裁判存活、比赛阶段、导航到点或机构状态；本轮A/B/C的ROS接口不变。
+**开火与待机规则（2026-12-06 已定，取代旧 `Standby`）**：非比赛阶段、自身阵亡、过洞/折叠中、或未收裁判/触发数据源守卫时，决策必须显式提交 `(0,0,false,false)` 硬撤火并置预瞄流 `valid=false`；比赛中下位机明确上报 `referee_alive=false && game_progress=4`，或操作手接管（`nav_phase==3`）且处于可开火状态（非洞中/未折叠）时，决策提交 `(0,0,true,true)` 交由自瞄自主选敌开火。C 只按规则转发命令，不自行判断裁判、阶段或机构状态。
 
 C的result由独立子树发布，决策长期AimClient接收并按当前编号缓存，可通过`RosPorts::aim_client()->result()`读取；当前没有根黑板aim_results键，也未据此判断战斗任务完成。未收到匹配receipt时持续重传；收到后定时器立即停发，主树下一次推进时上报一次result。旧`topics.*.aim_cmd`字段仍参加非空校验，但不改变C固定话题。
+
+### 2026-12-06 定稿扩展：独立本机 `127.0.0.1` UDP 自瞄桥与底盘交战自转通道
+
+1. **独立本机 `127.0.0.1` UDP 自瞄桥（`autoaim_bridge_node` ↔ 本地 `rm_auto_aim`）**：
+   同机 `q8b` 上的本地自瞄 `rm_auto_aim` 为纯 LibXR 进程（不依赖 ROS 2），且作为发送给电控 `target_euler` / `fire_notify` 的唯一云台控制出口（精瞄、水平粗指向预瞄与到位后 ±15° 扫视共用同一套 `target_euler` 下发格式）。自瞄 UDP 桥作为**独立节点**实现（可复用 `shared_topic` 库，不修改已修复的串口桥主程序 `bridge_node.cpp`，**不走电控串口**）：
+
+| LibXR 话题（127.0.0.1 UDP） | 方向 | 对应 ROS 2 话题 | 语义与格式说明 |
+|---|---|---|---|
+| `aim_command` | 桥→自瞄 | `/aim_executor/command` | 低频离散目标与 `fire / free_fire` 硬门控，带 `request_id` |
+| `aim_cue`（新增） | 桥→自瞄 | `/aim_executor/cue`（新增） | **高频水平预瞄绝对偏航角流**（`uint64 request_id, bool valid, float64 target_yaw`，不传俯仰角），无回执、只认最新帧；与 `AimCommand` 严格拆分 |
+| `aim_receipt` | 自瞄→桥 | `/aim_executor/receipt` | 收到离散 `aim_command` 即回复 `request_id` 回执 |
+| `aim_targets` | 自瞄→桥 | `/sentry/aim_targets` | 自瞄 `TrackSet` 最多 5 个视觉跟踪目标（统一方位角为相对云台光轴前向 `0`、左正右负 `atan2(-x, y)`）+ **当前云台绝对偏航角 `gimbal_yaw`**（`rad`, `[-π, π]`），不捎带热量 |
+
+2. **决策 → 导航底盘自转角速度通道（`CombatSpinController`）**：
+
+| ROS 话题 | 类型 | 发布方→订阅方 | 内容与超时规则 |
+|---|---|---|---|
+| `/sentry/spin_omega` | `std_msgs/msg/Float32` | 决策→导航栈 | 20 Hz 发布目标自转角速度 $\omega$（`rad/s`，左正右负，`0.0` 为停转，`KeepLast(1), Reliable, Volatile`）。导航侧超 `300 ms` 未收到新帧自动归零，过洞双钳位；电控仅在 `chassis_mode == 2 (ROTOR)` 响应 $\omega$。 |

@@ -115,12 +115,12 @@ uint16 ally_7_hp
 # 当前血量：敌方基地
 uint16 enemy_base_hp
 
-# 当前血量：场地 R 侧前哨
-# R 只表示前哨位于场地哪一侧，不表示控制方
+# 当前血量：己侧前哨（蓝方已由 A 换边）
+# own 只表示前哨位于己方开局一侧，不表示控制方
 uint16 outpost_own_hp
 
-# 当前血量：场地 B 侧前哨
-# B 只表示前哨位于场地哪一侧，不表示控制方
+# 当前血量：对侧前哨（蓝方已由 A 换边）
+# enemy 只表示前哨位于对方开局一侧，不表示控制方
 uint16 outpost_enemy_hp
 
 # 己方总伤害减敌方总伤害
@@ -241,27 +241,27 @@ uint8 base_own_control
 uint8 base_enemy_control
 
 # 位置 x：己方 1 号重装机器人
-# 己方决策坐标系 decision，单位 m
+# 己方决策坐标系 decision，单位 m；无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）
 float32 heavy_x
 
 # 位置 y：己方 1 号重装机器人
-# 己方决策坐标系 decision，单位 m
+# 己方决策坐标系 decision，单位 m；无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）
 float32 heavy_y
 
 # 位置 x：己方 3 号步兵机器人
-# 己方决策坐标系 decision，单位 m
+# 己方决策坐标系 decision，单位 m；无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）
 float32 standard_3_x
 
 # 位置 y：己方 3 号步兵机器人
-# 己方决策坐标系 decision，单位 m
+# 己方决策坐标系 decision，单位 m；无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）
 float32 standard_3_y
 
 # 位置 x：己方 4 号步兵机器人
-# 己方决策坐标系 decision，单位 m
+# 己方决策坐标系 decision，单位 m；无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）
 float32 standard_4_x
 
 # 位置 y：己方 4 号步兵机器人
-# 己方决策坐标系 decision，单位 m
+# 己方决策坐标系 decision，单位 m；无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）
 float32 standard_4_y
 
 # =====================================================================
@@ -270,7 +270,8 @@ float32 standard_4_y
 # 己方决策坐标系 decision，单位 m。
 # 数组顺序：敌方 1 号重装、敌方 3 号步兵、
 # 敌方 4 号步兵、敌方 7 号哨兵。
-# 协议没有位置置信度、position_known 或 visible 字段。
+# 协议没有位置置信度、position_known 或 visible 字段；
+# 无有效定位或超过 1.0 s 未更新时为 IEEE 754 NaN（蓝方旋转后仍为 NaN）。
 
 # 敌方 1、3、4、7 号机器人 x 坐标
 float32[4] enemy_x
@@ -436,8 +437,8 @@ bool can_remote_heal
 bool can_remote_ammo
 
 # Buff 所属机器人编号
-# 1、3、4、7 为己方
-# 101、103、104、107 为敌方
+# 1、3、4、7 为红方
+# 101、103、104、107 为蓝方（固定归属阵营，不随观察方变化）
 uint16 buff_robot_id
 
 # Buff 类型
@@ -510,7 +511,8 @@ uint8 EVENT_ROBOT_KILLED=1
 # param_1：11 表示红方前哨，111 表示蓝方前哨
 uint8 EVENT_OUTPOST_DESTROYED=2
 
-# 己侧前哨控制状态改变
+# 场地 R 侧前哨控制状态改变
+# A 原样透传官方事件编号，不为蓝方互换
 # param_1：
 # 1 红方临时控制
 # 2 红方完全控制
@@ -518,7 +520,8 @@ uint8 EVENT_OUTPOST_DESTROYED=2
 # 4 蓝方完全控制
 uint8 EVENT_R_OUTPOST_CONTROL_CHANGED=5
 
-# 对侧前哨控制状态改变
+# 场地 B 侧前哨控制状态改变
+# A 原样透传官方事件编号，不为蓝方互换
 # param_1：
 # 1 红方临时控制
 # 2 红方完全控制
@@ -526,13 +529,15 @@ uint8 EVENT_R_OUTPOST_CONTROL_CHANGED=5
 # 4 蓝方完全控制
 uint8 EVENT_B_OUTPOST_CONTROL_CHANGED=6
 
-# 己侧基地控制方改变
+# 场地 R 侧基地控制方改变
+# A 原样透传官方事件编号，不为蓝方互换
 # param_1：
 # 1 红方完全控制
 # 2 蓝方临时控制
 uint8 EVENT_R_BASE_CONTROL_CHANGED=7
 
-# 对侧基地控制方改变
+# 场地 B 侧基地控制方改变
+# A 原样透传官方事件编号，不为蓝方互换
 # param_1：
 # 1 蓝方完全控制
 # 2 红方临时控制

@@ -1,6 +1,10 @@
 # 己方决策坐标与 map 标定
 
-> **版本说明**：本文对应 2026-11-19 的本地开发实现。标定脚本、新坐标接线与 v9 观测接口未随本文档提交；下面的命令和验证记录仅适用于该实现工作区。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
+
+> **私有仓库 `QDU-Robomaster/bsp-linux-autoaim` 使用边界（所有者 2026-12-05 定）**：自瞄仓库 `QDU-Robomaster/bsp-linux-autoaim` 为**私有上游仓库，严格只读**——严禁修改上游仓库内的任何内容，严禁向其提交、推送或上传任何东西，也不得将其私有代码或衍生内容上传至任何 GitHub 或公开位置；只允许在本地副本修改，绝不上传。本文档中涉及自瞄的任何需求、设计或联调步骤均受此边界约束。
+
+> **版本说明（2026-12-06 同步）**：本文描述已落地的 `own_team`、A 红蓝变换与 B 六洞标定 `/sentry_pose` 坐标流水线；最新决策观测与预瞄总方案见 [gimbal_cue_and_track_estimator_design_20261206.md](gimbal_cue_and_track_estimator_design_20261206.md)。
 
 2026-11-19 用户确认并授权：A 做红蓝转换，B 做 map 标定，决策不做坐标变换。本次不新增定位质量检查、接收超时或等待定位流程。
 
@@ -29,7 +33,7 @@ T 不随阵营变化。B 的 `/odom` 输入为 map 位姿，输出 `/sentry_pose
 
 桥保留 `/referee/summary` 的 `map_target_x/y`（数值实际为官方场地坐标）。**2026-11-25 用户明确确认：首次操作前下位机默认发官方坐标 `(0,0)`，操作手不会指定此点；比赛结束后下位机也恢复为 `(0,0)`。原始 `(0,0)` 必须直接作为无目标丢弃，在红蓝转换和 map 转换之前完成判断，不能转换后进入导航。** 特别注意：蓝方若先转换，会把无目标 `(0,0)` 变成 `(28,15)`，误触发人工导航。
 
-首次有效操作后下位机持续发送最近目标；有新目标发新的，无新目标重发旧的。操作手不会再次点击完全相同的坐标，因此坐标变化才算新目标，同坐标按重发处理。比赛结束清空 B 的人工任务及坐标去重历史是用户确认的要求，不能把本次文档记录当作代码已落实；此前审阅记录显示释放任务尚未清除去重历史。本场景不考虑上下位机重启，操作手不选机器人 ID。确认记录与历史审阅见[审阅总账](usage_conventions_review.md#5-操作手目标所有隐含前提)。A 在原始坐标中判断目标存在性后发布：
+首次有效操作后下位机持续发送最近目标；有新目标发新的，无新目标重发旧的。操作手不会再次点击完全相同的坐标，因此坐标变化才算新目标，同坐标按重发处理。比赛结束清空 B 的人工任务及坐标去重历史是用户确认的要求（后续与其余 B 优化一起按授权推进）。本场景不考虑上下位机重启，操作手不选机器人 ID。A 在原始坐标中判断目标存在性后发布：
 
 - `has_operator_target`
 - `operator_target_x/y`：己方决策坐标
@@ -73,7 +77,7 @@ map_calibration: calibration/map_to_decision.yaml
 统一决策程序将唯一的 `own_team` 参数传给内部 A：
 
 ```bash
-ros2 run sentry_decide sentry_decide_node --ros-args -p own_team:=red
+ros2 run sentry_decide sentry_decide_node --ros-args -p own_team:=red -p config_file:=/absolute/path/decision.yaml
 ros2 run sentry_decide navigation_executor_node --ros-args -p config:=/absolute/path/decision.yaml
 ```
 
@@ -81,7 +85,7 @@ ros2 run sentry_decide navigation_executor_node --ros-args -p config:=/absolute/
 
 `RefereeState` 中原先 `_r_/_b_` 的字段更名为 `_own_/_enemy_`，原先 `r_mechanism_*/b_mechanism_*` 更名为 `own_mechanism_*/enemy_mechanism_*`；原始 `RefereeSummary` 不变。消息消费者需要随接口一起重编译。
 
-观测 schema 已升级为 `sentry-obs-v10-105`（105 维）。模型预处理不再旋转蓝方位置或位移；沿用既有机器人 ID 归一化处理。旧官方坐标数据/模型不能仅改版本标签冒充新坐标数据。
+观测契约已升级至 `sentry-obs-v11-149`（[RL I/O Contract v2](rl_io_contract.md)）。模型预处理不再旋转蓝方位置或位移；沿用既有机器人 ID 归一化处理。旧官方坐标数据/模型不能仅改版本标签冒充新坐标数据。
 
 ## 本轮验证
 

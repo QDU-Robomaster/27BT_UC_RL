@@ -1,6 +1,10 @@
 # HRL 持续实施交接入口
 
-更新日期：2026-11-26。每完成一项实现、验证、实验或发现阻塞，更新本文件；实验开始前先记录运行目录和进程句柄，结束后记录退出码与结果。文件内容是交接索引，接手者仍应检查当前源码与进程，不依赖历史描述自动启动训练。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
+
+> **私有仓库 `QDU-Robomaster/bsp-linux-autoaim` 使用边界（所有者 2026-12-05 定）**：自瞄仓库 `QDU-Robomaster/bsp-linux-autoaim` 为**私有上游仓库，严格只读**——严禁修改上游仓库内的任何内容，严禁向其提交、推送或上传任何东西，也不得将其私有代码或衍生内容上传至任何 GitHub 或公开位置；只允许在本地副本修改，绝不上传。本文档中涉及自瞄的任何需求、设计或联调步骤均受此边界约束。
+
+更新日期：2026-12-06。本文为工作区交接入口与既有测试证据索引。**当前最新系统设计与电控接口要求以 [敌方位置估计、RL 观测升级与云台粗指向预瞄设计方案](gimbal_cue_and_track_estimator_design_20261206.md) 及 [电控接口与配合清单](ec_interface_requirements_20261206.md) 为唯一准绳。** 下方保留 2026-11-26 真实物理诊断与证据索引（`evidence/hrl_first_episode_20261126/*`）；遇任何旧版规则描述（如旧 105 槽封锁、固定开局仅事件退出或途中禁火）均以下述 2026-12-06 方案为准。
 
 ## 目标、授权与边界
 
@@ -15,9 +19,9 @@ Python：`/home/chengdong/rl_workspace/.venv/bin/python`（已有torch2.7.1+cu12
 
 ## 已实现及证据范围
 
-1. 生产决策删除规则/半RL运行路径，18个int32完整联合动作，v10-105原始观测。编码209维/帧、五帧1045维；Goal21维，网络输入1066维。源码：`src/sentry_decide/tools/policy_contract.py`、`hrl_goals.py`、`hrl_actions.py`、`hrl_runtime.py`。运行时只有成对模型加载，无模型暂停，不生成随机替代策略。当前未知RFID、热量有效性等保持未知，不得用仿真真值补策略输入。
+1. 生产决策现行源码为 18 个 `int32` 完整联合动作，当前正按 [RL I/O Contract v2](rl_io_contract.md) 与 [总设计方案](gimbal_cue_and_track_estimator_design_20261206.md) 从历史 `v10-105` 升级（新增敌友 `NaN` 三段卡尔曼轨迹、17mm 热量直接解封、Goal 完成立即重选、以及 `GimbalCueSolver` 云台预瞄）。不得用仿真隐藏真值旁路策略输入。
 2. `business_arrival.hpp`：当前目标导航成功推导具体业务点到位，隔离旧回执、人工接管与新局；到位不等于所有业务资格成立，前哨采购仍需完全控制。
-3. `fixed_opening.hpp`和main/BT接线：136本次成功后153；人工成功不推进；新局重置，普通树重建保留。首次明确敌方毁站事件才放行自由RL，153到达不是毁站。**两段导航与到153后指定敌方前哨的C意图已接入；资源恢复已接入，物理效果仍待验收。** `fixed_route_verified`仍为false。
+3. `fixed_opening.hpp` 与 `main/BT` 接线：136 本次成功后 153；人工成功不推进；新局重置，普通树重建保留。2026-12-06 已定升级方案（待源码实施）：毁站退出新增 `outpost_enemy_hp > 0 → 0` 防假零下降沿兜底；前往 `153` 及恢复途中非过洞/非折叠段由决策下发 `(0,0,true,true)` 允许自瞄遇敌自卫，到 `153` 切 `(2,1,true,false)` 并同步发前哨预瞄角。**既有两段导航、C 意图与资源恢复物理验证基线仍待按新版继续深化，** `fixed_route_verified` 待实测后置真。
 4. B的`navigation_core.cpp::select_next_tunnel`反向BFS筛选最少洞数候选，以当前位置到洞中心距离决胜；PrepareTunnel使用有效pose_field，当前洞锁定，CompleteTunnel清状态后下洞重选。未改接口/坐标/配置。测试含中心vs入口距离、配置顺序、合法候选及真实执行树两洞间改位置重选。
 5. 训练仓新增`sentry_rl/hrl/{contracts,models,policy,learner,reward,trajectory,checkpoint}.py`：独立float64 Manager/Worker、条件动作概率重算、GAE/PPO、正式胜负+势差奖励、逐物理tick真实动作归账、终局和批次truncate/bootstrap、成对导出及受限checkpoint保存。**尚无完整采集器、真实更新入口或恢复验证。** checkpoint的“已验证环境快照”目前只是调用前置要求，不能因能保存文件而宣称环境可恢复。
 
@@ -59,7 +63,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 /home/chengdong/rl_wo
 
 关闭pytest第三方插件自动加载是避免无关ROS launch_testing缺lark；没有安装依赖或降低算法断言。
 
-设计依据：[训练实施规格](rl_training_implementation_spec.md)、[HRL设计](hrl_implementation_design.md)、[奖励](rl_reward_design.md)、[选洞修订与实施记录](navigation_tunnel_selection_plan_20261126.md)。遇历史描述冲突，以用户最新授权和当前源码/验证为准。
+设计依据：[总设计方案](gimbal_cue_and_track_estimator_design_20261206.md)、[电控配合清单](ec_interface_requirements_20261206.md)、[RL I/O Contract v2](rl_io_contract.md)、[训练实施规格](rl_training_implementation_spec.md)、[HRL设计](hrl_implementation_design.md)、[奖励](rl_reward_design.md)。遇任何历史叙述冲突，均以 2026-12-06 总方案与用户最新授权为准。
 
 ## 最近一次交战接入记录
 

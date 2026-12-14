@@ -130,8 +130,9 @@ class HrlRuntime:
             return None
         raw = observation.canonical_observation(self.window.last_raw)
         # canonical raw IDs have become roles; action decoder uses official raw IDs
-        # only from the atomic mask, and applies faction mapping exactly once.
-        _, (points, _, _) = parse_mask(packet['mask'])
+        # only from the effective atomic mask synced with fresh aim/track state.
+        effective_mask = self.window.last_metadata['mask']
+        _, (points, _, _) = parse_mask(effective_mask)
         manager_record = None
         state_before = deepcopy(self.scheduler.__dict__)
         def select(input_goal, legal_goals):
@@ -152,7 +153,7 @@ class HrlRuntime:
             logits, worker_value = self.model.worker(goals.model_input(values, scheduled['goal']))
             if not np.isfinite(worker_value):
                 raise ValueError('nonfinite Worker value')
-            decoded = self.decoder.decode(raw, packet['mask'], legality, scheduled['goal'], logits)
+            decoded = self.decoder.decode(raw, effective_mask, legality, scheduled['goal'], logits)
         except (ValueError, RuntimeError, TypeError, KeyError, IndexError, AttributeError, OverflowError, FloatingPointError) as exc:
             self.scheduler.__dict__ = state_before
             self.fault = str(exc)

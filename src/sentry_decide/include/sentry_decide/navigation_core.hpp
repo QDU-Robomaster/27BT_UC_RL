@@ -70,5 +70,8 @@ bool operator_clear_due(const OperatorState& st, double now_s, double hold_s = 1
 // 释放人工任务（不清 last）。
 void operator_release(OperatorState& st);
 
+// 清理操作手坐标去重记录（收到归零 (0,0) 且无任务时调用）。
+void operator_clear_last(OperatorState& st);
+
 }  // namespace nav
 }  // namespace sentry_decide

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """B 的真实 ROS action 边界，Nav2 用可控 action server 替换。"""
 import os
-os.environ['ROS_DOMAIN_ID']='195'
+os.environ['ROS_DOMAIN_ID']='191'
 os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE']='LOCALHOST'
 import subprocess
 import sys
@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
     config=Path(tmp)/'decision.yaml'; config.write_text(yaml.safe_dump(cfg))
     with open(Path(tmp)/'node.log','w+') as log:
         try:
-            proc=subprocess.Popen([sys.argv[1],'--ros-args','-p',f'config:={config}','-p','own_team:=red'],stdout=log,stderr=log)
+            proc=subprocess.Popen([sys.argv[1],'--ros-args','-p',f'config:={config}'],stdout=log,stderr=log)
             until(client.server_is_ready); pump(.2)
             # 接受阶段拒绝非法最终点和任意非法途经点。
             assert not submit(999999).accepted
@@ -118,6 +118,7 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             h=submit(3); until(lambda:len(records)==5)
             assert records[-1][0]=='pose'
             assert not modes and not folds
+            until(lambda: bool(phases) and phases[-1] == 1)
             arrive(); until(lambda:len(modes)>=3)
             assert set(modes)=={3} and not folds and len(records)==5
             mode=3; until(lambda:len(folds)>=3)

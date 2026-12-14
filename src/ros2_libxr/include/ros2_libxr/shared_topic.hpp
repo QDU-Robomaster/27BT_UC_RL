@@ -52,6 +52,7 @@ public:
 
   void set_handler(Handler handler) { handler_ = std::move(handler); }
   void push(const std::uint8_t * data, std::size_t len);
+  void reset() { len_ = 0; }
 
   std::uint64_t frames_ok() const { return frames_ok_; }
   std::uint64_t frames_bad() const { return frames_bad_; }

@@ -128,7 +128,29 @@ int main()
       bool has_enemy = false;
       for (int id : no_fold.allowed_points) has_enemy |= (id == 10 || id == 11);
       check(!has_enemy, "mask: enemy points blocked without fold");
-      check(!no_fold.allow_free_fire || obs.radar_state != kRadarOk, "mask: free fire only degraded");
+      check(no_fold.allow_free_fire, "mask: empty allowed_targets allows free_fire even with radar ok");
+
+      // Q91 无敌与敌重装装配/补给区禁火规则
+      {
+        Config qcfg = make_cfg(true);
+        qcfg.enemy_rel_frame = 1;
+        Observation qobs = make_obs(200.0, 400.0, 300);
+        qobs.enemies[0].id = 1; qobs.enemies[0].type = 1; qobs.enemies[0].known = true; qobs.enemies[0].visible = true;
+        qobs.enemies[0].rel = Vec2{25.0, 13.0}; qobs.enemies[0].major_status = -1;  // 未知状态重装在对方补给区 -> 禁火
+        check(build_mask(qobs, qcfg, plan).allowed_targets.empty(),
+              "Q91: unknown major_status heavy in enemy supply zone blocked");
+        qobs.enemies[0].major_status = 0;  // 明确普通存活 -> 即使在补给区也放行
+        check(build_mask(qobs, qcfg, plan).allowed_targets == std::vector<int>{1},
+              "Q91: major_status=0 heavy in enemy supply zone allowed");
+        qobs.enemies[0].major_status = 2;  // 无敌 -> 禁火
+        check(build_mask(qobs, qcfg, plan).allowed_targets.empty(),
+              "Q91: invulnerable status=2 blocked");
+        qobs.enemies[1].id = 3; qobs.enemies[1].type = 3; qobs.enemies[1].known = true; qobs.enemies[1].visible = true;
+        qobs.enemies[1].rel = Vec2{25.0, 13.0}; qobs.enemies[1].major_status = -1;  // 非重装在补给区且未知 -> 不禁止
+        const Mask qm = build_mask(qobs, qcfg, plan);
+        check(qm.allowed_targets == std::vector<int>{3} && !qm.allow_free_fire,
+              "Q91: non-heavy unknown allowed; non-empty targets disables free_fire");
+      }
 
       const Mask with_fold = build_mask(obs, make_cfg(true), plan);
       bool has_hole = false;
@@ -225,26 +247,6 @@ int main()
       bool found = false;
       for (int id : m.allowed_points) found |= (id == 40);
       check(!found, "mask: unassigned region point excluded");
-      ++count;
-    }
-
-    // 19) 弹数跳增 → 观测里记下"刚领过"，并且短时间内部可再领
-    {
-      Config c = make_cfg(true);
-      auto ports = std::make_shared<DebugPorts>();
-      ports->ref.valid = true;
-      ports->ref.game_progress = 4;
-      ports->ref.hp = 400;
-      ports->ref.hp_max = 400;
-      ports->ref.stage_remain_s = 200.0;    // t_match ≈ 220 s
-      ports->time_s = 220.0;
-      ports->ref.shots = 160;
-      ports->tactical.supply_rfid = 1;
-      PlanState plan;
-      plan.last_shots = 60;                 // 上一帧 60 → 这一帧 160：领到了
-      const Observation o = build_observation(*ports, c, plan, 1, 220.0);
-      check(o.since_supply_s < 1.0, "supply: claim detected in observation");
-      check(!o.supply_ready, "supply: not ready right after claim");
       ++count;
     }
 

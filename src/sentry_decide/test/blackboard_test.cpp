@@ -79,20 +79,20 @@ int main() {
     o.outposts[1].known=true;o.outposts[1].alive=true;o.outposts[1].control=2;
     arrival.submit(153,{});p.goal=kGoalRunning;
     submit_fixed_opening_aim(p,arrival,o,cfg,plan);
-    check(!p.last_aim_fire && p.last_aim_type==0,"153在途不提前开火");
+    check(p.last_aim_fire && p.last_aim_free && p.last_aim_type==0,"153在途允许free_fire自卫");
     p.goal=kGoalSuccess;submit_fixed_opening_aim(p,arrival,o,cfg,plan);
     check(p.last_aim_type==2 && p.last_aim_id==1 && p.last_aim_fire && !p.last_aim_free,
           "153本次到位后只指定敌方前哨");
     p.phase=kNavPhaseTunnel;submit_fixed_opening_aim(p,arrival,o,cfg,plan);
-    check(!p.last_aim_fire,"洞中即使旧成功也禁火");
+    check(!p.last_aim_fire && !p.last_aim_free,"洞中即使旧成功也禁火");
     p.phase=kNavPhaseIdle;o.fold_ready=false;submit_fixed_opening_aim(p,arrival,o,cfg,plan);
-    check(!p.last_aim_fire,"折叠未确认不能开火");
+    check(!p.last_aim_fire && !p.last_aim_free,"折叠未确认不能开火");
     o.fold_ready=true;o.shots=0;submit_fixed_opening_aim(p,arrival,o,cfg,plan);
-    check(!p.last_aim_fire,"无弹禁火");
+    check(!p.last_aim_fire && !p.last_aim_free,"无弹禁火");
     o.shots=300;o.outposts[1].control=0;submit_fixed_opening_aim(p,arrival,o,cfg,plan);
-    check(!p.last_aim_fire && p.last_aim_type==0,"己方控制前哨不指定开火");
+    check(p.last_aim_fire && p.last_aim_free && p.last_aim_type==0,"己方控制前哨切回free_fire自卫");
     o.outposts[1].control=2;o.outposts[1].known=false;submit_fixed_opening_aim(p,arrival,o,cfg,plan);
-    check(!p.last_aim_fire,"未知前哨不指定开火");
+    check(p.last_aim_fire && p.last_aim_free && p.last_aim_type==0,"未知前哨切回free_fire自卫");
   }
   auto ports = std::make_shared<DebugPorts>();
   auto ctx = std::make_shared<Context>(); ctx->ports = ports;
@@ -143,12 +143,12 @@ int main() {
   check(ports->cancel_count==1 && a_requests==2,"timeout pauses without manufacturing CANCEL");
   // Tactical preferences cannot reappear inside the legality mask/Guard.
   Observation tactical; tactical.alive=true; tactical.pose_valid=true; tactical.ref_age_ms=0;
-  tactical.region=kOwnLow; tactical.hp=1; tactical.battery_ratio=.15;
+  tactical.region=kOwnLow; tactical.hp=1;
   ctx->cfg.points[0].phases=0; ctx->cfg.strategy=0;
   PlanState history; history.last_point=8; history.last_point_s=100;
   Decision desired; desired.source=kSrcRl; desired.nav_mode=0; desired.target_point=7;
   check(apply_guard(desired,tactical,ctx->cfg,history).target_point==7,
-        "low HP/battery, old phase labels and recent destination cannot choose a rule target");
+        "low HP, old phase labels and recent destination cannot choose a rule target");
   // 到位统一记录业务点，但购弹只允许对应的站点和控制条件。
   BusinessArrival arrival;
   for (int point : {100,201,203,205,207,210,212}) {

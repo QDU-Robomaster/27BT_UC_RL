@@ -8,6 +8,8 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rm2027_interfaces/action/navigation_target.hpp>
+#include <rm2027_interfaces/msg/aim_cue.hpp>
+#include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 #include <chrono>
 #include <cmath>
@@ -65,7 +67,16 @@ int main(int argc, char** argv) {
     auto odompub = node->create_publisher<nav_msgs::msg::Odometry>(cfg.odom_topic, 10);
     auto aimpub = node->create_publisher<std_msgs::msg::Float64MultiArray>(cfg.aim_targets_topic, 10);
     auto foldpub = node->create_publisher<std_msgs::msg::UInt8>(cfg.fold_state_topic, 10);
+    auto modepub = node->create_publisher<std_msgs::msg::UInt8>(cfg.chassis_mode_topic, 10);
     auto sourcepub = node->create_publisher<std_msgs::msg::String>(cfg.data_source_topic, 10);
+    rm2027_interfaces::msg::AimCue last_cue; int cue_rx = 0;
+    auto cue_sub = node->create_subscription<rm2027_interfaces::msg::AimCue>(
+        cfg.aim_cue_topic, rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile(),
+        [&](rm2027_interfaces::msg::AimCue::SharedPtr m) { last_cue = *m; ++cue_rx; });
+    float last_spin = -999.0f; int spin_rx = 0;
+    auto spin_sub = node->create_subscription<std_msgs::msg::Float32>(
+        cfg.spin_omega_topic, rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile(),
+        [&](std_msgs::msg::Float32::SharedPtr m) { last_spin = m->data; ++spin_rx; });
     int purchases = 0; rm2027_interfaces::msg::RefereeIntent purchase;
     auto sub = node->create_subscription<rm2027_interfaces::msg::RefereeIntent>(
         "/referee/intent", 10,
@@ -99,6 +110,7 @@ int main(int argc, char** argv) {
     s.enemy_healing_buff[0] = 5; s.enemy_cooling_buff[0] = 260;
     s.enemy_defence_buff[0] = 30; s.enemy_neg_defence[0] = 7; s.enemy_attack_buff[0] = 400;
     s.enemy_major_status[1] = 1;
+    s.enemy_x.fill(std::nan("")); s.enemy_y.fill(std::nan(""));
     s.enemy_x[2] = 7; s.enemy_y[2] = 8;
     s.enemy_hp[3] = 0;
     s.enemy_coins_remaining = 123; s.enemy_coins_cumulative = 789;
@@ -135,6 +147,19 @@ int main(int argc, char** argv) {
     ports.nav_submit(42, {7, 8}); spin(20);
     check(captured_nav_count == 1, "identical target and route are not resubmitted");
 
+    // 操作手接管后即使原目标为 kGoalSuccess，释放后仍可重新提交同一点归位。
+    std_msgs::msg::UInt8 op_phase;
+    op_phase.data = kNavPhaseOperator;
+    auto phasepub = node->create_publisher<std_msgs::msg::UInt8>(cfg.nav_phase_topic, 10);
+    spin(20);
+    phasepub->publish(op_phase);
+    spin(20);
+    op_phase.data = kNavPhaseNormal;
+    phasepub->publish(op_phase);
+    spin(20);
+    ports.nav_submit(42, {7, 8}); spin(80);
+    check(captured_nav_count == 2, "operator takeover clears completed goal dedup so same point resubmits");
+
     // 操作手地图目标由 B 直接从 RefereeSummary 消费；RosPorts 不再暴露旧坐标接口。
 
     // ---------------------------------------------------------------- 前哨状态
@@ -159,9 +184,6 @@ int main(int argc, char** argv) {
     check(tactical.own_outpost_control == 1 && tactical.enemy_outpost_control == 2 &&
               blue_ports.tactical_state().own_outpost_control == 1,
           "manual side selects team-relative field controls");
-    check(tactical.own_outpost_rfid == -1 && tactical.enemy_outpost_rfid == -1 &&
-              tactical.supply_rfid == -1 && tactical.fortress_rfid == -1,
-          "gain-point activation is not used to invent robot RFID occupancy");
     check(tactical.can_free_respawn == -1 && tactical.can_buy_respawn == -1 &&
               tactical.respawn_cost_coin == -1 &&
               tactical.posture_normal_remain_s == std::array<double, 3>{12, 0, 34} &&
@@ -182,17 +204,17 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------------- 雷达（总话题内嵌）
     auto typed = ports.radar_enemies();
-    check(typed[0].id == 101 && !typed[0].known && typed[0].hp == 320 &&
+    check(typed[0].id == 101 && !typed[0].known && std::isnan(typed[0].rel.x) && typed[0].hp == 320 &&
               typed[0].allowance == 120 && typed[0].alive_known && typed[0].alive &&
               typed[0].buff_known && typed[0].healing_buff == 5 &&
               typed[0].cooling_buff == 260 && typed[0].defence_buff == 30 &&
               typed[0].negative_defence_buff == 7 && typed[0].attack_buff == 400,
-          "typed HP and all buff widths survive independently of unknown position");
-    check(typed[1].id == 103 && typed[1].hp == -1 && 
+          "typed HP and all buff widths survive independently of NaN unknown position");
+    check(typed[1].id == 103 && typed[1].hp == -1 &&
               typed[1].major_status == 1 && !typed[1].alive &&
-              typed[2].id == 104 && !typed[2].known && !typed[2].visible && typed[2].rel.x == 7 &&
+              typed[2].id == 104 && typed[2].known && typed[2].visible && typed[2].rel.x == 7 &&
               typed[4].id == 107 && typed[4].hp == 0 && typed[4].allowance == -1 && !typed[4].alive,
-          "typed robot roles map into slots 0,1,2,4 with independent known flags");
+          "typed robot roles map into slots 0,1,2,4 with NaN unblocking");
     const auto macro = ports.radar_team_state();
     check(macro.macro_known && macro.coins == 123 && macro.cumulative_coins == 789 &&
               macro.sentry_posture == 6 && !macro.armor_known,
@@ -206,7 +228,9 @@ int main(int argc, char** argv) {
               !ports.radar_enemies()[0].alive_known && ports.radar_team_state().sentry_posture == -1,
           "new message sentinels clear prior facts without legacy known flags");
     s.enemy_hp[0] = 320;
-    ports.configure_radar(20, 80); spin(100);
+    ports.configure_radar(20, 80); spin(35);
+    check(ports.radar_state() == kRadarStale, "radar enters kRadarStale between stale_ms and lost_ms");
+    spin(70);
     check(ports.radar_state() == kRadarLost, "state reception expires when no summary arrives");
     refpub->publish(s); spin(20);
     check(ports.radar_state() == kRadarOk && ports.radar_enemies()[0].hp == 320,
@@ -214,13 +238,31 @@ int main(int argc, char** argv) {
     refpub->publish(s); spin(20);
     check(ports.radar_state() == kRadarOk, "identical summaries are valid new receptions");
 
-    // ---------------------------------------------------------------- 自瞄过滤
+    // ---------------------------------------------------------------- 自瞄过滤 & gimbal_yaw & cue / spin / chassis_mode
     std_msgs::msg::Float64MultiArray aim;
-    aim.data = {2, 101, 1, 3, 0.5, 1000, 103, 1, 4, 0.2, 1000};
+    aim.data = {2, 101, 1, 3, 0.5, 1000, 103, 1, 4, 0.2, 1000, -1.1};
     aimpub->publish(aim); spin(20);
     check(ports.aim_view().count == 2 && ports.aim_view().targets[0].id == 101 &&
+              ports.aim_view().gimbal_yaw_valid && std::abs(ports.aim_view().gimbal_yaw + 1.1) < 1e-6 &&
               !blue_ports.aim_view().valid,
-          "manual side filters aim before any referee identity");
+          "manual side filters aim and retains gimbal_yaw");
+    aim.data = {1, 101, 1, -3.0, 0.1, 1000};  // negative distance_m invalid -> dropped++
+    aimpub->publish(aim); spin(20);
+    bool aim_drop_counted = false;
+    for (const auto& l : ports.iface_report())
+      if (l.name == "aim_targets" && l.dropped >= 1) aim_drop_counted = true;
+    check(aim_drop_counted, "invalid aim_targets field increments dropped counter");
+
+    check(ports.chassis_mode() == -1, "chassis_mode starts unknown (-1)");
+    std_msgs::msg::UInt8 cm; cm.data = 2; modepub->publish(cm); spin(20);
+    check(ports.chassis_mode() == 2, "chassis_mode caches latest mode");
+    ports.aim_cue_set(55, true, 0.75);
+    ports.spin_omega_set(5.25f);
+    spin(20);
+    check(cue_rx >= 1 && last_cue.request_id == 55 && last_cue.valid && std::abs(last_cue.target_yaw - 0.75) < 1e-6,
+          "aim_cue publishes request_id, valid, target_yaw");
+    check(spin_rx >= 1 && std::abs(last_spin - 5.25f) < 1e-5f,
+          "spin_omega publishes Float32 omega");
 
     // ---------------------------------------------------------------- 购买
     check(!ports.buy_ammo(37), "remote ammo only in 100-round units");
@@ -230,12 +272,18 @@ int main(int argc, char** argv) {
     check(purchases == 1 && purchase.operation == rm2027_interfaces::msg::RefereeIntent::REMOTE_AMMO &&
               purchase.request_id != 0, "business intent has ID, not bridge cumulative command");
     ports.referee_client()->submit_pending(); spin(30);
-    check(purchases == 1, "submitted intent is not published again by each tree tick");
+    check(purchases == 1, "submitted intent is not published again within 100ms");
+    std::this_thread::sleep_for(110ms);
+    ports.referee_client()->submit_pending(); spin(30);
+    check(purchases == 2 && purchase.request_id != 0, "unacknowledged intent republishes after 100ms");
     rm2027_interfaces::msg::RefereeResult result;
     result.request_id = purchase.request_id;
     result.operation = purchase.operation;
     result.status = rm2027_interfaces::msg::RefereeResult::SUCCEEDED;
     resultpub->publish(result); spin(30);
+    std::this_thread::sleep_for(110ms);
+    ports.referee_client()->submit_pending(); spin(30);
+    check(purchases == 2, "acknowledged intent stops republishing");
     check(ports.buy_hp(1), "A result releases slot immediately without six-second wait");
 
     // ---------------------------------------------------------------- referee_alive
@@ -256,7 +304,14 @@ int main(int argc, char** argv) {
     foldpub->publish(fold); spin(20);
     check(ports.fold_state() == kFoldUnfolded, "fresh fold state restores");
 
-    // ---------------------------------------------------------------- sim 守卫
+    // ---------------------------------------------------------------- sim 守卫 & 超时降级
+    // 先验证 referee 超时 (> ref_stale_ms=300ms) 会同时置 valid=false 且清除 referee_alive
+    spin(320);
+    check(!ports.referee().valid && !ports.referee().referee_alive.has_value(),
+          "stale referee summary invalidates snapshot and resets referee_alive");
+    refpub->publish(s); spin(20);
+    check(ports.referee().valid, "fresh summary restores snapshot");
+
     ports.enable_data_source_guard();
     std_msgs::msg::String sim; sim.data = "sim";
     sourcepub->publish(sim); spin(20);
@@ -267,7 +322,9 @@ int main(int argc, char** argv) {
           "sticky simulation guard survives fresh summaries");
     check(!ports.referee().referee_alive.has_value(),
           "source guard suppresses even explicit false plus four delegation input");
-    check(!ports.buy_hp(1), "guard blocks purchases");
+    check(!ports.buy_hp(1) && !ports.buy_ammo(100), "guard blocks purchases on both occupied and idle slots");
+    check(!ports.radar_enemies()[2].known && !ports.radar_team_state().macro_known,
+          "guard suppresses radar_enemies and radar_team_state");
 
     std::cout << "PASS: summary-only ingestion, fixed enemy slots, outpost facts, "
                  "purchases, fold, liveness and sticky guard\n";

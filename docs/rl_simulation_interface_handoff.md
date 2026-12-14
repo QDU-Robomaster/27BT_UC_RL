@@ -1,86 +1,74 @@
 # RL 仿真接口隔离方案
 
-> 2026-11-25：完整 HRL 的目标节拍更新为 Worker 10 Hz、Manager 常规每20步。本文5 Hz为旧接口接线描述，不再是新训练配置；新版时序/数据与 headless 训练等价性要求见[实现总方案](rl_training_implementation_spec.md)。生产隔离与受保护模块边界继续生效。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
 
-状态：已确认的架构方案，尚未实现。用于后续对话直接开展仿真接口适配。
+> **私有仓库 `QDU-Robomaster/bsp-linux-autoaim` 使用边界（所有者 2026-12-05 定）**：自瞄仓库 `QDU-Robomaster/bsp-linux-autoaim` 为**私有上游仓库，严格只读**——严禁修改上游仓库内的任何内容，严禁向其提交、推送或上传任何东西，也不得将其私有代码或衍生内容上传至任何 GitHub 或公开位置；只允许在本地副本修改，绝不上传。本文档中涉及自瞄的任何需求、设计或联调步骤均受此边界约束。
 
-## 已确认边界
+更新日期：2026-12-06。本文定义 `27BT_UC` 与独立仿真工程（`27BT-UC-simside`）之间的隔离架构、运行节拍、数据路径，以及 **RL I/O v2 与云台预瞄闭环对仿真器的同步建模要求**。训练与时序等价性要求见 [完整 HRL 首版实现与训练总方案](rl_training_implementation_spec.md)，总设计见 [敌方位置估计、RL 观测升级与云台粗指向预瞄设计方案](gimbal_cue_and_track_estimator_design_20261206.md)。
 
-- 决策程序与 Arena 仿真完全分离。决策仓库、二进制和执行器不依赖 Arena SDK、不读取 Match 内部状态，也不包含仿真适配代码。
-- 仿真适配器及 B/C 仿真转接层作为独立进程维护在仿真侧工程（`27BT-UC-simside`），仅在仿真启动时运行。实车启动不运行这些进程。
-- 仿真和实车使用同一套生产决策二进制、A/B/C 执行器、ROS 消息及 LibXR 桥。仿真启动使用隔离 ROS domain、仿真来源配置和 PTY；实车启动使用实车来源配置和真实 USB CDC 串口。两边都不把仿真适配代码装入决策进程。
-- A 收到的裁判业务数据必须经过当前 LibXR `sentry_ref` 接口和生产 A。仿真端不得直接发布 `/referee/summary`、`/referee/state` 或 `/sentry/rl/input`。
-- B/C 由独立仿真转接层对接各自已有的生产接口；不修改 B/C 执行器、接口、执行树或运行配置。
-- 策略决策频率保持现状：RL 推理 5 Hz。仿真数据按仿真/下位机固定更新节拍持续送入，决策每次从生产输入缓存读取最新状态。仿真适配器不按观测内容相同、序号或时间戳过滤帧，也不增加目标点滞回逻辑。
-- 本文不定义或修改奖励；奖励实现由用户正在推进的独立工作负责。
+---
 
-## 数据与命令路径
+## 1. 已确认隔离边界
+
+1. **决策与仿真物理彻底解耦**：决策仓库、二进制与 A/B/C 执行器不依赖 Arena SDK，不读取仿真内部隐藏真值，也不包含仿真专用分支。
+2. **仿真适配与转接层外置**：虚拟下位机适配器与 B/C 仿真转接层作为独立进程维护在 `27BT-UC-simside`，仅在仿真启动时运行；实车启动清单不包含任何仿真组件。
+3. **同一套生产栈运行**：仿真和实车运行同一套 `ros2_libxr_node`（PTY vs USB CDC）、A/B/C 执行器及 `sentry_decide`，两边使用独立 `ROS_DOMAIN_ID` 与来源配置。
+4. **真实 10 Hz HRL 节拍**：HRL 运行节拍为 **Worker 10 Hz / Manager 20 步**（提前完成或失去终点立即重选并重计 20 步），推理端（`tools/hrl_observation_node.py` / `hrl_inference_node.py`）统一订阅 JSON 原子包 `/sentry/rl/observation_packet`。仿真数据按固定物理节拍推入，适配器不按值相同去重，也不对策略注入滞回或隐藏真值。
+
+---
+
+## 2. 数据与命令路径
 
 ```text
-仿真启动
+仿真启动（独立 ROS domain + PTY）：
+Arena 状态
+  -> 虚拟下位机适配器（填完整 310 B RefereePackWire，不可见/无效填 NaN）
+  -> LibXR SharedTopic 字节流 / PTY -> 生产 ros2_libxr_node -> /referee/summary -> A -> /referee/state
+  -> 原样运行的 sentry_decide（内置 RobotTrackEstimator + GimbalCueSolver + 安全门控）
+  -> /sentry/rl/observation_packet -> HRL 策略（10 Hz）
 
-Arena 裁判状态
-  -> 独立虚拟下位机适配器
-  -> 当前 LibXR SharedTopic 字节流 / PTY
-  -> 生产 ros2_libxr_node
-  -> /referee/summary (RefereeSummary)
-  -> A RefereeExecutor
-  -> /referee/state
-  -> 原样运行的 sentry_decide
-  -> /sentry/rl/input
-  -> RL 策略 (5 Hz)
+HRL 策略 -> /sentry/rl/decision（18 int32 联合动作）-> 原样运行的 sentry_decide：
+  A 意图 -> /ref_tx -> ros2_libxr_node -> PTY -> 虚拟下位机适配器 -> Arena（由状态回读确认）
+  B 导航 -> /navigation_executor/navigate -> 生产 B <-> 独立 B 仿真转接层 <-> Arena
+  C 战斗 + 预瞄流 -> /aim_executor/command + /aim_executor/cue（仅 target_yaw） <-> 独立 C/云台仿真转接层 <-> Arena
+    └─ 反馈视觉跟踪目标 /sentry/aim_targets（TrackSet 最多 5 槽 + gimbal_yaw，atan2(-x, y)）
+  底盘自转 -> /sentry/spin_omega (std_msgs/Float32, 20 Hz) -> 导航仿真转接层合成 (vx, vy, ω) -> Arena
 
-RL 策略 -> /sentry/rl/decision -> 原样运行的决策程序
-  A 命令 -> /ref_tx -> 生产 LibXR 桥 -> PTY -> 虚拟下位机适配器 -> Arena
-  B/C 输入与动作 -> 各自生产 ROS 接口 <-> 独立 B/C 仿真转接层 <-> Arena
-
-实车启动
-  真实下位机 <-> 同一 ros2_libxr_node / A/B/C / sentry_decide
-  不启动 Arena、虚拟下位机适配器或 B/C 仿真转接层
+实车启动：
+  真实电控下位机 <-> 同一套 ros2_libxr_node / A / B / C / sentry_decide + 本地自瞄 rm_auto_aim
+  不启动 Arena、虚拟下位机适配器及仿真转接层
 ```
 
-策略只订阅生产决策程序生成的 `/sentry/rl/input`。Arena 状态不得作为策略特征、候选动作或动作掩码的旁路来源。训练专用信息不属于本接口方案。
+策略仅消费生产决策程序发布的 `/sentry/rl/observation_packet`；Arena 内部状态不得作为策略特征、候选掩码或开火门控的旁路来源（仅用于离线训练奖励结算）。
 
-## 当前协议与差异
+---
 
-当前 `ros2_libxr` 桥接收 `sentry_ref` SharedTopic；其业务载荷是紧凑小端 `RefereePackWire`，固定 310 字节。桥发布具名的 `rm2027_interfaces/msg/RefereeSummary` 到 `/referee/summary`。A 订阅该消息并发布 `/referee/state`。决策节点从 A/B/C 生产输入构造 `/sentry/rl/input`。
+## 3. 2026-12-06 预瞄闭环与 RL I/O v2 仿真同步要求（强制）
 
-因此，虚拟下位机适配器必须从 Arena 状态填充当前完整 `RefereePackWire`，按当前 SharedTopic 帧格式封装 `sentry_ref` 并写入 PTY。字段顺序、类型、单位、红蓝映射和未知值须与当前头文件及消息定义一致；不可获得的值使用接口约定的未知表示，不从隐藏仿真状态补造 A 实际收不到的字段。
+为避免在仿真里学到实车无法复现的行为（或学不会用点名敌方来触发转头），仿真侧工程必须严格对齐以下 4 项契约：
 
-A 的命令方向也必须使用当前桥格式。`/ref_tx` 的 `SentryCommand` 被桥拆成 LibXR 话题 `sentry_buy_bullet_num`、`sentry_remote_buy_bullet_times`、`sentry_remote_buy_hp_times`、`sentry_state`；`/fold_cmd` 和 `/chassis_mode_cmd` 分别转成 `fold_cmd` 和 `chassis_mode`。仿真侧适配器解码这些输出，将命令应用到 Arena，并以 Arena 实际接受后的状态回填下一份 `sentry_ref`，使 A 的结果来自状态回读。
+1. **虚拟下位机 `NaN`、热量与未知哨兵对齐**：
+   - `sentry_ref` 保持 310 字节 `RefereePackWire` 布局（见 [referee_pack.hpp](../src/ros2_libxr/include/ros2_libxr/referee_pack.hpp)）；
+   - 当某敌方机器人无雷达定位、或队友坐标无效、或超过 `1.0 s` 未收到新有效定位时，适配器将对应 `float` 填为 **IEEE 754 `NaN`**（禁止填 `(0, 0)` 或无限重发旧缓存；操作手 `map_target_x/y` 仍保持 `(0, 0)` 表无目标）；
+   - 比赛有效期间填入真实 17mm 热量与 `self_shooter_barrel_heat_limit > 0`（首包未生效前填 `0`）；未收到敌方属性时填 `65535`（HP/弹量）/ `255`（状态/姿态）；
+   - 同步上报真实物理行为（红蓝对称与坐标变换均遵循生产链路）。
+2. **与实车共用同一份 `RobotTrackEstimator`**：
+   - 训练与仿真端直接调用与实车决策完全一致的 2D CV-KF 实现（`FRESH / COASTING(0~1.5s) / MEMORY(1.5~15s) / LOST`），按 [RL I/O Contract v2](rl_io_contract.md) 与 [观测结构规范](observation_structure_review.md) 对齐全部输入特征（含 `navigation_phase` 与 `fold_state`），实现零 sim-to-real 轨迹估计差异。
+3. **仿真自瞄与云台预瞄动力学闭环（核心要求）**：
+   - **RL 不直接输出云台角**，仅输出离散目标 `target_type (0/1/2) / target_id / fire / free_fire`；
+   - 仿真自瞄/云台替身必须接入决策发出的 `/aim_executor/command` 与高频水平预瞄流 `/aim_executor/cue`（仅含 `target_yaw`，俯仰角由云台自主控制），完整建模实车行为：
+     - **选定视野外雷达目标（或 `target_type=2` 前哨）→ 云台按受限角速度/延迟水平转向 `aim_cue.target_yaw` 方向 → 到位保持 1.0 s 并执行 ±15° 扫视 → 当目标落入仿真相机 FOV 几何视锥且未被地形遮挡时，在 `/sentry/aim_targets` 输出跟踪锁定（含 `gimbal_yaw` 与统一方位角 `atan2(-x, y)`）并受 `fire` 门控开火**；
+   - 严禁出现「未进视野就能瞬移开火」或「云台不响应 `aim_cue` 导致视野外目标永远无法进入视野」，否则 RL 策略在训练中无法学会主动点名雷达敌方来驱动转头索敌。
+4. **硬安全撤火、过洞与交战自转对齐**：
+   - 非比赛阶段、自身阵亡、过洞（`navigation_phase == 2`）及云台折叠期间，仿真侧与生产侧执行完全一致的三级开火安全优先级与 `/sentry/spin_omega` 自转逻辑（电控仅在 `ROTOR` 下响应 $\omega$）；人工接管与断联场景在仿真隔离测试中独立覆盖。
 
-BBT 可复用 PTY 创建、启动生产桥、隔离 ROS domain 和管理进程生命周期的做法；不能复用它的旧线协议或旧 ROS 消息映射。BBT 模拟器发送 `ref_frame` 等旧 SharedTopic，当前桥接收 `sentry_ref` 310 字节业务包。
+---
 
-## 已发现的实现阻塞
+## 4. 源码入口参考
 
-- 当前 `27BT-UC-simside/tools/arena_serial.py` 仍发送旧式 `ref_frame`、`chassis_state`、`yawmotor_angle`，并按旧式 136 字节 `ref_tx` 接收 A 命令；不能与当前 `27BT-UC/src/ros2_libxr` 桥原样互通。
-- `arena_serial.py` 默认从 `27BT-UC/src/ros2_libxr/scripts/fake_lower_machine.py` 导入 SharedTopic 编解码器，但该文件在当前 `27BT-UC` 中不存在。新适配器应使用当前协议实现；不能因路径指向 BBT 就误用旧 codec。
-- 当前桥发布 `/referee/summary` 的类型为 `RefereeSummary`；simside 的接口记录器仍按 `Float64MultiArray` 订阅，需要在仿真侧改成当前类型，或改为记录 A 的 `/referee/state`。
-- simside 当前通过 ROS 直接产生位姿、雷达和自瞄目标，并用模拟导航/自瞄端点连接 Arena。后续应把这些模拟生产端点收拢到独立 B/C 转接层，确保决策侧只看到现有生产接口。它们不应被塞进 `sentry_ref`。
-- 当前生产 LibXR 桥是裁判/指定电控话题桥，不是 B/C 全量传感器总线。若未来要求位姿、雷达和自瞄数据也必须经过 LibXR，需要单独变更下位机及桥协议；这不属于本方案，也未获授权。
-- 现有 Arena 联调脚本要求实时运行，因为生产节点使用 wall/steady clock。桥内训练的吞吐量因此受实时仿真速度限制；若要并行扩展，每个环境需隔离 ROS domain、PTY 和进程组。
-
-本记录定义仿真接口/rollout 接线，不定义或声称已有训练算法及训练器已完成。实现时应先核对当前 simside runner 能启动的进程，再连接训练器提供的策略调用端。
-
-## 实施顺序
-
-1. **隔离启动器**：在 `27BT-UC-simside` 中独立启动 Arena、PTY、生产 `ros2_libxr_node`、生产决策栈和 RL actor；使用独立 ROS domain。完成条件：决策进程不链接、不导入仿真组件，实车启动清单不含仿真进程。
-2. **A 虚拟下位机适配器**：实现当前 SharedTopic 帧编解码和 `RefereePackWire` 310 字节映射；解析桥返回的命令话题，并将实际执行结果写回仿真状态。完成条件：当前生产桥的 PTY 集成测试验证 A 数据进入 `/referee/summary`，A 命令往返后由状态回读确认结果。
-3. **B/C 外部转接层**：在仿真工程中连接 B/C 已有 ROS 输入输出与 Arena，不改执行器或消息接口。完成条件：生产 B/C 节点保持原样启动，位姿、导航状态、自瞄目标和命令反馈均只经过对应生产 ROS 边界。
-4. **RL rollout 接线**：RL actor 只订阅生产 `/sentry/rl/input` 并发布既有 `/sentry/rl/decision`，保持 5 Hz。完成条件：输入来自当前 A/B/C 生产路径；适配器和 Arena 均无 `/sentry/rl/input` 发布者。
-5. **端到端隔离验收**：在独立 domain 跑红、蓝各一局；记录从 Arena 状态、PTY/桥、A 状态、RL 输入、RL 动作到 Arena 效果的时间线。完成条件：裁判字段能通过当前桥逐字段核对；A 命令只在 Arena 接受后得到成功回读；B/C 不需代码改动；实车启动时完全不启动任何仿真组件。
-
-## 后续任务约束
-
-实施只在独立仿真工程和启动/验收工具中增加仿真适配。未经用户明确授权，不修改 `src/ros2_libxr`、A/B/C 执行器、消息接口、执行树或生产运行配置。先修复 A 侧 PTY 协议往返，再接 RL rollout；不要让 Arena 直接注入决策输入。奖励实现和奖励验收遵循用户正在推进的独立方案。
-
-实现前应重新核对当前 `RefereePackWire`、`RefereeSummary.msg`、桥双向话题类型及 simside 工作树；本记录固定的是隔离架构和边界，不代替对届时最新协议版本的核验。
-
-## 源码入口
-
-- 当前裁判线布局：[referee_pack.hpp](../src/ros2_libxr/include/ros2_libxr/referee_pack.hpp)
-- 当前串口/ROS 双向映射：[bridge_node.cpp](../src/ros2_libxr/src/bridge_node.cpp)
+- 裁判 310 字节载荷布局：[referee_pack.hpp](../src/ros2_libxr/include/ros2_libxr/referee_pack.hpp)
+- 串口/ROS 双向映射：[bridge_node.cpp](../src/ros2_libxr/src/bridge_node.cpp)
 - A 的 `/referee/summary` 与 `/referee/state` 边界：[referee_executor.cpp](../src/sentry_decide/src/referee_executor.cpp)
-- 生产 RL 输入发布点：[main.cpp](../src/sentry_decide/src/main.cpp)
-- 现有 Arena/PTY 仿真侧：[arena_serial.py](../../27BT-UC-simside/tools/arena_serial.py)、[arena_ros_bridge.py](../../27BT-UC-simside/tools/arena_ros_bridge.py)、[run_interface_sim.py](../../27BT-UC-simside/tools/run_interface_sim.py)
-- BBT 的 PTY/进程启动参考：[serial_emulator.py](../../BBT/tools/arena/serial_emulator.py)
+- 决策运行与观测打包入口：[main.cpp](../src/sentry_decide/src/main.cpp)
+- 现有 Arena/PTY 仿真侧参考：[arena_serial.py](../../27BT-UC-simside/tools/arena_serial.py)、[arena_ros_bridge.py](../../27BT-UC-simside/tools/arena_ros_bridge.py)、[run_interface_sim.py](../../27BT-UC-simside/tools/run_interface_sim.py)
+- BBT 进程启动参考：[serial_emulator.py](../../BBT/tools/arena/serial_emulator.py)

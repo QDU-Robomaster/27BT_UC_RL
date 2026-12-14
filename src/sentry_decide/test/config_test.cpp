@@ -215,6 +215,7 @@ int main()
       check(cfg.tunnels.size() == 1, "tunnels count");
       check(cfg.points[0].region == kEnemyHigh, "region parsed");
       check(cfg.points[0].zone == kZoneOutpost, "zone parsed");
+      check(!cfg.fixed_opening_enabled, "fixed_opening_enabled defaults to false");
       check(cfg.tunnels[0].align_region[0] == kOwnHigh && cfg.tunnels[0].align_region[1] == kMid,
             "connects parsed");
       ++count;
@@ -367,6 +368,103 @@ int main()
       write_file(path, kTopicsEmptyValue);
       Config cfg2;
       check(!load_config(path, cfg2).ok, "empty topic name must fail");
+      ++count;
+    }
+
+    // 16) 新增 5 个 safety 阈值、combat_spin、scale > 0 与 default_topic_map().odom 校验
+    {
+      check(default_topic_map().odom == "/sentry_pose", "default odom topic unified to /sentry_pose");
+      const char* kFullSafetySpin = R"YAML(
+strategy: 1
+start_region: own_low
+fixed_opening_enabled: true
+safety:
+  rule_ammo_home_min: 45
+  rule_ammo_resume_min: 180
+  rl_reject_limit: 12
+  rl_cooldown_s: 6.5
+  rl_recover_samples: 4
+combat_spin:
+  enabled: true
+  under_fire_hold_s: 2.5
+  move_scale: 0.65
+enemy_supply_zone: [24.0, 28.0, 12.0, 15.0]
+)YAML";
+      write_file(path, kFullSafetySpin);
+      Config cfg;
+      const LoadResult r = load_config(path, cfg);
+      check(r.ok && cfg.fixed_opening_enabled, "fixed_opening_enabled true parsed");
+      check(r.ok && cfg.rule_ammo_home_min == 45 && cfg.rule_ammo_resume_min == 180 &&
+                cfg.rl_reject_limit == 12 && std::abs(cfg.rl_cooldown_s - 6.5) < 1e-9 &&
+                cfg.rl_recover_samples == 4,
+            "all 5 previously missing safety keys parsed");
+      check(cfg.combat_spin.enabled && std::abs(cfg.combat_spin.under_fire_hold_s - 2.5) < 1e-9 &&
+                std::abs(cfg.combat_spin.move_scale - 0.65) < 1e-9,
+            "combat_spin parsed");
+      check(std::abs(cfg.enemy_supply_zone.x_min - 24.0) < 1e-9, "enemy_supply_zone parsed");
+
+      write_file(path, "fixed_opening_enabled: false\n");
+      Config cfg_off;
+      check(load_config(path, cfg_off).ok && !cfg_off.fixed_opening_enabled,
+            "fixed_opening_enabled false parsed");
+
+      write_file(path, "fixed_opening_enabled: maybe\n");
+      Config bad_opening_flag;
+      check(!load_config(path, bad_opening_flag).ok, "non-boolean fixed_opening_enabled rejected");
+
+      write_file(path, "nav_to_field: {enabled: true, scale: 0.0}\n");
+      Config bad_scale;
+      check(!load_config(path, bad_scale).ok, "scale <= 0 rejected");
+
+      write_file(path, "track_estimator: {coasting_max_s: 2.0, memory_max_s: 1.0}\n");
+      Config bad_te;
+      check(!load_config(path, bad_te).ok, "track_estimator memory_max_s < coasting_max_s rejected");
+
+      write_file(path, "enemy_supply_zone: [28.0, 24.0, 12.0, 15.0]\n");
+      Config bad_zone;
+      check(!load_config(path, bad_zone).ok, "inverted enemy_supply_zone rejected");
+
+      write_file(path, "combat_spin: {engaged_base_rad_s: 2.0, engaged_amp_rad_s: 3.0}\n");
+      Config bad_spin;
+      check(!load_config(path, bad_spin).ok, "combat_spin amp > base rejected");
+
+      write_file(path, "track_estimator: {coasting_max_s: 2.0, memory_max_s: 20.0}\n");
+      Config good_te;
+      check(load_config(path, good_te).ok && std::abs(good_te.track_estimator.coasting_max_s - 2.0) < 1e-9,
+            "valid track_estimator section parsed");
+      ++count;
+    }
+
+    // 17) 隧道 name 不能为空或重复
+    {
+      const char* kEmptyTunnelName = R"YAML(
+tunnels:
+  - name: ""
+    corners: [[3.0, 8.6], [4.2, 8.6], [4.2, 9.4], [3.0, 9.4]]
+    center: [3.6, 9.0]
+    align: [[3.0, 9.0], [4.2, 9.0]]
+    connects: [own_high, mid]
+)YAML";
+      write_file(path, kEmptyTunnelName);
+      Config bad_empty_name;
+      check(!load_config(path, bad_empty_name).ok, "empty tunnel name rejected");
+
+      const char* kDupTunnelName = R"YAML(
+tunnels:
+  - name: dup_tunnel
+    corners: [[3.0, 8.6], [4.2, 8.6], [4.2, 9.4], [3.0, 9.4]]
+    center: [3.6, 9.0]
+    align: [[3.0, 9.0], [4.2, 9.0]]
+    connects: [own_high, mid]
+  - name: dup_tunnel
+    corners: [[5.0, 8.6], [6.2, 8.6], [6.2, 9.4], [5.0, 9.4]]
+    center: [5.6, 9.0]
+    align: [[5.0, 9.0], [6.2, 9.0]]
+    connects: [own_low, mid]
+)YAML";
+      write_file(path, kDupTunnelName);
+      Config bad_dup_name;
+      check(!load_config(path, bad_dup_name).ok, "duplicate tunnel name rejected");
       ++count;
     }
 

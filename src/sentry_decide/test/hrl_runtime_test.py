@@ -79,7 +79,7 @@ class GoalTests(unittest.TestCase):
         x[g.obs_contract.FEATURE['mate_1_hp']] = 1
         self.assertTrue(g.eligibility(5, x))
 
-    def test_completion_waits_until_twenty_base_steps(self):
+    def test_completion_triggers_immediate_manager_reselect_and_resets_period(self):
         s = g.GoalScheduler(); x = state(); calls=[]
         def select(old, ids): calls.append(old); return 2 if 2 in ids else 13
         result = s.advance(x, POINTS, select)
@@ -87,13 +87,17 @@ class GoalTests(unittest.TestCase):
         for _ in range(4): s.advance(x, POINTS, select)
         x[g.obs_contract.FEATURE['enemy_outpost_control']] = 0
         result = s.advance(x, POINTS, select)
-        self.assertEqual(result['goal'], 0)
-        for _ in range(14):
+        self.assertEqual(result['step'], 5)
+        self.assertEqual(result['manager']['trigger'], 'goal_completed')
+        self.assertEqual(result['manager']['input_goal'], 0)
+        self.assertEqual(result['goal'], 13)
+        self.assertEqual(s.next_manager_step, 25)
+        for _ in range(19):
             self.assertIsNone(s.advance(x, POINTS, select)['manager'])
         result = s.advance(x, POINTS, select)
-        self.assertEqual(result['step'], 20)
-        self.assertEqual(result['manager']['input_goal'], 0)
-        self.assertEqual(calls, [0, 0])
+        self.assertEqual(result['step'], 25)
+        self.assertEqual(result['manager']['trigger'], 'periodic')
+        self.assertEqual(calls, [0, 0, 13])
 
     def test_lost_endpoints_resamples_once_and_restarts_period(self):
         s = g.GoalScheduler(); x = state(); calls=[]

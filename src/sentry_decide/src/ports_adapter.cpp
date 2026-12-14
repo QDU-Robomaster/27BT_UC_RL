@@ -57,7 +57,7 @@ double yaw_from_quaternion(double x, double y, double z, double w)  // x,y,z,w �
 // 返回：无（构造函数，构造完成即完成注册）
 // 副作用：
 //   - 在 node 上创建实际使用的 publisher、subscription 和 action 客户端；
-//   - 数据到达时回调会整段加锁写：pose_ / nav_state_ / gimbal_rel_ / fold_state_ /
+//   - 数据到达时回调会整段加锁写：pose_ / nav_state_ / fold_state_ /
 //     ref_ / aim_ / 雷达目标快照；
 //   - 末尾打一条 INFO 日志，把四个关键话题名打印出来，方便现场核对接线。
 RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node), cfg_(cfg)
@@ -72,10 +72,12 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
   // 现场看表时不需要每次都重新找位置。
   register_link("nav_target", cfg_.nav_action_name, "rm2027_interfaces/action/NavigationTarget", true);
   register_link("aim_cmd", "/aim_executor/intent", "rm2027_interfaces/msg/AimCommand", true);
+  register_link("aim_cue", cfg_.aim_cue_topic, "rm2027_interfaces/msg/AimCue", true);
+  register_link("spin_omega", cfg_.spin_omega_topic, "std_msgs/msg/Float32", true);
   register_link("nav_phase", cfg_.nav_phase_topic, "std_msgs/msg/UInt8", false);
   register_link("odom", cfg_.odom_topic, "nav_msgs/msg/Odometry", false);
-  register_link("gimbal_angle", cfg_.gimbal_angle_topic, "std_msgs/msg/Float32", false);
   register_link("fold_state", cfg_.fold_state_topic, "std_msgs/msg/UInt8", false);
+  register_link("chassis_mode", cfg_.chassis_mode_topic, "std_msgs/msg/UInt8", false);
   register_link("aim_targets", cfg_.aim_targets_topic, "std_msgs/msg/Float64MultiArray", false);
   register_link("data_source", cfg_.data_source_topic, "std_msgs/msg/String", false);
   link_win_start_s_ = now_s();
@@ -111,14 +113,44 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
   nav_client_ = rclcpp_action::create_client<NavigationTarget>(node_, cfg_.nav_action_name);
   referee_client_ = std::make_shared<RefereeClient>(*node_);
   aim_client_ = std::make_shared<AimClient>(*node_);
+  aim_cue_pub_ = node_->create_publisher<rm2027_interfaces::msg::AimCue>(
+      cfg_.aim_cue_topic, rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile());
+  spin_omega_pub_ = node_->create_publisher<std_msgs::msg::Float32>(
+      cfg_.spin_omega_topic, rclcpp::QoS(rclcpp::KeepLast(1)).reliable().durability_volatile());
+
+  subscriptions_.push_back(node_->create_subscription<std_msgs::msg::UInt8>(
+      cfg_.chassis_mode_topic, 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
+        if (m->data > 3U)
+        {
+          note_tx("chassis_mode", true);
+          return;
+        }
+        std::lock_guard<std::mutex> lock(mtx_);
+        note_rx_locked("chassis_mode");
+        chassis_mode_ = static_cast<int>(m->data);  // 无超时缓存最新底盘模式
+      }));
 
   // 订阅 B 的执行阶段。取消目标后仍有效：洞中取消不会让决策误以为已出洞而开火。
   subscriptions_.push_back(node_->create_subscription<std_msgs::msg::UInt8>(
       cfg_.nav_phase_topic, 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
-        if (m->data > kNavPhaseOperator) return;
+        if (m->data > kNavPhaseOperator)
+        {
+          note_tx("nav_phase", true);
+          return;
+        }
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("nav_phase");
         nav_phase_ = m->data;
+        if (m->data == kNavPhaseOperator && nav_state_ == kGoalSuccess)
+        {
+          // 已到点的决策目标被操作手拉走后，清去重以允许释放后重新提交同一目标归位。
+          nav_has_goal_ = false;
+          nav_sent_ = false;
+          nav_target_ = -1;
+          nav_route_.clear();
+          nav_state_ = kGoalIdle;
+          ++nav_gen_;
+        }
       }));
 
   // 订阅里程计。m — Odometry 消息，只取 pose.pose 里的位置和姿态。
@@ -137,30 +169,25 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         }
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("odom");
+        const double rx_s = now_s();
         pose_.x = p.x;
         pose_.y = p.y;
         pose_.yaw = wrap_pi(yaw_from_quaternion(q.x, q.y, q.z, q.w));
-        pose_.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(now_s() * 1000.0));
+        pose_.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(rx_s * 1000.0));
+        pose_.stamp_s = rx_s;
         pose_.valid = true;
-      }));
-
-  // 订阅云台 yaw 电机角。m — 电机绝对角，deg 或 rad 取决于电控侧。
-  // 副作用：加锁写 gimbal_rel_（相对底盘偏航角，rad），已减掉 cfg_.gimbal_zero_offset。
-  // 注意：这里假设电机角单位与 gimbal_zero_offset 一致，单位对不上会在配置里出问题。
-  subscriptions_.push_back(node_->create_subscription<std_msgs::msg::Float32>(
-      cfg_.gimbal_angle_topic, 50, [this](std_msgs::msg::Float32::SharedPtr m) {  // m — 角度
-        std::lock_guard<std::mutex> lock(mtx_);
-        if (!std::isfinite(m->data)) return;
-        note_rx_locked("gimbal_angle");
-        gimbal_rel_ = static_cast<double>(m->data) - cfg_.gimbal_zero_offset;  // 减零位偏置
       }));
 
   // 订阅折叠状态。m — UInt8：0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开。
   // 副作用：加锁写 fold_state_（原样存，不做校验）。
   subscriptions_.push_back(node_->create_subscription<std_msgs::msg::UInt8>(
       cfg_.fold_state_topic, 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
+        if (m->data > kFoldUnfolded)
+        {
+          note_tx("fold_state", true);
+          return;
+        }
         std::lock_guard<std::mutex> lock(mtx_);
-        if (m->data < kFoldUnknown || m->data > kFoldUnfolded) return;
         note_rx_locked("fold_state");
         fold_state_ = m->data;
       }));
@@ -175,6 +202,10 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
       [this](rm2027_interfaces::msg::RefereeState::SharedPtr m) {
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("referee");
+        const double rx_s = now_s();
+        latest_referee_state_ = m;
+        latest_referee_state_rx_s_ = rx_s;
+        ++referee_rx_seq_;
         const bool alive = m->referee_alive;
         ref_.referee_alive = alive;
         const bool red = cfg_.own_faction == 1;
@@ -189,7 +220,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         ref_.outpost_state = m->outpost_own_control;
         ref_.outpost_state_valid = alive;
         ref_.stage_remain_s = m->stage_remain_time;
-        ref_.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(now_s() * 1000.0));
+        ref_.stamp_ms = static_cast<uint32_t>(static_cast<uint64_t>(rx_s * 1000.0));
+        ref_.stamp_s = rx_s;
         ref_.source_stamp_ms = 0;
         ref_.source_age_ms = 0;
         base_hp_ = m->ally_base_hp;                 // 新版显式己方基地字段
@@ -236,6 +268,11 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.strengthened_attack_remain_s = m->strengthened_attack_remain_s;
         sentry_info_.strengthened_defence_remain_s = m->strengthened_defence_remain_s;
         sentry_info_.strengthened_move_remain_s = m->strengthened_move_remain_s;
+        sentry_info_.barrel_heat = m->self_17mm_barrel_heat;
+        sentry_info_.barrel_heat_limit = m->self_shooter_barrel_heat_limit;
+        sentry_info_.has_weapon_heat = alive && (m->self_shooter_barrel_heat_limit > 0);
+        sentry_info_.injury_total_damage = m->injury_total_damage;
+        sentry_info_.has_injury_damage = alive;
 
         // 前哨 HP 和专属机制计时；新版三态控制不能冒充旧四态状态。
         outpost_status_ = {};
@@ -261,9 +298,13 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
           auto& dst = enemies[slots[i]];
           dst.id = base + roles[i];
           dst.type = roles[i];
-          // 新版不提供位置 known/visible 或未知坐标约定，不能仅凭数值宣称可见。
-          // 坐标保留；旧观察接口的位置资格保持默认未知，完整值可从 A state 读取。
-          dst.rel = Vec2{m->enemy_x[i], m->enemy_y[i]};
+          const double ex = m->enemy_x[i];
+          const double ey = m->enemy_y[i];
+          const bool coord_ok = std::isfinite(ex) && std::isfinite(ey) &&
+                                ex >= -0.5 && ex <= 28.5 && ey >= -0.5 && ey <= 15.5;
+          dst.known = alive && coord_ok;
+          dst.visible = alive && coord_ok;
+          dst.rel = coord_ok ? Vec2{ex, ey} : Vec2{kNaN, kNaN};
           dst.hp = m->enemy_hp[i] == 65535 ? -1 : m->enemy_hp[i];
           dst.allowance = m->enemy_bullet_17_remain[i] == 65535
                               ? -1 : m->enemy_bullet_17_remain[i];
@@ -278,10 +319,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
           dst.alive = dst.major_status >= 0 ? dst.major_status != 1 : dst.hp != 0;
         }
         radar_enemies_ = enemies;
-        radar_mates_ = {};
-        radar_outposts_ = {};
         radar_team_ = {};
-        radar_kills_ = -1;
         radar_team_.macro_known = true;
         radar_team_.coins = m->enemy_coins_remaining;
         radar_team_.cumulative_coins = m->enemy_coins_cumulative;
@@ -291,10 +329,10 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         radar_received_valid_ = alive;
       }));
 
-  // 自瞄跟踪列表（方案 A：由自瞄进程把 target_frame 序列化到 ROS）
-  // m — Float64MultiArray：[count, 然后 count 组
-  //                          (id, tracking, distance_m, bearing_body, stamp_us)]。
-  // 副作用：加锁重写 aim_.count / aim_.valid / aim_.targets[0..n-1]；越界或元素不足时整包丢弃。
+  // 自瞄跟踪列表（方案 A：由自瞄进程经 autoaim_bridge 序列化到 ROS）
+  // m — Float64MultiArray：
+  //   v2 格式：[count, (id, tracking, distance_m, bearing_gimbal, stamp_us)*count, gimbal_yaw]
+  //   兼容旧格式：[count, (id, tracking, distance_m, bearing_gimbal, stamp_us)*count]
   subscriptions_.push_back(node_->create_subscription<std_msgs::msg::Float64MultiArray>(
       cfg_.aim_targets_topic, 10, [this](std_msgs::msg::Float64MultiArray::SharedPtr m) {  // 跟踪表
         if (m->data.empty() || !std::isfinite(m->data[0]) || m->data[0] < 0 ||
@@ -303,33 +341,45 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
           note_tx("aim_targets", true);
           return;
         }
-        const int n = static_cast<int>(m->data[0]);  // 目标个数，AimView 最多装 5 个
-        if (static_cast<int>(m->data.size()) != 1 + n * 5 ||
-            !std::all_of(m->data.begin(), m->data.end(), [](double v) { return std::isfinite(v); }))
+        const int n = static_cast<int>(m->data[0]);
+        const size_t base_len = 1 + static_cast<size_t>(n) * 5;
+        const bool has_gimbal_yaw = (m->data.size() == base_len + 1);
+        if ((m->data.size() != base_len && !has_gimbal_yaw) ||
+            !std::all_of(m->data.begin(), m->data.begin() + static_cast<std::ptrdiff_t>(base_len),
+                         [](double v) { return std::isfinite(v); }))
         {
           note_tx("aim_targets", true);
           return;
         }
-        std::lock_guard<std::mutex> lock(mtx_);
         for (int i = 0; i < n; ++i)
         {
           const size_t k = 1 + static_cast<size_t>(i) * 5;
           if (m->data[k] < 0 || m->data[k] > 65535 || m->data[k] != std::floor(m->data[k]) ||
               m->data[k + 2] < 0 || m->data[k + 4] < 0 || m->data[k + 4] >= 18446744073709551616.0)
+          {
+            note_tx("aim_targets", true);
             return;
+          }
         }
+        std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("aim_targets");
+        ++aim_rx_seq_;
         aim_ = AimView{};
         aim_.count = n;
         aim_.valid = n > 0;
+        if (has_gimbal_yaw && std::isfinite(m->data.back()))
+        {
+          aim_.gimbal_yaw = wrap_pi(m->data.back());
+          aim_.gimbal_yaw_valid = true;
+        }
         for (int i = 0; i < n; ++i)
         {
-          const size_t k = 1 + static_cast<size_t>(i) * 5;  // 第 i 组的起始下标，每组 5 个 double
-          aim_.targets[i].id = static_cast<uint16_t>(m->data[k + 0]);     // +0 装甲/机器人编号
-          aim_.targets[i].tracking = m->data[k + 1] != 0.0;              // +1 非 0 表示正在跟踪
-          aim_.targets[i].distance_m = m->data[k + 2];                   // +2 距离 |position|，m
-          aim_.targets[i].bearing_body = m->data[k + 3];                 // +3 车体系方位角，rad
-          aim_.targets[i].stamp_us = static_cast<uint64_t>(m->data[k + 4]);  // +4 曝光时刻，us
+          const size_t k = 1 + static_cast<size_t>(i) * 5;
+          aim_.targets[i].id = static_cast<uint16_t>(m->data[k + 0]);
+          aim_.targets[i].tracking = m->data[k + 1] != 0.0;
+          aim_.targets[i].distance_m = m->data[k + 2];
+          aim_.targets[i].bearing_body = m->data[k + 3];
+          aim_.targets[i].stamp_us = static_cast<uint64_t>(m->data[k + 4]);
         }
       }));
 
@@ -404,7 +454,10 @@ void RosPorts::nav_submit(int target_point_id, const std::vector<int>& route_poi
     if (result.code == rclcpp_action::ResultCode::SUCCEEDED)
       nav_state_ = kGoalSuccess;
     else
-      nav_sent_ = false;  // 非本方取消的终止：保持目标有效，下一次调用重新提交
+    {
+      nav_state_ = kGoalIdle;
+      nav_sent_ = false;  // 非本方取消的终止：清 running 状态，下一次调用重新提交
+    }
   };
   nav_client_->async_send_goal(goal, options);
   note_tx("nav_target");
@@ -456,16 +509,6 @@ BasePose RosPorts::base_pose()
   return result;
 }
 
-// 读云台相对底盘的偏航角。
-// 参数：无
-// 返回：偏航角，rad；已减掉 cfg_.gimbal_zero_offset；没收到过云台角时为 0.0
-// 副作用：无，只加锁读
-double RosPorts::gimbal_relative()
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  return gimbal_rel_;
-}
-
 // ------------------------------------------------------------------ 采购
 // 购买只排入应用持有的A客户端，实际发布由常驻A接口子树驱动。
 bool RosPorts::buy_ammo(int rounds)
@@ -483,6 +526,10 @@ bool RosPorts::buy_hp(int hp)
 bool RosPorts::request_purchase(bool ammo, int amount)
 {
   if ((ammo && amount != 100) || (!ammo && amount != 1)) return false;
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (guard_enabled_ && sim_source_seen_) return false;
+  }
   RefereeClient::Intent intent;
   intent.operation = ammo ? RefereeClient::Intent::REMOTE_AMMO : RefereeClient::Intent::REMOTE_HP;
   return referee_client_->enqueue(intent).has_value();
@@ -517,6 +564,11 @@ RefereeSnapshot RosPorts::referee()
   if (!result.valid ||
       input_age_locked("referee") + ref_.source_age_ms > cfg_.ref_stale_ms)
   {
+    if (input_age_locked("referee") + ref_.source_age_ms > cfg_.ref_stale_ms)
+    {
+      result.valid = false;
+      result.referee_alive.reset();
+    }
     result.own_outpost_hp = result.enemy_outpost_hp = -1;
     result.outpost_state_valid = false;
   }
@@ -548,14 +600,6 @@ std::array<OutpostState, 2> RosPorts::outpost_status()
     if (message.outpost_enemy_hp_valid)
     {
       posts[enemy_index].hp = message.outpost_enemy_hp;
-    }
-    if (message.outpost_own_status_valid)
-    {
-      posts[own_index].status = message.outpost_own_status;
-    }
-    if (message.outpost_enemy_status_valid)
-    {
-      posts[enemy_index].status = message.outpost_enemy_status;
     }
   }
   if (activation_age <= 2500.0)
@@ -605,6 +649,7 @@ int RosPorts::radar_state()
   std::lock_guard<std::mutex> lock(mtx_);
   const double age_ms = radar_age_locked();
   if (age_ms > cfg_.radar_lost_ms) return kRadarLost;
+  if (age_ms > cfg_.radar_stale_ms) return kRadarStale;
   return kRadarOk;
 }
 
@@ -614,15 +659,10 @@ double RosPorts::radar_age_ms()
   return radar_age_locked();
 }
 
-int RosPorts::kills()
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  return radar_age_locked() <= cfg_.radar_lost_ms ? radar_kills_ : -1;
-}
-
 std::array<Observation::Enemy, 5> RosPorts::radar_enemies()
 {
   std::lock_guard<std::mutex> lock(mtx_);
+  if (guard_enabled_ && sim_source_seen_) return {};
   return radar_age_locked() <= cfg_.radar_lost_ms
              ? radar_enemies_ : std::array<Observation::Enemy, 5>{};
 }
@@ -630,21 +670,8 @@ std::array<Observation::Enemy, 5> RosPorts::radar_enemies()
 RadarTeamState RosPorts::radar_team_state()
 {
   std::lock_guard<std::mutex> lock(mtx_);
+  if (guard_enabled_ && sim_source_seen_) return {};
   return radar_age_locked() <= cfg_.radar_lost_ms ? radar_team_ : RadarTeamState{};
-}
-
-std::array<Observation::Mate, 5> RosPorts::radar_mates()
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  return radar_age_locked() <= cfg_.radar_lost_ms
-             ? radar_mates_ : std::array<Observation::Mate, 5>{};
-}
-
-std::array<Observation::Outpost, 2> RosPorts::radar_outposts()
-{
-  std::lock_guard<std::mutex> lock(mtx_);
-  return radar_age_locked() <= cfg_.radar_lost_ms
-             ? radar_outposts_ : std::array<Observation::Outpost, 2>{};
 }
 
 // ------------------------------------------------------------------ 自瞄
@@ -659,7 +686,68 @@ std::array<Observation::Outpost, 2> RosPorts::radar_outposts()
 // 副作用：内容变化时生成新编号并发布 /aim_executor/intent，不等待自瞄回执
 void RosPorts::aim_set(uint8_t type, uint16_t id, bool fire, bool free_fire)  // 目标/开火参数
 {
+  aim_set_calls_.fetch_add(1, std::memory_order_relaxed);
   if (aim_client_->submit(type, id, fire, free_fire)) note_tx("aim_cmd");
+}
+
+void RosPorts::aim_republish_pending()
+{
+  if (aim_client_ && aim_client_->republish_pending()) note_tx("aim_cmd");
+}
+
+uint64_t RosPorts::aim_set_count() const
+{
+  return aim_set_calls_.load(std::memory_order_relaxed);
+}
+
+void RosPorts::aim_cue_set(uint64_t request_id, bool valid, double target_yaw)
+{
+  if (!aim_cue_pub_) return;
+  rm2027_interfaces::msg::AimCue cue;
+  cue.request_id = request_id;
+  const bool yaw_ok = std::isfinite(target_yaw);
+  cue.valid = valid && yaw_ok;
+  cue.target_yaw = yaw_ok ? wrap_pi(target_yaw) : 0.0;
+  aim_cue_pub_->publish(cue);
+  note_tx("aim_cue");
+}
+
+uint64_t RosPorts::aim_request_id()
+{
+  return aim_client_ ? aim_client_->current_request_id() : 0ULL;
+}
+
+int RosPorts::chassis_mode()
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return chassis_mode_;
+}
+
+void RosPorts::spin_omega_set(float omega_rad_s)
+{
+  if (!spin_omega_pub_) return;
+  std_msgs::msg::Float32 msg;
+  msg.data = std::isfinite(omega_rad_s) ? omega_rad_s : 0.0f;
+  spin_omega_pub_->publish(msg);
+  note_tx("spin_omega");
+}
+
+std::pair<RefereeClient::State::ConstSharedPtr, double> RosPorts::latest_referee_state() const
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return {latest_referee_state_, latest_referee_state_rx_s_};
+}
+
+uint64_t RosPorts::referee_rx_seq() const
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return referee_rx_seq_;
+}
+
+uint64_t RosPorts::aim_rx_seq() const
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return aim_rx_seq_;
 }
 
 // 读自瞄跟踪视图（最近一包跟踪结果）。
@@ -671,8 +759,13 @@ AimView RosPorts::aim_view()
 {
   std::lock_guard<std::mutex> lock(mtx_);
   AimView filtered;
-  if ((guard_enabled_ && sim_source_seen_) || !aim_.valid ||
-      input_age_locked("aim_targets") > cfg_.aim_stale_ms) return filtered;
+  if ((guard_enabled_ && sim_source_seen_) || input_age_locked("aim_targets") > cfg_.aim_stale_ms)
+  {
+    return filtered;
+  }
+  filtered.gimbal_yaw = aim_.gimbal_yaw;
+  filtered.gimbal_yaw_valid = aim_.gimbal_yaw_valid;
+  if (!aim_.valid) return filtered;
   for (int i = 0; i < std::clamp(aim_.count, 0, 5); ++i)
   {
     const auto& target = aim_.targets[i];
@@ -723,8 +816,8 @@ TacticalState RosPorts::tactical_state()
     for (size_t i = 0; i < 3; ++i)
     {
       t.mate_position_known[i] =
-          std::isfinite(points[i].x) && std::isfinite(points[i].y) && points[i].x >= 0 &&
-          points[i].x <= 28 && points[i].y >= 0 && points[i].y <= 15;
+          std::isfinite(points[i].x) && std::isfinite(points[i].y) && points[i].x >= -0.5 &&
+          points[i].x <= 28.5 && points[i].y >= -0.5 && points[i].y <= 15.5;
       t.mates_known &= t.mate_position_known[i];  // 旧v8线路维持原先的整体known语义
       if (t.mate_position_known[i])
       {
@@ -750,8 +843,14 @@ TacticalState RosPorts::tactical_state()
     if (t.posture == 1) t.posture_remain_s = strong ? sentry_info_.strengthened_attack_remain_s : sentry_info_.attack_pose_remain_s;
     if (t.posture == 2) t.posture_remain_s = strong ? sentry_info_.strengthened_defence_remain_s : sentry_info_.defence_pose_remain_s;
     if (t.posture == 3) t.posture_remain_s = strong ? sentry_info_.strengthened_move_remain_s : sentry_info_.move_pose_remain_s;
+    t.self_weapon_heat_known = sentry_info_.has_weapon_heat && sentry_info_.barrel_heat_limit > 0;
+    t.self_17mm_heat_ratio = t.self_weapon_heat_known
+                                 ? static_cast<double>(sentry_info_.barrel_heat) /
+                                       static_cast<double>(sentry_info_.barrel_heat_limit)
+                                 : 0.0;
+    t.injury_total_damage = sentry_info_.injury_total_damage;
+    t.has_injury_damage = sentry_info_.has_injury_damage;
   }
-  // 新版无本机 RFID 占位，保持 TacticalState 默认的 -1（未知）。
   return t;
 }
 

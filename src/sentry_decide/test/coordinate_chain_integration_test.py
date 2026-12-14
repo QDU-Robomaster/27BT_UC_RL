@@ -19,6 +19,7 @@ from std_msgs.msg import UInt8
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT/'src/sentry_decide/tools'))
 import calibrate_tunnel_transform as cal
+import policy_contract as contract
 
 
 def main():
@@ -70,9 +71,9 @@ def main():
                 poses.clear(); states.clear(); goals.clear(); observations.clear()
                 summary = RefereeSummary()
                 summary.referee_alive = True
-                # Exercise the running decision tree as well as the direct B action.
+                # Keep opening in low-HP home recovery (point 100) so it never enters the 153 tunnel while direct B goal 100 is exercised.
                 summary.game_progress = 4
-                summary.remain_hp = summary.max_hp = 400
+                summary.remain_hp = 100; summary.max_hp = 400
                 summary.bullet_17_remain = 300
                 summary.outpost_r_hp, summary.outpost_b_hp = 321, 263
                 summary.outpost_r_control, summary.outpost_b_control = 1, 2
@@ -90,12 +91,14 @@ def main():
                 odom.pose.pose.orientation.z = math.sin(map_yaw/2)
                 odom.pose.pose.orientation.w = math.cos(map_yaw/2)
                 log = open(directory/f'{team}.log', 'w+')
-                # Unified decision process owns A; B is the sole /odom transform owner.
+                # 四进程架构：D/A/B 各自独立进程；A 负责裁判红蓝变换，B 是唯一 /odom 变换方。
                 processes = [subprocess.Popen([sys.argv[1], '--ros-args', '-p', f'own_team:={team}',
                     '-p', f'config_file:={directory}/decision.yaml', '-p',
                     f'tree_file:={ROOT}/src/sentry_decide/trees/main.xml'], stdout=log, stderr=log),
                     subprocess.Popen([sys.argv[2], '--ros-args', '-p',
-                    f'config:={directory}/decision.yaml'], stdout=log, stderr=log)]
+                    f'config:={directory}/decision.yaml'], stdout=log, stderr=log),
+                    subprocess.Popen([sys.argv[3], '--ros-args', '-p',
+                    f'own_team:={team}'], stdout=log, stderr=log)]
                 def pump():
                     summary_pub.publish(summary); odom_pub.publish(odom)
                     fold_pub.publish(UInt8(data=4)); mode_pub.publish(UInt8(data=2))
@@ -107,14 +110,14 @@ def main():
                     if not predicate():
                         log.flush(); log.seek(0)
                         raise AssertionError(f"poses={len(poses)} states={len(states)} observations={len(observations)} goals={len(goals)}\n" + log.read())
-                until(lambda: poses and states and observations and observations[-1].observation[10] == 1)
+                until(lambda: poses and states and observations and observations[-1].observation[contract.FEATURE['pose_known']] == 1)
                 def close(actual, expected):
                     assert all(abs(a-b)<1e-5 for a,b in zip(actual,expected)), (actual, expected)
                 pose = poses[-1].pose.pose
                 close((pose.position.x, pose.position.y), base)
                 close((pose.orientation.z, pose.orientation.w),
                       (math.sin((map_yaw+truth.rotation_rad)/2), math.cos((map_yaw+truth.rotation_rad)/2)))
-                close(observations[-1].observation[11:13], base)
+                close(observations[-1].observation[contract.FEATURE['pos_x']:contract.FEATURE['pos_y']+1], base)
                 close((states[-1].heavy_x, states[-1].heavy_y), mate)
                 close((states[-1].enemy_x[0], states[-1].enemy_y[0]), enemy)
                 assert states[-1].outpost_own_hp == (263 if team == 'blue' else 321)
@@ -126,9 +129,11 @@ def main():
                 # Exercise a real B action on the low-side supply strategic target.
                 summary.game_progress = 4
                 until(client.server_is_ready)
+                goals.clear()
                 future = client.send_goal_async(NavigationTarget.Goal(target_point_id=100))
                 until(future.done); assert future.result().accepted
-                until(lambda: goals)
+                res_future = future.result().get_result_async()
+                until(lambda: res_future.done() and goals)
                 close((goals[-1].pose.position.x, goals[-1].pose.position.y), expected_map)
                 target_results.append((goals[-1].pose.position.x, goals[-1].pose.position.y))
                 # Operator input follows bridge -> A -> B, and reaches the same map goal.
