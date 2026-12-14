@@ -6,12 +6,11 @@
 //   RL         — Reinforcement Learning，强化学习策略网络，输出 13 个整数的高层决策
 //   BT         — BehaviorTree，行为树（behaviortree_cpp），把决策拆成可执行的动作序列
 //   Guard      — 安全过滤层，在仲裁之后再过一遍，挡掉撞人 / 违规开火 / 乱买
-//   观测       — 105 维 double 向量，扁平化后发给 RL
+//   观测       — 149 维 double 向量（RL I/O v2），扁平化后发给 RL
 //   掩码       — 变长整数数组，告诉 RL 这一帧哪些动作是合法的
 #include <sstream>
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include "sentry_decide/application.hpp"
-#include "sentry_decide/referee_executor.hpp"
 #include <std_srvs/srv/trigger.hpp>
 #include <behaviortree_cpp/bt_factory.h>
 #include <rclcpp/rclcpp.hpp>
@@ -30,12 +29,15 @@
 #include <string>
 
 #include "sentry_decide/bt_nodes.hpp"
+#include "sentry_decide/combat_spin.hpp"
+#include "sentry_decide/config_loader.hpp"
+#include "sentry_decide/fixed_opening.hpp"
+#include "sentry_decide/gimbal_cue.hpp"
 #include "sentry_decide/navigation_core.hpp"
 #include "sentry_decide/observation_wire.hpp"
-#include "sentry_decide/rl_action.hpp"
-#include "sentry_decide/fixed_opening.hpp"
-#include "sentry_decide/config_loader.hpp"
 #include "sentry_decide/ports_adapter.hpp"
+#include "sentry_decide/rl_action.hpp"
+#include "sentry_decide/track_estimator.hpp"
 
 // 本文件用到的 Config / Observation / Context 等类型都在这个命名空间里
 using namespace sentry_decide;
@@ -69,8 +71,8 @@ public:
   //                            数据一律经真实 ROS 话题进出，没有进程内注水通道。
   //   decision_log           — string，""，JSONL 决策日志路径；空 = 不记录
   //   own_team               — string，必填 red/blue，开局人工指定己方；不从裁判 ID 推断
-  //   schema_hash            — string，"sentry-obs-v10-105"，观测 schema 标识，须与模型一致
-  explicit DecideNode(std::shared_ptr<AimExecutor> aim) : rclcpp::Node("sentry_decide")
+  //   schema_hash            — string，"sentry-obs-v11-149"，观测 schema 标识，须与模型一致
+  explicit DecideNode() : rclcpp::Node("sentry_decide")
   {
     // 树文件路径：没显式给就用包安装目录里的默认树
     std::string tree_file = declare_parameter<std::string>("tree_file", "");
@@ -109,6 +111,8 @@ public:
     }
     ctx_->max_rl_seq_lag = std::max(1, static_cast<int>(std::ceil(hz * loaded.rl_timeout_ms / 1000.0)));
     ctx_->cfg = loaded;  // 整体替换进上下文
+    track_estimator_.configure(ctx_->cfg.track_estimator);
+    spin_controller_.reset();
     RCLCPP_INFO(get_logger(),
                 "配置已加载: %s（点位 %zu，隧道 %zu，strategy=%d，pure_rl）",
                 config_file.c_str(), ctx_->cfg.points.size(), ctx_->cfg.tunnels.size(),
@@ -142,10 +146,12 @@ public:
     RosPortsConfig rcfg;  // 把选中的话题表灌进适配层配置
     rcfg.own_faction = own_team == "red" ? 1 : 2;
     rcfg.odom_topic = tm.odom;
-    rcfg.gimbal_angle_topic = tm.gimbal_angle;
     rcfg.fold_state_topic = tm.fold_state;
     // C固定使用 /aim_executor/*；旧话题表 aim_cmd 不再控制命令出口。
     rcfg.aim_targets_topic = tm.aim_targets;
+    rcfg.aim_cue_topic = tm.aim_cue;
+    rcfg.spin_omega_topic = tm.spin_omega;
+    rcfg.chassis_mode_topic = tm.chassis_mode;
     rcfg.data_source_topic = tm.data_source;
     rcfg.ref_stale_ms = ctx_->cfg.ref_stale_ms;
     rcfg.pose_stale_ms = ctx_->cfg.pose_stale_ms;
@@ -207,7 +213,7 @@ public:
     if (schema_hash_ != kObservationSchema) throw std::invalid_argument("schema_hash must match compiled observation schema");
     ctx_->publish = [this](const Observation& o, const Mask& m) { publish_obs_mask(o, m); };
     ctx_->run_fixed_opening = [this](const Observation& obs) {
-      if (opening_destroyed_observed_) {
+      if (!ctx_->cfg.fixed_opening_enabled || opening_destroyed_observed_) {
         if (opening_control_active_) ctx_->ports->aim_set(0, 0, false, false);
         opening_control_active_ = false;
         return false;
@@ -218,11 +224,15 @@ public:
         opening_recovery_.reset();
       }
       const bool was_recovering = opening_recovery_.active;
-      if (!opening_recovery_.update(obs, ctx_->cfg)) return true;
+      if (!opening_recovery_.update(obs, ctx_->cfg)) {
+        // 资源观测未知时必须显式撤火，不能沿用上一帧旧指令。
+        ctx_->ports->aim_set(0, 0, false, false);
+        return true;
+      }
       if (was_recovering && !opening_recovery_.active && obs.region == kOwnLow)
         opening_navigation_.near_reached = false;
       if (opening_recovery_.active && opening_recovery_.target < 0) {
-        ctx_->ports->aim_set(0, 0, false, false);
+        submit_fixed_opening_aim(*ctx_->ports, ctx_->business_arrival, obs, ctx_->cfg, ctx_->plan);
         return true;
       }
       opening_navigation_.tick(*ctx_->ports, ctx_->business_arrival, ctx_->match_generation,
@@ -231,83 +241,205 @@ public:
       return true;
     };
     const auto referee = ros_ports_->referee_client();
-    policy_referee_sub_ = create_subscription<RefereeClient::State>(
-        "/referee/state", rclcpp::QoS(1), [this](RefereeClient::State::ConstSharedPtr state) {
-          policy_referee_ = std::move(state);
-          policy_referee_received_s_ = ctx_->ports->now_s();
-        });
     ctx_->adapt_policy_observation = [this](Observation& obs) {
-      const auto state = policy_referee_;
+      const auto [state, state_rx_s] = ros_ports_->latest_referee_state();
+      const uint64_t ref_rx_seq = ros_ports_->referee_rx_seq();
+      const uint64_t aim_rx_seq = ros_ports_->aim_rx_seq();
       const auto ref = ctx_->ports->referee();
+      const double now_s = ctx_->ports->now_s();
       if (policy_opening_generation_ != ctx_->match_generation) {
         policy_opening_generation_ = ctx_->match_generation;
         opening_destroyed_observed_ = false;
         opening_event_baseline_known_ = false;
+        opening_enemy_outpost_seen_alive_ = false;
+        last_track_ref_seq_ = 0;
+        last_track_aim_seq_ = 0;
+        track_estimator_.reset();
       }
-      const double age_ms = policy_referee_ ? (ctx_->ports->now_s()-policy_referee_received_s_)*1000 : -1;
+      const double age_ms = state ? (now_s - state_rx_s) * 1000.0 : -1.0;
       const bool fresh = ref.valid && state && state->referee_alive && state->game_progress == 4 &&
-          std::isfinite(age_ms) && age_ms >= 0 && age_ms <= 2000;
-      obs.ref_age_ms = fresh ? age_ms : -1;
+          std::isfinite(age_ms) && age_ms >= 0.0 && age_ms <= ctx_->cfg.ref_stale_ms;
+      obs.ref_age_ms = fresh ? age_ms : -1.0;
+      obs.navigation_phase = ctx_->ports->nav_phase();
+      obs.fold_state = ctx_->ports->fold_state();
       if (fresh) {
-        // 所有A网络字段取同一个快照；不同订阅回调先后不能拼接不同A样本。
-        obs.hp = state->remain_hp; obs.hp_max = state->max_hp;
-        obs.shots = state->bullet_17_remain; obs.coins = state->remaining_gold_coin;
+        // 所有A网络字段取同一份快照；不同订阅回调先后不能拼接不同A样本。
+        obs.hp = state->remain_hp;
+        obs.hp_max = std::max(1, static_cast<int>(state->max_hp));
+        obs.shots = state->bullet_17_remain;
+        obs.coins = state->remaining_gold_coin;
         obs.alive = state->remain_hp > 0;
         obs.phase_remain_s = state->stage_remain_time;
-        obs.t_match_s = std::max(0., 420.-state->stage_remain_time);
-        obs.base_hp = state->ally_base_hp; obs.control_deg = state->ally_control_degree;
+        obs.t_match_s = std::max(0.0, 420.0 - state->stage_remain_time);
+        obs.base_hp = state->ally_base_hp;
+        obs.control_deg = state->ally_control_degree;
         auto& t = obs.tactical;
-        t.enemy_base_hp = state->enemy_base_hp; t.enemy_control = state->enemy_control_degree;
-        t.posture = state->current_state; t.strengthened = state->posture_strengthened;
+        t.enemy_base_hp = state->enemy_base_hp;
+        t.enemy_control = state->enemy_control_degree;
+        t.posture = state->current_state;
+        t.strengthened = state->posture_strengthened;
         t.out_of_combat = state->out_of_combat;
         t.exchangeable = state->team_allowance_left;
-        t.remote_ammo_times = state->exchanged_bullet_times; t.remote_hp_times = state->exchanged_blood_times;
-        t.supply_active = state->supply_zone_active; t.small_energy = state->small_energy_state;
-        t.big_energy = state->big_energy_state; t.highland_gain = state->own_highland_gain;
+        t.remote_ammo_times = state->exchanged_bullet_times;
+        t.remote_hp_times = state->exchanged_blood_times;
+        t.supply_active = state->supply_zone_active;
+        t.small_energy = state->small_energy_state;
+        t.big_energy = state->big_energy_state;
+        t.highland_gain = state->own_highland_gain;
         t.mate_hp = {double(state->ally_1_hp), double(state->ally_3_hp), double(state->ally_4_hp)};
-        t.posture_normal_remain_s = {double(state->attack_pose_remain_s), double(state->defence_pose_remain_s), double(state->move_pose_remain_s)};
-        t.posture_strengthened_remain_s = {double(state->strengthened_attack_remain_s), double(state->strengthened_defence_remain_s), double(state->strengthened_move_remain_s)};
+        t.posture_normal_remain_s = {double(state->attack_pose_remain_s),
+                                     double(state->defence_pose_remain_s),
+                                     double(state->move_pose_remain_s)};
+        t.posture_strengthened_remain_s = {double(state->strengthened_attack_remain_s),
+                                           double(state->strengthened_defence_remain_s),
+                                           double(state->strengthened_move_remain_s)};
         t.posture_remain_s = state->current_state >= 1 && state->current_state <= 3
-            ? (state->posture_strengthened ? t.posture_strengthened_remain_s : t.posture_normal_remain_s)[state->current_state-1] : -1;
+            ? (state->posture_strengthened ? t.posture_strengthened_remain_s : t.posture_normal_remain_s)[state->current_state - 1]
+            : -1.0;
         t.own_outpost_control = state->outpost_own_control <= 2 ? state->outpost_own_control : -1;
         t.enemy_outpost_control = state->outpost_enemy_control <= 2 ? state->outpost_enemy_control : -1;
         obs.outposts[0].known = obs.outposts[1].known = true;
-        obs.outposts[0].hp = state->outpost_own_hp; obs.outposts[1].hp = state->outpost_enemy_hp;
-        obs.outposts[0].alive = state->outpost_own_hp > 0; obs.outposts[1].alive = state->outpost_enemy_hp > 0;
-        obs.outposts[0].control = t.own_outpost_control; obs.outposts[1].control = t.enemy_outpost_control;
-      }
-      if (fresh) {
-        const uint32_t event = (uint32_t(state->latest_event_id)<<16) |
-            (uint32_t(state->latest_event_param_1)<<8) | state->latest_event_param_2;
+        obs.outposts[0].hp = state->outpost_own_hp;
+        obs.outposts[1].hp = state->outpost_enemy_hp;
+        obs.outposts[0].alive = state->outpost_own_hp > 0;
+        obs.outposts[1].alive = state->outpost_enemy_hp > 0;
+        obs.outposts[0].control = t.own_outpost_control;
+        obs.outposts[1].control = t.enemy_outpost_control;
+
+        // 队友 3 槽位（1/3/4）NaN 解封
+        const double field_margin = ctx_->cfg.track_estimator.field_margin_m;
+        const auto valid_coord = [&](double x, double y) {
+          return std::isfinite(x) && std::isfinite(y) &&
+                 x >= -field_margin && x <= ctx_->cfg.track_estimator.field_max_x + field_margin &&
+                 y >= -field_margin && y <= ctx_->cfg.track_estimator.field_max_y + field_margin;
+        };
+        const double mx[3] = {state->heavy_x, state->standard_3_x, state->standard_4_x};
+        const double my[3] = {state->heavy_y, state->standard_3_y, state->standard_4_y};
+        t.mates_known = true;
+        for (size_t i = 0; i < 3; ++i) {
+          t.mate_position_known[i] = valid_coord(mx[i], my[i]);
+          t.mates_known &= t.mate_position_known[i];
+          t.mate_pos[i] = t.mate_position_known[i] ? Vec2{mx[i], my[i]} : Vec2{0.0, 0.0};
+        }
+
+        // 17mm 枪管热量直通解封（unclipped，允许 > 1）
+        t.self_weapon_heat_known = state->self_shooter_barrel_heat_limit > 0;
+        t.self_17mm_heat_ratio = t.self_weapon_heat_known
+            ? static_cast<double>(state->self_17mm_barrel_heat) /
+                  static_cast<double>(state->self_shooter_barrel_heat_limit)
+            : 0.0;
+        t.injury_total_damage = state->injury_total_damage;
+        t.has_injury_damage = true;
+
+        // 敌方 4 槽位属性（1/3/4/7 -> enemies[0,1,2,4]）
+        constexpr int kRoles[4] = {1, 3, 4, 7};
+        constexpr int kSlots[4] = {0, 1, 2, 4};
+        const int enemy_base = (t.faction == 1) ? 100 : 0;
+        for (size_t i = 0; i < 4; ++i) {
+          auto& dst = obs.enemies[kSlots[i]];
+          dst.id = enemy_base + kRoles[i];
+          dst.type = kRoles[i];
+          const double ex = state->enemy_x[i];
+          const double ey = state->enemy_y[i];
+          const bool coord_ok = valid_coord(ex, ey);
+          dst.known = coord_ok;
+          dst.visible = coord_ok;
+          dst.rel = coord_ok ? Vec2{ex, ey} : Vec2{kNaN, kNaN};
+          dst.hp = state->enemy_hp[i] == 65535 ? -1 : state->enemy_hp[i];
+          dst.allowance = state->enemy_bullet_17_remain[i] == 65535 ? -1 : state->enemy_bullet_17_remain[i];
+          dst.buff_known = true;
+          dst.healing_buff = state->enemy_healing_buff[i];
+          dst.cooling_buff = state->enemy_cooling_buff[i];
+          dst.defence_buff = state->enemy_defence_buff[i];
+          dst.negative_defence_buff = state->enemy_neg_defence[i];
+          dst.attack_buff = state->enemy_attack_buff[i];
+          dst.major_status = state->enemy_major_status[i] == 255 ? -1 : state->enemy_major_status[i];
+          dst.alive_known = dst.major_status >= 0 || dst.hp >= 0;
+          dst.alive = dst.major_status >= 0 ? dst.major_status != 1 : dst.hp != 0;
+        }
+        obs.radar_team.macro_known = true;
+        obs.radar_team.coins = state->enemy_coins_remaining;
+        obs.radar_team.cumulative_coins = state->enemy_coins_cumulative;
+        obs.radar_team.sentry_posture = state->enemy_sentry_posture == 255 ? -1 : state->enemy_sentry_posture;
+
+        // 首次敌方前哨摧毁判据：事件为主 + 防假零下降沿兜底
+        const uint32_t event = (uint32_t(state->latest_event_id) << 16) |
+            (uint32_t(state->latest_event_param_1) << 8) | state->latest_event_param_2;
         const int enemy_outpost_id = obs.tactical.faction == 1 ? 111 : 11;
-        // 首包事件快照可能属于过去，不能凭进程启动时HP=0或旧快照放行。
         if (opening_event_baseline_known_ && event != opening_last_event_ &&
             state->latest_event_id == 2 && state->latest_event_param_1 == enemy_outpost_id)
           opening_destroyed_observed_ = true;
         opening_last_event_ = event;
         opening_event_baseline_known_ = true;
+        if (state->outpost_enemy_hp > 0) {
+          opening_enemy_outpost_seen_alive_ = true;
+        } else if (opening_enemy_outpost_seen_alive_ && state->outpost_enemy_hp == 0) {
+          opening_destroyed_observed_ = true;
+        }
+      } else {
+        obs.tactical.has_injury_damage = false;
+        for (auto& enemy : obs.enemies) {
+          enemy.known = false;
+          enemy.visible = false;
+          enemy.rel = Vec2{kNaN, kNaN};
+        }
       }
       obs.phase = -1; // 旧手写战术阶段已删除，不伪装成裁判阶段。
-      obs.tactical.total_damage_ally = fresh ? double(state->total_damage_ally) : -1;
-      obs.tactical.total_damage_enemy = fresh ? double(state->total_damage_enemy) : -1;
-      // A 没有逐轨迹known/visible/测量年龄；不能把有限的默认(0,0)当真值。
-      obs.tactical.mates_known = false;
-      obs.tactical.mate_position_known = {};
-      for (auto& enemy : obs.enemies) { enemy.known = false; enemy.visible = false; }
-      obs.tactical.self_weapon_heat_known = false;
-      obs.tactical.self_17mm_heat_ratio = 0; // 等待可靠首值有效性约定。
+      obs.tactical.total_damage_ally = fresh ? double(state->total_damage_ally) : -1.0;
+      obs.tactical.total_damage_enemy = fresh ? double(state->total_damage_enemy) : -1.0;
+
       const double radar_age = obs.radar_age_ms;
-      obs.radar_state = !std::isfinite(radar_age) || radar_age < 0 || radar_age > 1000
-          ? kRadarLost : radar_age > 300 ? kRadarStale : kRadarOk;
-      if (!std::isfinite(obs.aim_age_ms) || obs.aim_age_ms < 0 || obs.aim_age_ms > 300) {
+      obs.radar_state = !std::isfinite(radar_age) || radar_age < 0.0 || radar_age > ctx_->cfg.radar_lost_ms
+          ? kRadarLost
+          : (radar_age > ctx_->cfg.radar_stale_ms ? kRadarStale : kRadarOk);
+      const bool aim_fresh = std::isfinite(obs.aim_age_ms) && obs.aim_age_ms >= 0.0 &&
+                             obs.aim_age_ms <= ctx_->cfg.aim_stale_ms;
+      AimView aim_view;
+      if (!aim_fresh) {
         obs.aim_count = 0;
         for (auto& aim : obs.aim) aim = {};
+      } else {
+        aim_view = ros_ports_->aim_view();
       }
-      // 重新计算该特征，避免先前不具备有效性的敌方坐标影响网络。
-      obs.dist_nearest_enemy = -1;
-      for (int i = 0; i < obs.aim_count; ++i)
-        if (obs.dist_nearest_enemy < 0 || obs.aim[i].distance_m < obs.dist_nearest_enemy)
-          obs.dist_nearest_enemy = obs.aim[i].distance_m;
+
+      const bool ref_is_new = fresh && (ref_rx_seq != last_track_ref_seq_);
+      if (ref_is_new) last_track_ref_seq_ = ref_rx_seq;
+      const bool aim_is_new = aim_fresh && (aim_rx_seq != last_track_aim_seq_);
+      if (aim_is_new) last_track_aim_seq_ = aim_rx_seq;
+
+      // 全系统共用四态三段 2D CV-KF 轨迹估计器（雷达 + 自瞄融合，按接收序号去重防重复压零速度）
+      track_estimator_.step(now_s, obs.tactical.faction, obs, aim_view, obs.enemies,
+                            ref_is_new, aim_is_new, ctx_->cfg.radar_stale_ms / 1000.0);
+
+      // 合并 FRESH/COASTING 估计轨迹与新鲜视觉目标重算最近敌人距离，并同步高地入侵/掉血/交战状态
+      obs.dist_nearest_enemy = -1.0;
+      for (const auto& e : obs.enemies) {
+        const bool in_range = e.known && (e.track_state == kTrackFresh || e.track_state == kTrackCoasting);
+        if (!obs.pose_valid || !in_range || e.type == 6) continue;
+        if (!std::isfinite(e.rel.x) || !std::isfinite(e.rel.y)) continue;
+        const double d = std::hypot(e.rel.x - obs.pos.x, e.rel.y - obs.pos.y);
+        obs.dist_nearest_enemy = (obs.dist_nearest_enemy < 0.0 || d < obs.dist_nearest_enemy) ? d : obs.dist_nearest_enemy;
+      }
+      for (int i = 0; i < obs.aim_count && i < 5; ++i) {
+        if (!obs.aim[i].tracking || obs.aim[i].id <= 0) continue;
+        const double d = obs.aim[i].distance_m;
+        if (obs.dist_nearest_enemy < 0.0 || d < obs.dist_nearest_enemy) obs.dist_nearest_enemy = d;
+      }
+      obs.enemy_on_high = any_enemy_on_high(obs, ctx_->cfg);
+      if (fresh) {
+        if (ctx_->plan.last_hp >= 0.0 && obs.hp < ctx_->plan.last_hp - 0.5) {
+          ctx_->plan.last_hp_drop_s = obs.t_match_s;
+        }
+        ctx_->plan.last_hp = obs.hp;
+      }
+      obs.since_hp_drop_s = (ctx_->plan.last_hp_drop_s < 0.0)
+                                ? 1e9
+                                : std::max(0.0, obs.t_match_s - ctx_->plan.last_hp_drop_s);
+      obs.in_combat = obs.tactical.out_of_combat >= 0
+                          ? obs.tactical.out_of_combat == 0
+                          : (obs.since_hp_drop_s < ctx_->cfg.combat_hp_drop_s) ||
+                                (obs.dist_nearest_enemy >= 0.0 &&
+                                 obs.dist_nearest_enemy < ctx_->cfg.combat_enemy_m);
     };
     ctx_->referee_permitted = [referee, this](const Decision& d) {
       if (!d.ammo_mode && !d.heal_mode && !d.posture_action) return true;
@@ -350,7 +482,7 @@ public:
     };
 
     register_nodes(factory_, ctx_);                    // 注册本包所有 BT 节点，共享同一 ctx_
-    register_application_nodes(factory_, ctx_, ros_ports_->referee_client(), std::move(aim));
+    register_application_nodes(factory_, ctx_, ros_ports_->referee_client());
     factory_.registerBehaviorTreeFromFile(tree_file);  // 从 xml 载入树定义
     // 每帧数据只存于 BT 原生黑板；节点端口与日志读取同一份 obs/mask/decision。
     decision_host_ = std::make_shared<DecisionTreeHost>(factory_, ctx_, ros_ports_->referee_client());
@@ -386,7 +518,7 @@ public:
       h.data = schema_hash_;     // 内容就是参数里的 schema 字符串
       hash_pub_->publish(h);     // 立即发一次，不等 RL 订阅
     }
-    // 观测发布：105 维 double，队列 10 帧
+    // 观测发布：149 维 double（RL I/O v2），队列 10 帧
     obs_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("/sentry/rl/observation", 10);
     // 掩码发布：变长 int，队列 10 帧
     mask_pub_ = create_publisher<std_msgs::msg::Int32MultiArray>("/sentry/rl/mask", 10);
@@ -432,6 +564,8 @@ public:
                 schema_hash_.c_str());
     RCLCPP_INFO(get_logger(), "己方由开局人工设置：own_team=%s；裁判机器人 ID 不参与敌我判定",
                 own_team.c_str());
+    RCLCPP_INFO(get_logger(), "固定开局前哨门控：fixed_opening_enabled=%s",
+                ctx_->cfg.fixed_opening_enabled ? "true" : "false");
   }
 
 private:
@@ -447,14 +581,146 @@ private:
   {
     try
     {
+      const uint64_t aim_calls_before = ros_ports_->aim_set_count();
       tree_.tickOnce();                 // 驱动行为树跑一步
-      log_decision(ctx_->ports->now_s());  // 顺手把本帧决策落盘（未开日志则内部直接返回）
+      const double now_s = ctx_->ports->now_s();
+      const auto ref = ros_ports_->referee();
+      const int nav_phase = ros_ports_->nav_phase();
+      const int fold_state = ros_ports_->fold_state();
+      const auto tier = evaluate_fire_safety(ref, nav_phase, fold_state, ctx_->cfg.caps.has_fold);
+      const auto [state, state_rx_s] = ros_ports_->latest_referee_state();
+
+      // 独立于静默 PausePolicy 的三级开火安全优先级与云台水平预瞄解算
+      if (tier == kFireTierHardCease)
+      {
+        ros_ports_->aim_set(0, 0, false, false);
+        ros_ports_->aim_cue_set(ros_ports_->aim_request_id(), false, 0.0);
+      }
+      else if (tier == kFireTierAutoDefense)
+      {
+        ros_ports_->aim_set(0, 0, true, true);
+        auto_defense_req_id_ = ros_ports_->aim_request_id();
+        ros_ports_->aim_cue_set(auto_defense_req_id_, false, 0.0);
+      }
+      else
+      {
+        const Observation obs = decision_host_->decision_blackboard()->get<Observation>("obs");
+        auto cmd_check = ros_ports_->aim_client()->current_command();
+        const bool tree_set_aim = ros_ports_->aim_set_count() != aim_calls_before;
+        if (!tree_set_aim && last_fire_tier_ == kFireTierAutoDefense && cmd_check &&
+            cmd_check->request_id == auto_defense_req_id_)
+        {
+          ros_ports_->aim_set(0, 0, false, false);
+          cmd_check = ros_ports_->aim_client()->current_command();
+        }
+        if (cmd_check && cmd_check->fire)
+        {
+          bool keep_fire = obs.shots > 0;
+          if (keep_fire && cmd_check->target_type == 1)
+          {
+            keep_fire = false;
+            bool blocked = false;
+            bool in_active_track = false;
+            for (const auto& e : obs.enemies)
+            {
+              if (e.id != static_cast<int>(cmd_check->target_id) || e.type == 6) continue;
+              blocked = (e.alive_known && !e.alive) || is_target_q91_blocked(e, obs, ctx_->cfg);
+              in_active_track = e.known &&
+                                (e.visible || e.track_state == kTrackFresh ||
+                                 e.track_state == kTrackCoasting);
+              break;
+            }
+            bool in_aim = false;
+            for (int i = 0; i < obs.aim_count && i < 5; ++i)
+            {
+              if (obs.aim[i].tracking && obs.aim[i].id == static_cast<int>(cmd_check->target_id))
+              {
+                in_aim = true;
+                break;
+              }
+            }
+            keep_fire = !blocked && (in_active_track || in_aim);
+          }
+          else if (keep_fire && cmd_check->target_type == 2)
+          {
+            keep_fire = cmd_check->target_id < 2 &&
+                        obs.outposts[cmd_check->target_id].known &&
+                        obs.outposts[cmd_check->target_id].alive &&
+                        obs.outposts[cmd_check->target_id].control == 2;
+          }
+          if (!keep_fire)
+          {
+            ros_ports_->aim_set(0, 0, false, false);
+          }
+        }
+        const auto latest_cmd = ros_ports_->aim_client()->current_command();
+        GimbalCue cue;
+        if (latest_cmd)
+        {
+          cue = solve_gimbal_cue(
+              latest_cmd->request_id,
+              static_cast<uint8_t>(latest_cmd->target_type),
+              static_cast<uint16_t>(latest_cmd->target_id),
+              false,
+              latest_cmd->free_fire,
+              obs,
+              ctx_->cfg);
+        }
+        else
+        {
+          cue.request_id = ros_ports_->aim_request_id();
+        }
+        ros_ports_->aim_cue_set(cue.request_id, cue.valid, cue.target_yaw);
+      }
+      last_fire_tier_ = tier;
+      ros_ports_->aim_republish_pending();
+      const auto current_cmd = ros_ports_->aim_client()->current_command();
+
+      // 底盘交战自转控制（20 Hz 发布 /sentry/spin_omega）
+      CombatSpinInput si;
+      si.now_s = now_s;
+      si.match_generation = ctx_->match_generation;
+      si.ref_received = ref.valid || ref.referee_alive.has_value();
+      si.referee_alive = ref.referee_alive.value_or(ref.valid);
+      si.game_progress = ref.game_progress;
+      si.hp = ref.hp;
+      const double ref_age_ms = state ? (now_s - state_rx_s) * 1000.0 : 1e9;
+      const bool state_fresh = state && state->referee_alive &&
+                               std::isfinite(ref_age_ms) && ref_age_ms >= 0.0 &&
+                               ref_age_ms <= ctx_->cfg.ref_stale_ms;
+      si.has_injury_damage = state_fresh;
+      si.injury_total_damage = state_fresh ? state->injury_total_damage : 0U;
+      si.out_of_combat = state_fresh ? (state->out_of_combat ? 1 : 0) : -1;
+      const GoalState nav_goal_state = ros_ports_->nav_state();
+      si.nav_phase = nav_phase;
+      si.nav_state = nav_goal_state;
+      si.has_fold = ctx_->cfg.caps.has_fold;
+      si.fold_state = fold_state;
+      si.chassis_mode = ros_ports_->chassis_mode();
+      const double aim_age = ros_ports_->aim_age_ms();
+      const AimView av = ros_ports_->aim_view();
+      si.visual_enemy_locked = std::isfinite(aim_age) && aim_age >= 0.0 &&
+                               aim_age <= ctx_->cfg.aim_stale_ms && av.valid && av.count > 0;
+      const bool arrived_153 = (ctx_->business_arrival.reached(nav_goal_state, nav_phase) == 153);
+      si.opening_outpost_only = opening_control_active_ && arrived_153 &&
+                                current_cmd && current_cmd->target_type == 2 &&
+                                current_cmd->target_id == 1;
+      const float omega = spin_controller_.update(si, ctx_->cfg.combat_spin);
+      ros_ports_->spin_omega_set(omega);
+
+      log_decision(now_s);  // 顺手把本帧决策落盘（未开日志则内部直接返回）
     }
     catch (const std::exception& e)
     {
       timer_->cancel();
       tree_.haltTree();
       decision_host_->halt();
+      if (ros_ports_)
+      {
+        ros_ports_->aim_set(0, 0, false, false);
+        ros_ports_->aim_cue_set(ros_ports_->aim_request_id(), false, 0.0);
+        ros_ports_->spin_omega_set(0.0f);
+      }
       RCLCPP_ERROR(get_logger(), "tree stopped: %s", e.what());
     }
   }
@@ -651,14 +917,17 @@ private:
       std::ostringstream value; value.precision(17); value << age; return value.str();
     };
     const uint32_t now_ms = static_cast<uint32_t>(static_cast<uint64_t>(now_s*1000));
-    const double pose_age = pose.valid ? double(uint32_t(now_ms-pose.stamp_ms)) : -1;
-    const double ref_local_age = policy_referee_ ? (now_s-policy_referee_received_s_)*1000 : -1;
+    const double pose_age = !pose.valid ? -1.0
+        : (pose.stamp_s >= 0.0 ? std::max(0.0, (now_s - pose.stamp_s) * 1000.0)
+                               : double(uint32_t(now_ms - pose.stamp_ms)));
+    const auto [state, state_rx_s] = ros_ports_->latest_referee_state();
+    const double ref_local_age = state ? (now_s - state_rx_s) * 1000.0 : -1.0;
     const int nav_phase = ctx_->ports->nav_phase();
-    const bool valid = ref.valid && policy_referee_ && policy_referee_->referee_alive && policy_referee_->game_progress == 4 &&
-        o.pose_valid && pose_age >= 0 && pose_age <= 500 &&
-        std::isfinite(o.ref_age_ms) && o.ref_age_ms >= 0 && o.ref_age_ms <= 2000;
+    const bool valid = ref.valid && state && state->referee_alive && state->game_progress == 4 &&
+        o.pose_valid && pose_age >= 0.0 && pose_age <= ctx_->cfg.pose_stale_ms &&
+        std::isfinite(o.ref_age_ms) && o.ref_age_ms >= 0.0 && o.ref_age_ms <= ctx_->cfg.ref_stale_ms;
     std::ostringstream packet; packet.precision(17);
-    packet << "{\"schema_hash\":\"" << schema_hash_ << "\",\"source_profile\":\"decision-production-v10\""
+    packet << "{\"schema_hash\":\"" << schema_hash_ << "\",\"source_profile\":\"decision-production-v11\""
            << ",\"producer_instance\":\"" << observation_instance_ << "\""
            << ",\"sequence\":" << o.seq << ",\"decision_epoch\":" << decision_host_->epoch()
            << ",\"match_generation\":" << ctx_->match_generation
@@ -674,19 +943,20 @@ private:
     for (size_t i = 0; i < mask.data.size(); ++i) { if (i) packet << ','; packet << mask.data[i]; }
     const int arrived_point = ctx_->business_arrival.reached(ctx_->ports->nav_state(), nav_phase);
     const bool local_available = valid && local_ammo_at_point(arrived_point,
-        policy_referee_->outpost_own_control, policy_referee_->outpost_enemy_control);
+        state->outpost_own_control, state->outpost_enemy_control);
+    const bool free_decision = !ctx_->cfg.fixed_opening_enabled || opening_destroyed_observed_;
     packet << "],\"legality\":{\"version\":1,\"a_ready\":" << (valid ? "true" : "false")
            << ",\"local_ammo_eligibility_known\":" << (valid ? "true" : "false")
            << ",\"arrived_business_point\":" << arrived_point
            << ",\"local_ammo_available\":" << (local_available ? "true," : "false,")
            << "\"purchase_busy\":" << (o.tactical.purchase_busy ? "true" : "false")
-           << ",\"can_remote_ammo\":" << (valid && policy_referee_->can_remote_ammo ? "true" : "false")
-           << ",\"can_remote_heal\":" << (valid && policy_referee_->can_remote_heal ? "true" : "false")
-           << ",\"remote_ammo_count\":" << (valid ? int(policy_referee_->exchanged_bullet_times) : -1)
-           << ",\"remote_hp_count\":" << (valid ? int(policy_referee_->exchanged_blood_times) : -1)
-           << ",\"local_ammo_total\":" << (valid ? int(policy_referee_->exchanged_bullet_num) : -1)
+           << ",\"can_remote_ammo\":" << (valid && state->can_remote_ammo ? "true" : "false")
+           << ",\"can_remote_heal\":" << (valid && state->can_remote_heal ? "true" : "false")
+           << ",\"remote_ammo_count\":" << (valid ? int(state->exchanged_bullet_times) : -1)
+           << ",\"remote_hp_count\":" << (valid ? int(state->exchanged_blood_times) : -1)
+           << ",\"local_ammo_total\":" << (valid ? int(state->exchanged_bullet_num) : -1)
            << ",\"posture_allowed\":[1,2,3,4,5,6]},\"opening\":{\"free_decision\":"
-           << (opening_destroyed_observed_ ? "true" : "false")
+           << (free_decision ? "true" : "false")
            << ",\"fixed_route_verified\":false}}";
     std_msgs::msg::String message; message.data = packet.str();
     observation_packet_pub_->publish(message);
@@ -701,10 +971,14 @@ private:
   FixedOpeningRecovery opening_recovery_;
   bool opening_control_active_ = false;
   bool opening_event_baseline_known_ = false;
+  bool opening_enemy_outpost_seen_alive_ = false;
   uint32_t opening_last_event_ = 0;
-  RefereeClient::State::ConstSharedPtr policy_referee_;
-  double policy_referee_received_s_ = -1;
-  rclcpp::Subscription<RefereeClient::State>::SharedPtr policy_referee_sub_;
+  uint64_t last_track_ref_seq_ = 0;
+  uint64_t last_track_aim_seq_ = 0;
+  FireSafetyTier last_fire_tier_ = kFireTierHardCease;
+  uint64_t auto_defense_req_id_ = 0;
+  RobotTrackEstimator track_estimator_;
+  CombatSpinController spin_controller_;
   std::string observation_instance_;
   std::shared_ptr<Context> ctx_;         // 长期上下文：配置、接口、计划状态、RL 缓存
   std::shared_ptr<RosPorts> ros_ports_;  // 端口适配层：唯一的数据进出口（恒非空）
@@ -740,19 +1014,10 @@ int main(int argc, char** argv)  // argv — 命令行参数
   int ret = 0;  // 退出码，异常时改成 1
   try
   {
-    // spin 会一直阻塞到 Ctrl-C 或 rclcpp::shutdown；节点构造失败会抛到这里
-    auto aim = std::make_shared<sentry_decide::AimExecutor>(
-        rclcpp::NodeOptions().use_global_arguments(false));
-    auto decision = std::make_shared<DecideNode>(aim);
-    // 主程序的 __node 重命名不能把内部A也改成同名节点。
-    auto referee = std::make_shared<sentry_decide::RefereeExecutor>(
-        rclcpp::NodeOptions().use_global_arguments(false).parameter_overrides(
-            {rclcpp::Parameter("own_team", decision->get_parameter("own_team").as_string())}));
-    rclcpp::executors::SingleThreadedExecutor executor;
-    executor.add_node(decision);
-    executor.add_node(referee);
-    executor.add_node(aim);
-    executor.spin();
+    // D 独立进程：只托管决策节点。A/B/C 各自独立进程（referee_executor_node /
+    // navigation_executor_node / aim_executor_node），D 经话题与它们交互，对齐 BBT 四进程架构。
+    auto decision = std::make_shared<DecideNode>();
+    rclcpp::spin(decision);
   }
   catch (const std::exception& e)
   {

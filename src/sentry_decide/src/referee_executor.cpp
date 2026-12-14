@@ -255,7 +255,10 @@ RefereeExecutor::Command RefereeExecutor::compose_command() const
   command.buy_bullet_num = summary.exchanged_bullet_num;
   command.remote_buy_bullet_times = summary.exchanged_bullet_times;
   command.remote_buy_hp_times = summary.exchanged_blood_times;
-  command.state = encode_posture(summary.current_state, summary.posture_strengthened);
+  command.state =
+      (summary.current_state >= Intent::ATTACK && summary.current_state <= Intent::MOVE)
+          ? encode_posture(summary.current_state, summary.posture_strengthened)
+          : 0;
   for (const auto& slot : slots_)
   {
     if (!slot.active) continue;

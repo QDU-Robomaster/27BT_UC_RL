@@ -1,7 +1,6 @@
 #pragma once
 
 #include "sentry_decide/bt_nodes.hpp"
-#include "sentry_decide/aim_executor.hpp"
 #include "sentry_decide/referee_client.hpp"
 
 namespace sentry_decide
@@ -30,8 +29,9 @@ class DecisionTreeHost
 };
 
 // 节点注册也用于编辑器模型生成；nullptr客户端只允许导出模型，不能执行。
+// D 独立进程后只注册决策与 A 话题接口节点；C 的接口子树节点由 C 进程自行注册
+// （register_aim_executor_nodes），不再由 D 进程内托管。
 void register_application_nodes(BT::BehaviorTreeFactory& factory,
                                 std::shared_ptr<Context> context,
-                                std::shared_ptr<RefereeClient> referee,
-                                std::shared_ptr<AimExecutor> aim = nullptr);
+                                std::shared_ptr<RefereeClient> referee);
 }  // namespace sentry_decide

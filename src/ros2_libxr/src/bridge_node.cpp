@@ -8,11 +8,13 @@
 // 桥不做协议解析、不做裁判编码、不做策略、不管时间；收什么转发什么。
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <poll.h>
 #include <string>
 #include <termios.h>
@@ -104,8 +106,17 @@ public:
           send_topic("sentry_remote_buy_bullet_times", &bullet_times, sizeof(bullet_times));
           const SentryHpTimesWire hp_times = msg->remote_buy_hp_times;
           send_topic("sentry_remote_buy_hp_times", &hp_times, sizeof(hp_times));
-          const SentryStateWire state = msg->state;
-          send_topic("sentry_state", &state, sizeof(state));
+          if (msg->state >= 1 && msg->state <= 6)
+          {
+            const SentryStateWire state = msg->state;
+            send_topic("sentry_state", &state, sizeof(state));
+          }
+          else if (msg->state > 6)
+          {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+                                 "忽略越界 sentry_state=%u（有效范围 1..6）",
+                                 static_cast<unsigned>(msg->state));
+          }
         });
 
     fold_cmd_sub_ = create_subscription<std_msgs::msg::UInt8>(
@@ -132,6 +143,12 @@ public:
     {
       serial_thread_.join();
     }
+    close_serial();
+  }
+
+private:
+  void close_serial()
+  {
     std::lock_guard<std::mutex> lock(write_mtx_);
     if (fd_ >= 0)
     {
@@ -140,7 +157,6 @@ public:
     }
   }
 
-private:
   // ------------------------------------------------------------------ 串口接收
   void serial_loop()
   {
@@ -149,8 +165,15 @@ private:
 
     std::vector<std::uint8_t> buffer(4096);
     std::uint64_t bad_reported = 0;
-    while (running_.load())
+    int eof_count = 0;
+    while (running_.load() && rclcpp::ok())
     {
+      if (reconnect_requested_.exchange(false))
+      {
+        close_serial();
+        parser.reset();
+        eof_count = 0;
+      }
       if (fd_ < 0)
       {
         const int fd = open_serial(port_, baud_);
@@ -161,6 +184,8 @@ private:
           std::this_thread::sleep_for(std::chrono::milliseconds(300));
           continue;
         }
+        parser.reset();
+        eof_count = 0;
         {
           std::lock_guard<std::mutex> lock(write_mtx_);
           fd_ = fd;
@@ -174,6 +199,10 @@ private:
       const int pr = ::poll(&pfd, 1, 50);
       if (pr < 0)
       {
+        if (errno == EINTR)
+        {
+          continue;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         continue;
       }
@@ -184,14 +213,15 @@ private:
       if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
       {
         RCLCPP_WARN(get_logger(), "下位机串口断开，重连中");
-        std::lock_guard<std::mutex> lock(write_mtx_);
-        ::close(fd_);
-        fd_ = -1;
+        close_serial();
+        parser.reset();
+        eof_count = 0;
         continue;
       }
       const ssize_t n = ::read(fd_, buffer.data(), buffer.size());
       if (n > 0)
       {
+        eof_count = 0;
         parser.push(buffer.data(), static_cast<std::size_t>(n));
         if (parser.frames_bad() > bad_reported + 100)
         {
@@ -203,13 +233,37 @@ private:
       }
       else if (n == 0)
       {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (++eof_count >= 5)
+        {
+          RCLCPP_WARN(get_logger(), "下位机串口持续 EOF，重连中");
+          close_serial();
+          parser.reset();
+          eof_count = 0;
+        }
+        else
+        {
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+      }
+      else
+      {
+        const int err = errno;
+        if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR)
+        {
+          continue;
+        }
+        RCLCPP_WARN(get_logger(), "下位机串口读取错误（errno=%d），重连中", err);
+        close_serial();
+        parser.reset();
+        eof_count = 0;
+        continue;
       }
     }
   }
 
   void on_frame(const SharedTopicParser::Frame & f)
   {
+    if (!rclcpp::ok()) return;
     if (f.topic_crc32 == sentry_ref_crc_)
     {
       if (f.payload_len != sizeof(RefereePackWire)) return;
@@ -223,16 +277,29 @@ private:
       std_msgs::msg::UInt8 msg;
       msg.data = f.payload[0];
       if (msg.data > 3) return;
-      chassis_mode_pub_->publish(msg);
+      try
+      {
+        chassis_mode_pub_->publish(msg);
+      }
+      catch (const rclcpp::exceptions::RCLError &)
+      {
+      }
     }
     else if (f.topic_crc32 == fold_state_crc_)
     {
       if (f.payload_len != sizeof(FoldStateWire)) return;
       FoldStateWire v{};
       std::memcpy(&v, f.payload, sizeof(v));
+      if (v > 4) return;
       std_msgs::msg::UInt8 msg;
       msg.data = v;
-      fold_state_pub_->publish(msg);
+      try
+      {
+        fold_state_pub_->publish(msg);
+      }
+      catch (const rclcpp::exceptions::RCLError &)
+      {
+      }
     }
     // 其余话题不在接口内，整帧丢弃
   }
@@ -388,7 +455,16 @@ private:
     m.self_shooter_barrel_cooling_value = w.self_shooter_barrel_cooling_value;
     m.self_cooling_buff = w.self_cooling_buff;
 
-    summary_pub_->publish(m);
+    if (rclcpp::ok())
+    {
+      try
+      {
+        summary_pub_->publish(m);
+      }
+      catch (const rclcpp::exceptions::RCLError &)
+      {
+      }
+    }
   }
 
   // ------------------------------------------------------------------ 串口发送
@@ -411,15 +487,73 @@ private:
     {
       return;
     }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
     std::size_t offset = 0;
     while (offset < total)
     {
       const ssize_t w = ::write(fd_, packet + offset, total - offset);
-      if (w <= 0)
+      if (w > 0)
       {
-        break;
+        offset += static_cast<std::size_t>(w);
+        continue;
       }
-      offset += static_cast<std::size_t>(w);
+      const int err = errno;
+      if (w < 0 && err == EINTR)
+      {
+        continue;
+      }
+      if ((w < 0 && (err == EAGAIN || err == EWOULDBLOCK)) || w == 0)
+      {
+        if (w == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto now = std::chrono::steady_clock::now();
+        const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
+        if (rem_us <= 0)
+        {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                               "串口发送 %s 超时（已写 %zu/%zu 字节）",
+                               name.c_str(), offset, total);
+          break;
+        }
+        const int poll_ms = std::max(1, static_cast<int>((rem_us + 999) / 1000));
+        struct pollfd pfd{};
+        pfd.fd = fd_;
+        pfd.events = POLLOUT;
+        const int pr = ::poll(&pfd, 1, poll_ms);
+        if (pr < 0)
+        {
+          const int perr = errno;
+          if (perr == EINTR)
+          {
+            continue;
+          }
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                               "串口发送 %s poll 失败（errno=%d，已写 %zu/%zu 字节）",
+                               name.c_str(), perr, offset, total);
+          reconnect_requested_.store(true);
+          break;
+        }
+        if (pr == 0)
+        {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                               "串口发送 %s 等待可写超时（已写 %zu/%zu 字节）",
+                               name.c_str(), offset, total);
+          break;
+        }
+        if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+        {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                               "串口发送 %s 异常断开（revents=0x%x，已写 %zu/%zu 字节）",
+                               name.c_str(), static_cast<unsigned>(pfd.revents), offset, total);
+          reconnect_requested_.store(true);
+          break;
+        }
+        continue;
+      }
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                           "串口发送 %s 失败（errno=%d，已写 %zu/%zu 字节）",
+                           name.c_str(), err, offset, total);
+      reconnect_requested_.store(true);
+      break;
     }
   }
 
@@ -427,6 +561,7 @@ private:
   std::string port_;
   int baud_{115200};
   std::atomic<bool> running_{true};
+  std::atomic<bool> reconnect_requested_{false};
   std::atomic<int> fd_{-1};
   std::mutex write_mtx_;
   std::thread serial_thread_;
@@ -458,6 +593,7 @@ int main(int argc, char ** argv)
   rclcpp::init(argc, argv);
   auto node = std::make_shared<ros2_libxr::BridgeNode>();
   rclcpp::spin(node);
+  node.reset();
   rclcpp::shutdown();
   return 0;
 }

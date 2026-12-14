@@ -116,8 +116,8 @@ class GoalScheduler:
     def advance(self, raw, legal_points, select):
         """One valid 100ms boundary; select(old_goal, legal_ids) returns Goal ID.
 
-        Record actual selections only. Completion waits for the existing regular
-        boundary; losing all final points forces a real immediate selection.
+        Record actual selections only. Early completion triggers an immediate
+        Manager reselection and resets the 20-step Manager period.
         """
         tick = self.step_index
         self.step_index += 1
@@ -131,6 +131,7 @@ class GoalScheduler:
             self.force_reason = 'lost_endpoints'
         elif self.goal and completed(self.goal, raw):
             self.goal = 0
+            self.force_reason = 'goal_completed'
         reason = self.force_reason or ('periodic' if tick >= self.next_manager_step else None)
         manager = None
         if reason:
@@ -145,4 +146,4 @@ class GoalScheduler:
             self.force_reason = None
             manager = dict(input_goal=input_goal, goal=chosen, legal_goals=candidates, trigger=reason)
         return dict(goal=self.goal, manager=manager, previous_goal=old_goal,
-                    reason='ready' if self.goal else 'goal_completed_wait', step=tick)
+                    reason='ready', step=tick)

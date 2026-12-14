@@ -1,6 +1,8 @@
 # B 导航执行器（NavigationExecutor）完整设计
 
-更新日期：2026-11-18。本文保留B已确认设计，并同步当前实现状态；下一步修改决策的调用说明见[决策调用A/B/C](../../docs/decision_executor_contract.md)。本轮仅更新文档，不修改B代码、接口、执行树或运行配置。
+> **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
+
+更新日期：2026-12-06（仅同步文档描述对齐现行 B 代码，未修改 B 源码、接口、执行树或运行配置）。本文保留B已确认设计，并同步当前实现状态；下一步修改决策的调用说明见决策调用A/B/C。
 
 ## 1. 背景与当前状态
 
@@ -59,8 +61,9 @@ Result
 
 | 方向 | 接口 | 类型 | 用途 |
 |---|---|---|---|
-| 订阅 | `/odom` | `nav_msgs/Odometry` | map 系位姿，判区与区域记账 |
-| 订阅 | `/referee/summary` | `rm2027_interfaces/RefereeSummary` | `map_target_x/y`、`referee_alive`、`out_of_combat`、`game_progress` |
+| 订阅 | `/odom` | `nav_msgs/Odometry` | map 系位姿，判区与区域记账；经 `T` 变换后发布 `/sentry_pose` |
+| 订阅 | `/referee/state` | `rm2027_interfaces/RefereeState` | 由 A 发布的己方视角 `decision` 系业务状态：`has_operator_target / operator_target_x/y`、`referee_alive`、`out_of_combat`、`game_progress` |
+| 发布 | `/sentry_pose` | `nav_msgs/Odometry` | 转换后的 `decision` 系自身位姿供决策订阅 |
 | 订阅 | `/fold_state` | `std_msgs/UInt8` | 0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开 |
 | 发布 | `/fold_cmd` | `std_msgs/UInt8` | 1 折叠 / 2 展开 |
 | Action 客户端 | `/navigate_to_pose` | `nav2_msgs/NavigateToPose` | 对正点、决策目标点、决策途经点、操作手点 |
@@ -79,12 +82,12 @@ B 是独立节点，自带执行树与 tick，不挂在决策树下；决策重�
 
 ### 6.1 算法
 
-```
-odom(map 系) → 己方红: T  /  己方蓝: S∘T  →  referee_field 坐标
-            → 查分层多边形 → region
+```text
+odom(map 系) → 统一相似变换 T → decision 坐标 → 发布 /sentry_pose
+            → 查分层多边形(含红蓝镜像层) → region
 ```
 
-`T` 来自 `decision.yaml` 的 `nav_to_field` 标定，`S(x,y) = (28-x, 15-y)`。
+`T` 来自 `decision.yaml` 的 `map_calibration` 或 `nav_to_field` 标定；红蓝阵营换边由 A 在 `/referee/state` 中完成（蓝方旋转 `S(x,y) = (28-x, 15-y)`），B 对红蓝统一只执行同一 `T: map → decision` 变换及逆变换。
 
 分类方法：按 `coverage_layers` 的 `order` 递增依次匹配，后匹配的层覆盖前面的；每层同时匹配原多边形和镜像多边形，镜像命中取该层的 `mirror_region`；镜像变换为 `p → (28-x, 15-y)`。该划分是全覆盖的，任意场内点都能得到唯一 region，不存在"未知"。
 

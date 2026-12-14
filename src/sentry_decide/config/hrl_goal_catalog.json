@@ -1,5 +1,5 @@
 {
-  "status": "implementation-design-not-runtime",
+  "status": "runtime-canonical",
   "version": "hrl-goal-v1",
   "point_table_sha256": "7aac65d4faf3a6807bccabbc8d6a7fab7154789eb267cb2187a591725b9885b1",
   "groups": {

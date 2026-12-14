@@ -162,7 +162,60 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   getd("radar_lost_ms", c.radar_lost_ms);          // 雷达数据多久不更新算"丢失"（ms）
   getd("switch_dwell_s", c.switch_dwell_s);        // 换点最小驻留时间（s）
   geti("switch_confirm_frames", c.switch_confirm_frames);  // 换点需连续一致的帧数
+  geti("rule_ammo_home_min", c.rule_ammo_home_min);
+  geti("rule_ammo_resume_min", c.rule_ammo_resume_min);
+  geti("rl_reject_limit", c.rl_reject_limit);
+  getd("rl_cooldown_s", c.rl_cooldown_s);
+  geti("rl_recover_samples", c.rl_recover_samples);
   getd("match_restart_confirm_s", c.match_restart_confirm_s);
+}
+
+void parse_combat_spin(const YAML::Node& n, CombatSpinConfig& cs)
+{
+  if (!n) return;
+  if (!n.IsMap()) throw std::runtime_error("combat_spin 必须是 map");
+  auto getb = [&](const char* k, bool& v) { if (n[k]) v = n[k].as<bool>(); };
+  auto getd = [&](const char* k, double& v) { if (n[k]) v = n[k].as<double>(); };
+  getb("enabled", cs.enabled);
+  getd("under_fire_hold_s", cs.under_fire_hold_s);
+  getd("engaged_hold_s", cs.engaged_hold_s);
+  getd("dir_flip_cooldown_s", cs.dir_flip_cooldown_s);
+  getd("move_scale", cs.move_scale);
+  getd("under_fire_base_rad_s", cs.under_fire_base_rad_s);
+  getd("under_fire_amp_rad_s", cs.under_fire_amp_rad_s);
+  getd("under_fire_freq_hz", cs.under_fire_freq_hz);
+  getd("engaged_base_rad_s", cs.engaged_base_rad_s);
+  getd("engaged_amp_rad_s", cs.engaged_amp_rad_s);
+  getd("engaged_freq_hz", cs.engaged_freq_hz);
+  getd("max_omega_rad_s", cs.max_omega_rad_s);
+}
+
+void parse_track_estimator(const YAML::Node& n, TrackEstimatorConfig& te)
+{
+  if (!n) return;
+  if (!n.IsMap()) throw std::runtime_error("track_estimator 必须是 map");
+  auto getd = [&](const char* k, double& v) { if (n[k]) v = n[k].as<double>(); };
+  getd("coasting_max_s", te.coasting_max_s);
+  getd("memory_max_s", te.memory_max_s);
+  getd("vel_damp_tau_s", te.vel_damp_tau_s);
+  getd("field_max_x", te.field_max_x);
+  getd("field_max_y", te.field_max_y);
+  getd("field_margin_m", te.field_margin_m);
+  getd("q_accel", te.q_accel);
+  getd("r_radar", te.r_radar);
+  getd("r_visual", te.r_visual);
+  getd("max_speed_mps", te.max_speed_mps);
+}
+
+void parse_rect2d(const YAML::Node& n, const char* name, Rect2D& r)
+{
+  if (!n) return;
+  if (!n.IsSequence() || n.size() != 4)
+    throw std::runtime_error(std::string(name) + " 必须是 4 个数 [x_min, x_max, y_min, y_max]");
+  r.x_min = n[0].as<double>();
+  r.x_max = n[1].as<double>();
+  r.y_min = n[2].as<double>();
+  r.y_max = n[3].as<double>();
 }
 
 // 读一套"话题表"（抽象 Port → 具体话题名）。
@@ -187,12 +240,14 @@ void parse_topic_map(const YAML::Node& n, const std::string& what, TopicMap& t)
     dst = v;
   };
   gets("odom", t.odom);
-  gets("gimbal_angle", t.gimbal_angle);
   gets("fold_state", t.fold_state);
   gets("aim_cmd", t.aim_cmd);
   gets("aim_targets", t.aim_targets);
   gets("data_source", t.data_source);
   gets("iface_status", t.iface_status);
+  gets("aim_cue", t.aim_cue);
+  gets("spin_omega", t.spin_omega);
+  gets("chassis_mode", t.chassis_mode);
 }
 
 void parse_points(const YAML::Node& node, Config& cfg)  // node: 序列节点; cfg: 追加到 cfg
@@ -372,9 +427,51 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
   if (cfg.side_choice != 0 && cfg.side_choice != 1) fail("side_choice 只能是 0（左）/ 1（右）");
 
   for (const auto& t : {cfg.field_to_map, cfg.nav_to_field})
-    if (!std::isfinite(t.dx) || !std::isfinite(t.dy) || !std::isfinite(t.dyaw_deg))
-      fail("坐标变换必须为有限数值");
+  {
+    if (!std::isfinite(t.dx) || !std::isfinite(t.dy) || !std::isfinite(t.dyaw_deg) ||
+        !std::isfinite(t.scale) || t.scale <= 0.0)
+      fail("坐标变换必须为有限数值且 scale > 0");
+  }
   if (cfg.enemy_rel_frame != 0 && cfg.enemy_rel_frame != 1) fail("enemy_rel_frame 必须是 0/1");
+  const auto& cs = cfg.combat_spin;
+  for (double v : {cs.under_fire_hold_s, cs.engaged_hold_s, cs.dir_flip_cooldown_s,
+                   cs.under_fire_base_rad_s, cs.under_fire_amp_rad_s, cs.under_fire_freq_hz,
+                   cs.engaged_base_rad_s, cs.engaged_amp_rad_s, cs.engaged_freq_hz})
+  {
+    if (!std::isfinite(v) || v < 0.0) fail("combat_spin 参数必须为非负有限数值");
+  }
+  if (!std::isfinite(cs.move_scale) || cs.move_scale <= 0.0 || cs.move_scale > 1.0)
+    fail("combat_spin.move_scale 必须在 (0, 1]");
+  if (!std::isfinite(cs.max_omega_rad_s) || cs.max_omega_rad_s <= 0.0)
+    fail("combat_spin.max_omega_rad_s 必须 > 0");
+  if (cs.under_fire_amp_rad_s > cs.under_fire_base_rad_s ||
+      cs.engaged_amp_rad_s > cs.engaged_base_rad_s)
+    fail("combat_spin 调制幅值 amp 不能大于基值 base");
+
+  const auto& te = cfg.track_estimator;
+  for (double v : {te.coasting_max_s, te.memory_max_s, te.vel_damp_tau_s,
+                   te.field_max_x, te.field_max_y, te.q_accel, te.r_radar,
+                   te.r_visual, te.max_speed_mps})
+  {
+    if (!std::isfinite(v) || v <= 0.0) fail("track_estimator 参数必须为有限正数");
+  }
+  if (!std::isfinite(te.field_margin_m) || te.field_margin_m < 0.0)
+    fail("track_estimator.field_margin_m 必须为非负有限数值");
+  if (te.memory_max_s < te.coasting_max_s)
+    fail("track_estimator.memory_max_s 必须 >= coasting_max_s");
+
+  for (const auto& [zname, zr] :
+       std::array<std::pair<const char*, const Rect2D*>, 2>{
+           {{"enemy_supply_zone", &cfg.enemy_supply_zone},
+            {"enemy_assembly_zone", &cfg.enemy_assembly_zone}}})
+  {
+    if (!std::isfinite(zr->x_min) || !std::isfinite(zr->x_max) ||
+        !std::isfinite(zr->y_min) || !std::isfinite(zr->y_max) ||
+        zr->x_min > zr->x_max || zr->y_min > zr->y_max)
+    {
+      fail(std::string(zname) + " 必须是合法矩形 [x_min<=x_max, y_min<=y_max]");
+    }
+  }
 
   if (cfg.ammo_buy_rounds != 100 || cfg.hp_buy_amount != 1)
     fail("远程购买单位必须为100发和1次回血");
@@ -413,8 +510,11 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
   }
 
   // ---- 隧道表：过洞几何校验，任何一项不过都会撞洞边或斜穿 ----
+  std::set<std::string> tunnel_names;
   for (const auto& t : cfg.tunnels)
   {
+    if (t.name.empty()) fail("隧道 name 不能为空");
+    else if (!tunnel_names.insert(t.name).second) fail("隧道 name 重复: " + t.name);
     // ar0 / ar1：两个对正点是否都填了区域（>=0 表示已填，-1 表示 TO_FILL）
     const bool ar0 = t.align_region[0] >= 0, ar1 = t.align_region[1] >= 0;
     if (ar0 != ar1)
@@ -575,6 +675,8 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
     // ---- 运行模式：只从根级读，没写就用结构体默认值 ----
     if (doc["strategy"]) cfg.strategy = doc["strategy"].as<int>();        // 0=S1 1=S2
     if (doc["side_choice"]) cfg.side_choice = doc["side_choice"].as<int>();  // 0=左 1=右
+    if (doc["fixed_opening_enabled"])
+      cfg.fixed_opening_enabled = doc["fixed_opening_enabled"].as<bool>();
     if (doc["start_region"])
     {
       // 开局区域必须明确写出：region 未填（-1）在这里算错误，不接受"回头再填"
@@ -583,6 +685,10 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
     }
     parse_caps(doc["caps"], cfg.caps);      // 能力开关
     parse_safety(doc["safety"], cfg);       // 安全 / 补给 / 时间阈值
+    parse_combat_spin(doc["combat_spin"], cfg.combat_spin);
+    parse_track_estimator(doc["track_estimator"], cfg.track_estimator);
+    parse_rect2d(doc["enemy_supply_zone"], "enemy_supply_zone", cfg.enemy_supply_zone);
+    parse_rect2d(doc["enemy_assembly_zone"], "enemy_assembly_zone", cfg.enemy_assembly_zone);
     // ---- 接线表：抽象 Port → 具体话题名（sim / real 两张表） ----
     // 缺省时保持 TopicMap 的默认值，所以老 yaml 不写 topics 段也能跑。
     // 写了就必须是 sim / real 两个子表，否则报错——静默忽略会让人以为改生效了。

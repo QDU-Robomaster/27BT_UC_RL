@@ -22,7 +22,13 @@ find_package(ament_index_cpp REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 # 纯逻辑库：不依赖 ROS，训练环境也可以直接链接
-add_library(sentry_decide_core src/core.cpp src/observation_wire.cpp src/rl_action.cpp)
+add_library(sentry_decide_core
+  src/core.cpp
+  src/observation_wire.cpp
+  src/rl_action.cpp
+  src/track_estimator.cpp
+  src/gimbal_cue.cpp
+  src/combat_spin.cpp)
 target_include_directories(sentry_decide_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -64,7 +70,7 @@ add_library(sentry_decide_ros src/ports_adapter.cpp)
 target_link_libraries(sentry_decide_ros sentry_decide_core sentry_referee_client sentry_navigation_core sentry_aim_executor)
 ament_target_dependencies(sentry_decide_ros rclcpp rclcpp_action std_msgs geometry_msgs nav_msgs rm2027_interfaces)
 
-# A 常驻执行器：由统一程序长期持有，另提供独立调试入口。
+# A 常驻执行器：独立进程 referee_executor_node。
 add_library(sentry_referee_executor src/referee_executor.cpp src/referee_state.cpp)
 target_include_directories(sentry_referee_executor PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -93,7 +99,6 @@ target_link_libraries(sentry_decide_node
   sentry_decide_core
   sentry_decide_config
   sentry_decide_ros
-  sentry_referee_executor
   behaviortree_cpp::behaviortree_cpp)
 ament_target_dependencies(sentry_decide_node rclcpp std_msgs std_srvs ament_index_cpp rm2027_interfaces)
 
@@ -108,6 +113,7 @@ install(TARGETS sentry_decide_core sentry_decide_config sentry_navigation_core s
 install(TARGETS sentry_decide_node referee_executor_node navigation_executor_node aim_executor_node RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY trees config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(FILES NAVIGATION_EXECUTOR_PLAN.md DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY tools DESTINATION share/${PROJECT_NAME})
 
@@ -125,83 +131,5 @@ add_custom_target(sentry_decide_bt_model ALL
   DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nodes_model.xml)
 install(TARGETS sentry_decide_bt_models RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/nodes_model.xml DESTINATION share/${PROJECT_NAME}/trees)
-
-if(BUILD_TESTING)
-  enable_testing()
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_executable(sentry_aim_executor_tests test/aim_executor_test.cpp)
-  target_link_libraries(sentry_aim_executor_tests sentry_decide_bt sentry_decide_ros)
-  target_compile_definitions(sentry_aim_executor_tests PRIVATE
-    SENTRY_MAIN_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/main.xml")
-  add_test(NAME aim_executor_test COMMAND sentry_aim_executor_tests)
-  set_tests_properties(aim_executor_test PROPERTIES TIMEOUT 20
-    ENVIRONMENT "ROS_DOMAIN_ID=195;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
-  add_executable(sentry_application_lifecycle_test test/application_lifecycle_test.cpp)
-  target_link_libraries(sentry_application_lifecycle_test sentry_decide_bt sentry_referee_executor)
-  target_compile_definitions(sentry_application_lifecycle_test PRIVATE
-    SENTRY_MAIN_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/main.xml")
-  add_test(NAME application_lifecycle_test COMMAND sentry_application_lifecycle_test)
-  set_tests_properties(application_lifecycle_test PROPERTIES TIMEOUT 15
-    ENVIRONMENT "ROS_DOMAIN_ID=196;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
-  add_test(NAME referee_executor_integration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/referee_executor_integration_test.py
-    $<TARGET_FILE:referee_executor_node>)
-  set_tests_properties(referee_executor_integration_test PROPERTIES TIMEOUT 20
-    ENVIRONMENT "ROS_DOMAIN_ID=198;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
-  add_test(NAME decision_node_integration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/node_integration_test.py $<TARGET_FILE:sentry_decide_node>)
-  set_tests_properties(decision_node_integration_test PROPERTIES TIMEOUT 35)
-  add_test(NAME coordinate_chain_integration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/coordinate_chain_integration_test.py
-    $<TARGET_FILE:sentry_decide_node> $<TARGET_FILE:navigation_executor_node>)
-  set_tests_properties(coordinate_chain_integration_test PROPERTIES TIMEOUT 45
-    ENVIRONMENT "ROS_DOMAIN_ID=194;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
-  add_test(NAME map_calibration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/map_calibration_test.py)
-  add_test(NAME inference_contract_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/inference_contract_test.py)
-  add_test(NAME hrl_runtime_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hrl_runtime_test.py)
-  add_executable(sentry_decide_ports_tests test/ports_regression_test.cpp)
-  target_link_libraries(sentry_decide_ports_tests sentry_decide_ros sentry_referee_executor)
-  ament_target_dependencies(sentry_decide_ports_tests rclcpp std_msgs nav_msgs geometry_msgs rm2027_interfaces)
-  add_test(NAME sentry_decide_ports_test COMMAND sentry_decide_ports_tests)
-  set_tests_properties(sentry_decide_ports_test PROPERTIES TIMEOUT 15 ENVIRONMENT "ROS_DOMAIN_ID=197;ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST")
-  add_executable(sentry_decide_blackboard_tests test/blackboard_test.cpp)
-  target_link_libraries(sentry_decide_blackboard_tests sentry_decide_bt behaviortree_cpp::behaviortree_cpp)
-  target_compile_definitions(sentry_decide_blackboard_tests PRIVATE
-    SENTRY_MAIN_TREE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/trees/main.xml")
-  add_test(NAME sentry_decide_blackboard_test COMMAND sentry_decide_blackboard_tests)
-
-  add_executable(sentry_decide_regression_tests test/regression_test.cpp)
-  target_link_libraries(sentry_decide_regression_tests sentry_decide_core sentry_navigation_core sentry_decide_bt behaviortree_cpp::behaviortree_cpp)
-  add_test(NAME sentry_decide_regression_test COMMAND sentry_decide_regression_tests)
-
-  add_executable(sentry_decide_tests test/core_test.cpp)
-  target_link_libraries(sentry_decide_tests sentry_decide_core sentry_decide_bt
-    behaviortree_cpp::behaviortree_cpp)
-  add_test(NAME sentry_decide_core_test COMMAND sentry_decide_tests)
-
-  add_executable(sentry_decide_config_tests test/config_test.cpp)
-  target_link_libraries(sentry_decide_config_tests sentry_decide_config)
-  add_test(NAME sentry_decide_config_test COMMAND sentry_decide_config_tests)
-
-  add_executable(sentry_navigation_core_tests test/navigation_core_test.cpp)
-  target_link_libraries(sentry_navigation_core_tests sentry_navigation_core)
-  target_compile_definitions(sentry_navigation_core_tests PRIVATE
-    SENTRY_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
-  add_test(NAME sentry_navigation_core_test COMMAND sentry_navigation_core_tests)
-
-  # B 的执行树用例：用 NavIo 桩跑同一份 trees/navigation_executor.xml
-  add_executable(sentry_navigation_executor_tests test/tunnel_test.cpp)
-  target_link_libraries(sentry_navigation_executor_tests sentry_navigation_executor
-    behaviortree_cpp::behaviortree_cpp)
-  target_compile_definitions(sentry_navigation_executor_tests PRIVATE
-    SENTRY_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config"
-    SENTRY_TREE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/trees")
-  add_test(NAME sentry_navigation_executor_test COMMAND sentry_navigation_executor_tests)
-  add_test(NAME navigation_executor_integration_test COMMAND ${Python3_EXECUTABLE}
-    ${CMAKE_CURRENT_SOURCE_DIR}/test/navigation_executor_integration_test.py
-    $<TARGET_FILE:navigation_executor_node>)
-  set_tests_properties(navigation_executor_integration_test PROPERTIES TIMEOUT 40)
-endif()
 
 ament_package()

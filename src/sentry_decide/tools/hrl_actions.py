@@ -156,7 +156,7 @@ class ActionDecoder:
         entity = pick('target_id', 'target_id', roles if kind == 1 else posts) if kind else 0
         # Fire can be sampled for NONE only if a legal free_fire=1 completion exists.
         fire = pick('fire', 'fire', [0, 1] if flags[1] and (kind or flags[0]) else [0])
-        free = pick('free_fire', 'free_fire', [1] if fire and not kind else [0, 1] if flags[0] else [0])
+        free = pick('free_fire', 'free_fire', [1] if fire and not kind else [0, 1] if (not kind and flags[0]) else [0])
         wire_entity = obs.official_target(entity, faction) if kind == 1 else entity
         wire = [1, int(goals.value(raw, 'seq')), goal_id, ammo, units, heal, posture,
                 nav, target, len(route), *route, *([0]*(4-len(route))), kind, wire_entity, fire, free]

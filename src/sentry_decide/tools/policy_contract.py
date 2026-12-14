@@ -1,8 +1,9 @@
-"""Shared v10 train/deploy input encoding. Raw float64; no normalization.
+"""Shared v11 (RL I/O v2) train/deploy input encoding. Raw float64; no normalization.
 
 Only deployment-visible fields in the pinned manifest enter the model. Transport
 identity, clocks, source ages and control ownership stay outside model features.
 """
+import ast
 from collections import deque
 from copy import deepcopy
 import hashlib
@@ -21,6 +22,41 @@ MANIFEST_HASH = hashlib.sha256(_SCHEMA_PATH.read_bytes()).hexdigest()
 PREPROCESSING_FINGERPRINT = hashlib.sha256(Path(__file__).read_bytes()+_SCHEMA_PATH.read_bytes()).hexdigest()
 ENEMY_ROLES = (1, 3, 4, 7)
 FIELDS = SPEC['field_manifest']
+
+_ENCODER_SYMBOLS = (
+    '_validate_manifest', '_integer', '_faction', '_enemy_role',
+    'canonical_targets', 'official_target', '_valid_number',
+    'canonical_observation', '_output_names', 'encode_observation',
+    'ObservationWindow',
+)
+_COMPATIBLE_PREPROCESSING_FINGERPRINTS = {
+    'dbafcacefd810c7ea914d13bb731f9f72490b06cfb01664d6af5bd6efc9136d6': frozenset({
+        '630f8640115f64418c874f5062c64599aad4aa02d3c189e5b9693d01c18a7c4a',
+    }),
+}
+
+
+def _compute_encoder_logic_hash():
+    """Hash core encoder definitions and schema bytes without comments/paths."""
+    text = Path(__file__).read_text(encoding='utf-8').replace('\r\n', '\n')
+    lines = text.splitlines()
+    tree = ast.parse(text)
+    by_name = {
+        node.name: '\n'.join(lines[node.lineno - 1:node.end_lineno])
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in _ENCODER_SYMBOLS
+    }
+    if set(by_name) != set(_ENCODER_SYMBOLS):
+        raise ValueError('missing encoder symbol for logic hash')
+    parts = [MANIFEST_HASH, repr(ENEMY_ROLES)] + [by_name[name] for name in _ENCODER_SYMBOLS]
+    return hashlib.sha256('\n'.join(parts).encode('utf-8')).hexdigest()
+
+
+ENCODER_LOGIC_HASH = _compute_encoder_logic_hash()
+
+
+def _accepted_preprocessing_fingerprints():
+    return {PREPROCESSING_FINGERPRINT} | set(_COMPATIBLE_PREPROCESSING_FINGERPRINTS.get(ENCODER_LOGIC_HASH, ()))
 
 
 def _validate_manifest():
@@ -96,6 +132,9 @@ def canonical_observation(raw):
     for field in FIELDS:
         if field['production_availability'] == 'UNAVAILABLE':
             x[field['index']] = 0 if field['name'].endswith(('_known', '_position_known')) else -1
+    # 负距离（如缺少 home 点或未知）统一归一为缺失哨兵 -1，避免泄露成距离值。
+    if not math.isfinite(x[FEATURE['dist_home']]) or x[FEATURE['dist_home']] < 0 or x[FEATURE['pose_known']] != 1:
+        x[FEATURE['dist_home']] = -1.0
     # Track lists are filtered before conditional dependencies are expanded.
     count = x[FEATURE['aim_count']]
     count_known = np.isfinite(count) and count != -1
@@ -186,9 +225,17 @@ def preprocessing_provenance():
 
 def validate_bundle_provenance(bundle):
     if any(key in bundle for key in ('mean', 'std', 'normalization_clip', 'normalization_count')):
-        raise ValueError('normalized legacy model is incompatible with raw v10')
-    if bundle.get('input_provenance') != preprocessing_provenance():
+        raise ValueError('normalized legacy model is incompatible with raw v11')
+    expected = preprocessing_provenance()
+    actual = bundle.get('input_provenance')
+    if not isinstance(actual, dict) or actual.keys() != expected.keys():
         raise ValueError('model input provenance mismatch')
+    for key, value in expected.items():
+        if key == 'preprocessing_fingerprint':
+            if actual[key] not in _accepted_preprocessing_fingerprints():
+                raise ValueError('model input provenance mismatch')
+        elif actual[key] != value:
+            raise ValueError('model input provenance mismatch')
     if bundle.get('dtype') != 'float64':
         raise ValueError('model dtype mismatch')
 
@@ -351,13 +398,41 @@ class ObservationWindow:
         raw[FEATURE['radar_state']] = 2 if radar_age > 1000 else 1 if radar_age > 300 else 0
         aim_age = source_age('aim')
         raw[FEATURE['aim_age_ms']] = aim_age if math.isfinite(aim_age) else -1
-        if aim_age > 300:
-            raw[FEATURE['aim_count']] = 0
-            for i in range(5):
-                start = FEATURE[f'aim_{i}_tracking']
-                raw[start:start+4] = (0, -1, -1, -1)
-            raw[FEATURE['dist_nearest_enemy']] = -1
+        effective_mask = deepcopy(packet['mask'])
         try:
+            if aim_age > 300:
+                raw[FEATURE['aim_count']] = 0
+                for i in range(5):
+                    start = FEATURE[f'aim_{i}_tracking']
+                    raw[start:start+4] = (0, -1, -1, -1)
+                # 合并 FRESH/COASTING 估计轨迹重算最近敌人距离，不再无条件置 -1。
+                dmin = -1.0
+                for role in ENEMY_ROLES:
+                    if raw[FEATURE[f'enemy_{role}_known']] == 1 and raw[FEATURE[f'enemy_{role}_track_state']] in (0, 1):
+                        dx = raw[FEATURE[f'enemy_{role}_dx_map']]
+                        dy = raw[FEATURE[f'enemy_{role}_dy_map']]
+                        if math.isfinite(dx) and math.isfinite(dy):
+                            d = math.hypot(dx, dy)
+                            if dmin < 0 or d < dmin:
+                                dmin = d
+                raw[FEATURE['dist_nearest_enemy']] = dmin
+                # 同步剔除仅靠过期视觉维持的目标，并重算 allow_free_fire，与 C++ build_mask 对齐。
+                faction = _faction(raw[FEATURE['faction']])
+                np_count = effective_mask[4]
+                nt_idx = 5 + np_count
+                nt_count = effective_mask[nt_idx]
+                old_targets = effective_mask[nt_idx+1:nt_idx+1+nt_count]
+                kept_targets = []
+                for tid in old_targets:
+                    role = _enemy_role(tid, faction)
+                    if (raw[FEATURE[f'enemy_{role}_known']] == 1 and
+                            raw[FEATURE[f'enemy_{role}_track_state']] in (0, 1) and
+                            raw[FEATURE[f'enemy_{role}_major_status']] not in (1, 2, 3)):
+                        kept_targets.append(tid)
+                effective_mask = (effective_mask[:nt_idx] + [len(kept_targets)] + kept_targets +
+                                  effective_mask[nt_idx+1+nt_count:])
+                can_fire_base = (effective_mask[1] == 1)
+                effective_mask[0] = 1 if (can_fire_base and not kept_targets) else 0
             frame = encode_observation(raw)
         except ValueError:
             self.clear('invalid_encoding')
@@ -367,7 +442,7 @@ class ObservationWindow:
         self.frame_sequences.append(seq)
         self.sample_times_s.append(now_s)
         self.last_metadata = dict(sequence=seq, producer_instance=identity[0], decision_epoch=identity[1], match_generation=identity[2],
-                                  sources=deepcopy(packet['sources']), mask=deepcopy(packet['mask']), jitter_ms=self.jitter_ms,
+                                  sources=deepcopy(packet['sources']), mask=effective_mask, jitter_ms=self.jitter_ms,
                                   source_elapsed_ms=max(0, age), clock_kind=self.clock_kind,
                                   frame_sequences=list(self.frame_sequences), sample_times_s=list(self.sample_times_s))
         self.reason = 'ready' if len(self.frames) == 5 else 'warming_up'

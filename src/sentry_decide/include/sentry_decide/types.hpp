@@ -88,6 +88,61 @@ enum RadarState : int
   kRadarLost = 2    // 丢失：超过 radar_lost_ms 没更新，当作没有雷达
 };
 
+// 统一四态三段轨迹估计状态（RobotTrackEstimator）
+enum TrackState : int
+{
+  kTrackFresh = 0,     // 当前帧有雷达或视觉量测更新，visible=1
+  kTrackCoasting = 1,  // 丢失 0 < age <= 1.5 s，阻尼外推，仍可进可打名单与预瞄
+  kTrackMemory = 2,    // 丢失 1.5 < age <= 15.0 s，停推定格，仅作 RL 记忆，禁进可打/预瞄
+  kTrackLost = 3       // 未初始化、超时 >15.0 s 或确认阵亡
+};
+
+// 轴对齐 2D 矩形区域（场地/决策系，单位 m）
+struct Rect2D
+{
+  double x_min = 0.0;
+  double x_max = 0.0;
+  double y_min = 0.0;
+  double y_max = 0.0;
+
+  bool contains(const Vec2& p) const
+  {
+    return p.x >= x_min && p.x <= x_max && p.y >= y_min && p.y <= y_max;
+  }
+};
+
+// 轨迹估计器参数（2D CV-KF + 三段状态机）
+struct TrackEstimatorConfig
+{
+  double coasting_max_s = 1.5;
+  double memory_max_s = 15.0;
+  double vel_damp_tau_s = 0.8;
+  double field_max_x = 28.0;
+  double field_max_y = 15.0;
+  double field_margin_m = 0.5;
+  double q_accel = 4.0;
+  double r_radar = 0.25;
+  double r_visual = 0.09;
+  double max_speed_mps = 6.0;
+};
+
+// 底盘交战自转控制参数（CombatSpinController，20 Hz 发 /sentry/spin_omega）
+struct CombatSpinConfig
+{
+  bool enabled = true;
+  double under_fire_hold_s = 2.0;
+  double engaged_hold_s = 4.0;
+  double dir_flip_cooldown_s = 0.8;
+  double move_scale = 0.75;
+  double under_fire_base_rad_s = 6.5;
+  double under_fire_amp_rad_s = 1.5;
+  double under_fire_freq_hz = 0.9;
+  double engaged_base_rad_s = 4.5;
+  double engaged_amp_rad_s = 1.0;
+  double engaged_freq_hz = 0.5;
+  double max_omega_rad_s = 10.0;
+};
+
 // PointDef — 点表里的一条记录：一个可以导航过去的点。
 // 坐标为场地系，单位 m。RL 只在 Decision::target_point 里输出点的 id，Guard 再拿这里的
 // region / zone / phases 做合法性过滤（例如不许跨区域乱跳、不许去对方半场）。
@@ -186,12 +241,14 @@ struct FrameTransform
 struct TopicMap
 {
   std::string odom;           // 位姿（订阅）：Odometry
-  std::string gimbal_angle;   // 云台 yaw 实际角（订阅）：Float32，rad
   std::string fold_state;     // 折叠状态（订阅）：UInt8 0–4
-  std::string aim_cmd;        // 自瞄指令（发布）：Int32MultiArray(4)
+  std::string aim_cmd;        // 自瞄指令（发布）：AimCommand
   std::string aim_targets;    // 自瞄跟踪列表（订阅）：Float64MultiArray 变长
   std::string data_source;    // 数据源声明（订阅）：String，"sim" / "real"
   std::string iface_status;   // 接口数据流统计（发布）：String，JSON，1 Hz
+  std::string aim_cue = "/aim_executor/cue";     // 水平预瞄流（发布）：AimCue
+  std::string spin_omega = "/sentry/spin_omega"; // 底盘交战自转角速度（发布）：Float32
+  std::string chassis_mode = "/chassis_mode";    // 电控底盘模式只读缓存（订阅）：UInt8
 
   // 做什么：把本表里所有**必填**话题名做一遍非空检查。
   // 参数：err — 输出，第一个空字段的名字；成功时不改。
@@ -202,7 +259,6 @@ struct TopicMap
     struct Item { const char* n; const std::string* v; };  // 名字 + 值，便于报错定位
     const Item items[] = {
         {"odom", &odom},
-        {"gimbal_angle", &gimbal_angle},
         {"fold_state", &fold_state},
         {"aim_cmd", &aim_cmd},
         {"aim_targets", &aim_targets},
@@ -226,13 +282,15 @@ struct TopicMap
 inline TopicMap default_topic_map()
 {
   TopicMap t;
-  t.odom = "/odom";
-  t.gimbal_angle = "/yawmotor_angle";
+  t.odom = "/sentry_pose";
   t.fold_state = "/fold_state";
   t.aim_cmd = "/sentry/attack_cmd";
   t.aim_targets = "/sentry/aim_targets";
   t.data_source = "/sentry/data_source";
   t.iface_status = "/sentry/iface_status";
+  t.aim_cue = "/aim_executor/cue";
+  t.spin_omega = "/sentry/spin_omega";
+  t.chassis_mode = "/chassis_mode";
   return t;
 }
 
@@ -298,6 +356,8 @@ struct Config
   int side_choice = 0;             // 进攻侧：0 = 走左（默认）, 1 = 走右
   int strategy = 0;                // 0 = S1（不过洞）, 1 = S2（过洞）
   int start_region = 0;            // 开局所在区域：固定 own_low（我方家旁边的低处）
+  // 首次毁站前固定开局前哨门控开关：false = 开局直接自由决策；true = 首次毁站前由固定开局接管
+  bool fixed_opening_enabled = false;
 
   // 配置表
   std::vector<PointDef> points;    // 点表：所有可导航过去的点
@@ -320,6 +380,12 @@ struct Config
   // 两套默认值相同；导航经 B 的 NavigationTarget action，裁判与雷达经 A 的 /referee/state。
   TopicMap topics_sim = default_topic_map();   // 仿真/模拟数据源的话题表
   TopicMap topics_real = default_topic_map();  // 实车真实数据源的话题表
+
+  // 轨迹估计器、交战自转与 Q91 对方补给/装配禁火区域（决策系）
+  TrackEstimatorConfig track_estimator;
+  CombatSpinConfig combat_spin;
+  Rect2D enemy_supply_zone{24.49, 28.00, 11.805, 15.00};
+  Rect2D enemy_assembly_zone{14.08, 15.36, 6.14, 7.42};
 };
 
 // 一帧观测：扁平化，便于序列化给 RL
@@ -364,14 +430,14 @@ struct TacticalState
   double self_17mm_heat_ratio = 0;
   double own_outpost_control = -1, enemy_outpost_control = -1;
   double supply_active = -1, small_energy = -1, big_energy = -1, highland_gain = -1;
-  double supply_rfid = -1, own_outpost_rfid = -1, enemy_outpost_rfid = -1;
-  double base_rfid = -1, fortress_rfid = -1;
   std::array<double, 3> mate_hp{{-1, -1, -1}};
   std::array<Vec2, 3> mate_pos{};
   std::array<bool, 3> mate_position_known{};  // 重装、3号、4号分别有效
   bool mates_known = false;
   bool purchase_busy = false;
   int faction = 0;  // 0 unknown / 1 red / 2 blue
+  uint32_t injury_total_damage = 0;
+  bool has_injury_damage = false;
 };
 
 struct Observation
@@ -389,7 +455,6 @@ struct Observation
   bool alive = false;           // 自己是否存活
   Vec2 pos;                     // 自己在 decision 的位置，单位 m
   double chassis_yaw = 0.0; // 兼容内部字段名，实车是导航虚拟yaw，v6不发布此值     // 车头朝向（世界系）
-  double gimbal_relative = 0.0; // 云台相对角
   bool fold_ready = true;  // 无折叠机构或已确认展开；不占用 RL 维度
   bool folded = false;          // 云台/机构是否处于折叠状态（过洞时要折叠）
   int region = kOwnLow;         // 当前所在区域，取值见 Region
@@ -419,23 +484,6 @@ struct Observation
   double control_deg = -1.0;  // 控制度，单位度（规则里的控制进度，0–360）；-1 = 未知
   int coins = -1;            // 剩余金币，用于买弹 / 买血；-1 = 未知
 
-  // 队友（存活/类型/相对位置/分路）
-  // Mate — 队友快照：只知道活着没、相对位置、走哪条路，不带具体 id。
-  struct Mate
-  {
-    bool alive = false;  // 是否存活
-    bool known = false;  // 这帧是否有该槽位的有效数据
-    Vec2 rel;            // 相对坐标，单位 m（参考系同敌人 rel，见 enemy_rel_frame）
-    int lane = 1;  // 0 左 / 1 中 / 2 右
-  } mates[5];  // 队友槽位，空槽位 known = false
-  // 【已验证 · 你判断正确】2027 阵容是 1 重装 / 3 步兵 / 4 步兵 / 6 空中 / 7 哨兵
-  // （引擎 snapshot["roster"] = {"blue":[1,3,4,6,7]}，与官方 rules.adaptations.roles 一致），
-  // 全场只有 4 台地面队友，其中哨兵是自己 → **地面队友实际只有 3 台**。
-  // 现在的处理：数组仍留 5 个槽位（消息类型 SentryRadarMate[5] 固定），
-  // 但适配层 roles={1,3,4,6,7} 且仿真桥**跳过 aerial(slot 6)**，所以槽位 3 恒空、
-  // 槽位 4 恒空。无人机完全不进观测——它打不到，而且会让"最近敌人"选到打不死的目标。
-  // 它对基地/前哨的伤害通过裁判的前哨血量/基地血量间接反映，不需要单独观测。
-
   // 敌人
   // Enemy — 敌人快照。rel 是相对坐标，不是绝对点。
   struct Enemy
@@ -454,6 +502,9 @@ struct Observation
     uint8_t healing_buff = 0, defence_buff = 0, negative_defence_buff = 0;
     uint16_t cooling_buff = 0, attack_buff = 0;
     int major_status = -1; // 官方0x0A05: 0存活/1战亡/2无敌/3无敌且虚弱
+    Vec2 vel{0.0, 0.0};    // 2D CV-KF 估计速度（decision 系，m/s）
+    int track_state = kTrackLost;
+    double age_s = -1.0;   // 最近一次量测距今（s），未知 -1
   } enemies[5];  // 五个敌人槽位，空槽位 known = false
 
   // 自瞄跟踪（B 系，来自 target_frame）
@@ -469,24 +520,18 @@ struct Observation
 
   // 雷达与动作历史
   // 补给与交战（给 RL 判断"该不该去领弹/买弹/脱战"）
-  double since_supply_s = -1.0;   // 距上次领到弹多久；-1 = 未知
-  bool supply_ready = true;       // 现在去补给区能不能领到（由弹数跳增估计）
   double dist_home = -1.0;        // 到家/回血点的距离
   double dist_supply = -1.0;      // 到补给点的距离
   double since_hp_drop_s = 1e9;   // 距上次掉血多久（估算脱战）
   double dist_nearest_enemy = -1.0; // 最近已知/自瞄敌人的距离；-1 = 无
   bool in_combat = false;         // 是否处于交战（掉血中或敌人很近）
 
-  // 击杀（雷达灯条判死累计；TO_FILL，雷达未接时 kill_count=-1）
-  int kill_count = -1;            // 雷达灯条累计击杀；-1 = 未知
-  double since_kill_s = -1.0;     // 距上次确认击杀多久；-1 = 未知
-
   int radar_state = kRadarOk;   // 雷达健康状态，取值见 RadarState
   double radar_age_ms = 0.0;    // 雷达数据上次更新距今多少 ms
   double ref_age_ms = 0.0;      // 裁判数据新鲜度（超过 ref_stale_ms 就降级）
   int nav_state = 0;            // 导航目标状态：0 idle / 1 running / 2 success / 3 failure
-  double battery_ratio = -1.0;  // 电量比例；-1 = 未知
-  double power_limit_w = -1.0;  // 底盘功率上限；-1 = 未知
+  int navigation_phase = 0;     // B 执行阶段：0 IDLE / 1 NORMAL / 2 TUNNEL / 3 OPERATOR
+  int fold_state = 0;           // 折叠状态：0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开
   double action_age_s = 0.0;    // 上一帧动作下发距今多少 s（超 rl_timeout_ms 视为过期）
   int switch_count_5s = 0;      // 最近 5 s 内的换点次数（抖动检测）
 };
@@ -521,12 +566,6 @@ struct PlanState
   double last_point_s = 0.0;     // 上一个目标点下发/到达的时刻，比赛秒
   int switch_count = 0;          // 窗口内换点次数（防抖用）
   double switch_window_s = 0.0;  // 换点计数的窗口长度，单位 s
-  double last_supply_credit_s = 0.0; // 最近领取包含的整分钟额度
-  double last_supply_s = -1e9;   // 上次领到弹的时间（比赛秒）
-  int last_shots = -1;           // 上一帧弹数，用来检测"刚领到"
-  double last_kill_s = -1e9;     // 上次确认击杀的时间
-  int last_kill_count = -1;      // 上一帧击杀数，用来检测"刚击杀"
-  bool supply_ready = true;      // 现在去补给点能不能领到
   double last_hp = -1.0;         // 上一帧血量
   double last_hp_drop_s = -1e9;  // 上次掉血的时间（估算脱战）
 };

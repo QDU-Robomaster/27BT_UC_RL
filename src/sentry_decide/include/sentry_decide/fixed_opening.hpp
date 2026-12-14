@@ -35,18 +35,29 @@ struct FixedOpeningNavigation {
   }
 };
 
-// 外部固定开局意图，不生成Decision/RL样本；沿用与自由策略相同的开火资格。
+// 外部固定开局意图：到 153 且敌方前哨合法时打前哨；途中及恢复阶段开 free_fire 遇敌自卫；洞中/未展开/无弹撤火。
 inline void submit_fixed_opening_aim(Ports& ports, const BusinessArrival& arrival,
-                                    const Observation& obs, const Config& cfg,
-                                    const PlanState& plan) {
+                                     const Observation& obs, const Config& cfg,
+                                     const PlanState& plan) {
+  (void)cfg;
+  (void)plan;
   const int phase = ports.nav_phase();
   if (phase == kNavPhaseOperator) return;
+  const bool faction_known = obs.tactical.faction == 1 || obs.tactical.faction == 2;
+  const bool can_fire = faction_known && obs.alive && obs.fold_ready && !obs.folded &&
+                        phase != kNavPhaseTunnel && obs.shots > 0;
+  if (!can_fire) {
+    ports.aim_set(0, 0, false, false);
+    return;
+  }
   const auto& enemy = obs.outposts[1];
   const bool hostile = enemy.known && enemy.alive && enemy.control == 2;
   const bool arrived = arrival.reached(ports.nav_state(), phase) == 153;
-  const bool fire = arrived && hostile && phase != kNavPhaseTunnel &&
-                    build_mask(obs, cfg, plan).allow_fire;
-  // 未到位或目标不合法时撤掉开局火力，不启用自由开火或其他机器人目标。
-  ports.aim_set(hostile && arrived ? 2 : 0, hostile && arrived ? 1 : 0, fire, false);
+  if (arrived && hostile) {
+    ports.aim_set(2, 1, true, false);
+    return;
+  }
+  // 途中（未到 153、低血/低弹恢复、或前哨暂不可打）：不主动扭枪，交由自瞄视野内自卫开火。
+  ports.aim_set(0, 0, true, true);
 }
 }

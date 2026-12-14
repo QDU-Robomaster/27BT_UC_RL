@@ -50,6 +50,7 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
     ctx->prematch_since_s = -1;
     if (!ctx->match_seen || ctx->waiting_for_match) {
       ctx->business_arrival.clear();
+      ctx->ports->nav_clear();
       ++ctx->match_generation;
       ctx->plan = PlanState{};
       ctx->plan.current_region = ctx->cfg.start_region;
@@ -134,10 +135,18 @@ void register_nodes(BT::BehaviorTreeFactory& factory, std::shared_ptr<Context> c
       ctx->business_arrival.clear();
       ctx->ports->nav_clear();
     }
-    ctx->ports->aim_set(d.target_type, d.target_id, d.fire_allowed, d.free_fire);
+    const auto obs = input<Observation>(node, "obs");
+    const bool hard_cease_aim =
+        obs.navigation_phase == kNavPhaseTunnel ||
+        (ctx->cfg.caps.has_fold && obs.fold_state != kFoldUnfolded);
+    if (hard_cease_aim) {
+      ctx->ports->aim_set(0, 0, false, false);
+    } else {
+      ctx->ports->aim_set(d.target_type, d.target_id, d.fire_allowed, d.free_fire);
+    }
     if (d.target_point != ctx->plan.last_point) {
       ctx->plan.last_point = d.target_point;
-      ctx->plan.last_point_s = input<Observation>(node, "obs").t_match_s;
+      ctx->plan.last_point_s = obs.t_match_s;
       ++ctx->plan.switch_count;
     }
     return NodeStatus::SUCCESS;

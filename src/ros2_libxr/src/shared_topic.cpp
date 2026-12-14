@@ -208,6 +208,7 @@ void SharedTopicParser::parse()
       handler_(frame);
     }
     ++frames_ok_;
+    if (len_ < total) return;
     bytes_consumed_ += total;
     std::memmove(buf_, buf_ + total, len_ - total);
     len_ -= total;

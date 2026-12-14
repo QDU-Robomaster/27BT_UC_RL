@@ -13,7 +13,7 @@ std::optional<Decision> parse_rl_action(const std::vector<int32_t>& w)
   for (int i = 0; i < 4; ++i)
     if (i < w[9] ? w[10+i] < 0 : w[10+i] != 0) return std::nullopt;
   if ((w[14] == 0 && w[15] != 0) || (w[14] == 2 && w[15] > 1) ||
-      (w[16] && w[14] == 0 && !w[17])) return std::nullopt;
+      (w[14] != 0 && w[17]) || (w[16] && w[14] == 0 && !w[17])) return std::nullopt;
   Decision d;
   d.source = kSrcRl;
   d.obs_seq = static_cast<uint32_t>(w[1]);

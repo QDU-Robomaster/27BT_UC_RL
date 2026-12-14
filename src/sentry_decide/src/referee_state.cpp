@@ -1,5 +1,7 @@
 #include "sentry_decide/referee_executor.hpp"
 
+#include <cmath>
+
 namespace sentry_decide
 {
 
@@ -135,7 +137,9 @@ RefereeExecutor::State RefereeExecutor::project_state(const Summary& summary) co
       state.enemy_y[i] = 15.0f - state.enemy_y[i];
     }
   }
-  state.has_operator_target = summary.map_target_x != 0.0f || summary.map_target_y != 0.0f;
+  const bool op_finite = std::isfinite(summary.map_target_x) && std::isfinite(summary.map_target_y);
+  state.has_operator_target =
+      op_finite && (summary.map_target_x != 0.0f || summary.map_target_y != 0.0f);
   if (state.has_operator_target)
   {
     state.operator_target_x = own_blue_ ? 28.0f - summary.map_target_x : summary.map_target_x;

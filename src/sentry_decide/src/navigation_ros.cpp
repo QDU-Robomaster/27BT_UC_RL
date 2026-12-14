@@ -348,7 +348,8 @@ class NavigationExecutor : public rclcpp::Node
     }
 
     std_msgs::msg::UInt8 phase;
-    if (ctx_->ex.tunnel.active) phase.data = kNavPhaseTunnel;
+    // 洞外前往入口对正点期间保持 Operator(3)/Normal(1) 允许开火；到达入口后（SetFollow..SetRotor）才报 phase=2 禁火。
+    if (ctx_->ex.tunnel.active && ctx_->ex.tunnel.entry_arrived) phase.data = kNavPhaseTunnel;
     else if (ctx_->op.active) phase.data = kNavPhaseOperator;
     else if (ctx_->ex.have_target) phase.data = kNavPhaseNormal;
     else phase.data = kNavPhaseIdle;

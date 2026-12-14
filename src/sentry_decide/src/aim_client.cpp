@@ -41,6 +41,19 @@ bool AimClient::submit(int target_type, int target_id, bool fire, bool free_fire
   if (submitted_ || intent_pub_->get_subscription_count() == 0) return false;
   intent_pub_->publish(*command_);
   submitted_ = true;
+  last_sent_ = std::chrono::steady_clock::now();
+  return true;
+}
+
+bool AimClient::republish_pending()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!command_ || result_.has_value() || intent_pub_->get_subscription_count() == 0) return false;
+  const auto now = std::chrono::steady_clock::now();
+  if (submitted_ && (now - last_sent_) < std::chrono::milliseconds(100)) return false;
+  intent_pub_->publish(*command_);
+  submitted_ = true;
+  last_sent_ = now;
   return true;
 }
 
@@ -48,5 +61,17 @@ std::optional<AimClient::Receipt> AimClient::result() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
   return result_;
+}
+
+std::optional<AimClient::Command> AimClient::current_command() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return command_;
+}
+
+uint64_t AimClient::current_request_id() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return command_ ? command_->request_id : 0ULL;
 }
 }  // namespace sentry_decide
