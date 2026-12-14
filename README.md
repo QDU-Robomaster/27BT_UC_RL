@@ -1,6 +1,8 @@
-> 设计总入口：[完整 RL Manager/Worker 实现设计](docs/hrl_implementation_design.md)。本仓库只发布决策侧代码与该设计文档，不含测试与仿真内容；首局真实训练尚未完成。
+# 27BT_UC_RL · 哨兵决策侧
 
-# 02 A / B / C执行器与完成状态
+> 本仓库只发布决策侧代码与一份总设计文档：[完整 RL Manager/Worker 实现设计](docs/hrl_implementation_design.md)。不含测试、验证工具与仿真内容。旧版完整快照（含分支文档、测试与仿真接口记录）见分支 `backup/old-version-20261129`。首局真实训练尚未完成。
+
+## A / B / C 执行器与完成状态
 
 > **外部仓库 `Jiu-xiao/rmsim` 使用边界（所有者 2026-11-29 定，2026-11-30 更新）**：上游仓库 `Jiu-xiao/rmsim` **本身只读**——严禁对它做任何改写、删改或提交，严禁向它推送任何内容。本机 clone 可拉取、使用、修改；**rmsim 的代码如果能改善我们的仿真，可以进入我们的仓库**（所有者 2026-11-30 原话，取代 2026-11-29 的"衍生成果不进任何仓库"）。唯一的红线：**仿真相关内容（含 rmsim 衍生内容）不得上传 GitHub——不上传就不算外传**；在所有者明确指示之前，不向任何 GitHub 仓库推送仿真内容，其代码、场地、资产也不发布到 GitHub 或其他公开位置。本文档中涉及 rmsim 的任何需求、设计或验证步骤均受此边界约束。
 
@@ -8,11 +10,11 @@
 
 > **版本说明（2026-12-06）**：本工作区已完成全量设计对齐（未修改源码/受保护模块）。裁判载荷维持 310 字节/116 字段不变，线布局以 [referee_pack.hpp](src/ros2_libxr/include/ros2_libxr/referee_pack.hpp) 与 [RefereeSummary.msg](src/rm2027_interfaces/msg/RefereeSummary.msg) 为准；A/B 坐标职责和 `/sentry_pose` 为当前实现；**敌方轨迹估计、RL I/O v2 与云台粗指向预瞄方案**见[设计文档](docs/hrl_implementation_design.md)。
 
-更新日期：2026-12-06。核心总览文档为：通信约定、本文、实施规划、预瞄与位置估计设计方案。本文区分已实现代码与待实现目标；调用入口详见决策调用A/B/C。
+更新日期：2026-12-06。核心总览为本文与[完整 RL Manager/Worker 实现设计](docs/hrl_implementation_design.md)。本文区分已实现代码与待实现目标；裁判载荷线布局以 [referee_pack.hpp](src/ros2_libxr/include/ros2_libxr/referee_pack.hpp) 与 [rm2027_interfaces/msg](src/rm2027_interfaces/msg/) 为唯一真源。
 
 ## 后续修改边界
 
-用户已于2026-11-16明确要求：非用户明确要求，不得更改转接桥与A、B执行器。本轮文档同步未修改任何源码或受保护模块。
+用户已于2026-11-16明确要求：非用户明确要求，不得更改转接桥与A、B执行器。本仓库的发布裁剪只删减文档与测试，未修改任何源码或受保护模块。
 
 ## 系统职责与当前结构
 
@@ -196,6 +198,8 @@ ros2 launch sentry_decide sentry.launch.py own_team:=red config_file:=/home/chen
 
 各节点也可单独 `ros2 run` 调试（`sentry_decide_node` / `referee_executor_node` / `navigation_executor_node` / `aim_executor_node`）。桥按[bridge.launch.py](src/ros2_libxr/launch/bridge.launch.py)及[bridge.yaml](src/ros2_libxr/config/bridge.yaml)启动。
 
-最近一次C代码交付中，rm2027_interfaces与sentry_decide依赖构建成功，sentry_decide包14项测试全部通过，包括A/B既有回归、C的20 ms重传/回执/去重/重建和统一程序接线；安装后的独立C命令/回执/结果闭环也通过。几何已有45点/6洞核验记录；软件桩不代表实车导航、机构、电控或自瞄已验收。本轮只更新文档，验证链接、代码事实与差异，不将上次测试表述为本轮重跑。正式训练保持暂停。
+**本仓库不含测试**：两个包的 `test/` 目录与 `CMakeLists.txt` 中的 `if(BUILD_TESTING)` 块已一并移除，因此不要使用 `-DBUILD_TESTING=ON` 构建。需要跑测试时切到分支 `backup/old-version-20261129`，那份快照测试源码齐全。
+
+上一次带测试的交付中，rm2027_interfaces 与 sentry_decide 依赖构建成功，sentry_decide 包 14 项测试全部通过，包括 A/B 既有回归、C 的 20 ms 重传/回执/去重/重建和统一程序接线；几何已有 45 点/6 洞核验记录。这些结果不属于本仓库的构建产物，软件桩也不代表实车导航、机构、电控或自瞄已验收。正式训练保持暂停。
 
 坐标职责、一次六洞标定和启动参数见 [decision.yaml](src/sentry_decide/config/decision.yaml) 与 [geometry](src/sentry_decide/config/geometry/)。决策不再自行转换 `/odom`；B 从 A 读取操作手目标。
