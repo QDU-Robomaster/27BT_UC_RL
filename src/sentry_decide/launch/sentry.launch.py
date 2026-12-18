@@ -44,6 +44,15 @@ def generate_launch_description():
         name="aim_executor",
         output="screen",
     )
+    autoaim_bridge_config = os.path.join(
+        get_package_share_directory("ros2_libxr"), "config", "autoaim_bridge.yaml")
+    autoaim_bridge = Node(
+        package="ros2_libxr",
+        executable="autoaim_bridge_node",
+        name="autoaim_bridge",
+        output="screen",
+        parameters=[autoaim_bridge_config],
+    )
     decision = Node(
         package="sentry_decide",
         executable="sentry_decide_node",
@@ -67,10 +76,12 @@ def generate_launch_description():
             referee,
             navigation,
             aim,
+            autoaim_bridge,
             decision,
             shutdown_on_exit(referee),
             shutdown_on_exit(navigation),
             shutdown_on_exit(aim),
+            shutdown_on_exit(autoaim_bridge),
             shutdown_on_exit(decision),
         ]
     )

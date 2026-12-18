@@ -136,14 +136,25 @@ def main():
         spin(0.5)
         assert proc.poll() is None, 'autoaim_bridge_node exited'
 
-        # 1) ROS /aim_executor/command -> UDP aim_command (18 B)
+        # 1) ROS /aim_executor/command -> UDP aim_command (18 B)，target_id 映射为 ArmorNumber
         cmd = AimCommand(request_id=42, target_type=1, target_id=103, fire=True, free_fire=False)
         cmd_pub.publish(cmd)
         spin(0.3)
         cmd_frames = [p for c, p in udp_frames if c == topic_crc('aim_command')]
         assert cmd_frames, 'no aim_command UDP frame received'
         assert len(cmd_frames[-1]) == 18
-        assert struct.unpack('<QiiBB', cmd_frames[-1]) == (42, 1, 103, 1, 0)
+        assert struct.unpack('<QiiBB', cmd_frames[-1]) == (42, 1, 2, 1, 0)
+
+        # 1b) 其他目标编号映射：1/101 -> 0，3/103 -> 2，4/104 -> 3，7/107 -> 6，前哨 -> 5
+        for index, (target_type, target_id, mapped) in enumerate(
+                [(1, 1, 0), (1, 101, 0), (1, 3, 2), (1, 4, 3), (1, 104, 3),
+                 (1, 7, 6), (1, 107, 6), (2, 1, 5), (2, 0, 5), (0, 0, 0)]):
+            cmd_pub.publish(AimCommand(request_id=200 + index, target_type=target_type,
+                                       target_id=target_id, fire=False, free_fire=False))
+            spin(0.1)
+            frames = [p for c, p in udp_frames if c == topic_crc('aim_command')]
+            parsed = struct.unpack('<QiiBB', frames[-1])
+            assert parsed == (200 + index, target_type, mapped, 0, 0), (target_type, target_id, parsed)
 
         # 2) ROS /aim_executor/cue -> UDP aim_cue (17 B, target_yaw only)
         cue = AimCue(request_id=99, valid=True, target_yaw=-0.75)
