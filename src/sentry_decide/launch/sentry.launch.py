@@ -1,4 +1,4 @@
-# 27BT_UC 四进程启动（对齐 BBT 架构）：A/B/C/D 各自独立进程，任一退出拉停整栈。
+# 27BT_UC 五进程启动（对齐 BBT 架构）：A/B/C/D 及 autoaim_bridge 各自独立进程，任一退出拉停整栈。
 # D（sentry_decide）经话题与 A/B/C 交互，不再进程内托管 A/C。
 import os
 

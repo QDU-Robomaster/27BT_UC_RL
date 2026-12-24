@@ -27,13 +27,15 @@ void CombatSpinController::reset()
   last_injury_ = 0;
   has_last_injury_ = false;
   last_hp_ = 0;
+  last_hit_detected_ = false;
   last_flip_s_ = -1.0;
 }
 
 float CombatSpinController::update(const CombatSpinInput& in, const CombatSpinConfig& cfg)
 {
-  if (!cfg.enabled || !std::isfinite(in.now_s))
+  if (!std::isfinite(in.now_s))
   {
+    last_hit_detected_ = false;
     clear_timers();
     return 0.0f;
   }
@@ -84,9 +86,10 @@ float CombatSpinController::update(const CombatSpinInput& in, const CombatSpinCo
     baseline_valid_ = false;
     has_last_injury_ = false;
   }
+  last_hit_detected_ = hit_detected;
 
   // 硬安全门控：任一不满足立即置 0 并清空保持计时
-  const bool hard_gate = !in.ref_received || in.game_progress != 4 || !alive ||
+  const bool hard_gate = !cfg.enabled || !in.ref_received || in.game_progress != 4 || !alive ||
                          in.nav_phase == kNavPhaseTunnel ||
                          (in.has_fold && in.fold_state != kFoldUnfolded) ||
                          in.chassis_mode != 2;

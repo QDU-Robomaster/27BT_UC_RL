@@ -44,6 +44,7 @@ struct RosPortsConfig
   int own_faction = 0;
   std::string nav_action_name = "/navigation_executor/navigate";  // 向B提交目标点ID的action
   std::string nav_phase_topic = "/navigation_executor/phase";     // B的执行阶段：UInt8，0空闲/1普通/2过洞/3操作手
+  std::string nav_ready_topic = "/navigation_executor/nav_ready"; // B上报的导航桥在线辅助标志：Bool
   std::string odom_topic = "/sentry_pose";                // B的decision位姿：Odometry，用于缓存位姿（x/y 米，yaw 弧度）
   std::string fold_state_topic = "/fold_state";         // 折叠状态（只读）：UInt8，0 未知/1 折叠中/2 已折叠/3 展开中/4 已展开
   std::string referee_state_topic = "/referee/state";  // A的业务观测出口
@@ -158,6 +159,9 @@ public:
   GoalState nav_state() override;
   // B 的执行阶段（来自 nav_phase_topic，取消目标后仍然有效）；没收到过为 Idle。
   int nav_phase() override;
+  bool nav_ready() override;
+  double nav_phase_age_s() override;
+  double pose_age_s() override;
 
   // 读最近一帧里程计缓存的位姿快照。
   // 参数：无。
@@ -335,9 +339,14 @@ private:
   bool nav_sent_ = false;            // 当前提交是否已成功发给 B（B 未就绪时下一 tick 重试）
   int nav_target_ = -1;
   std::vector<int> nav_route_;
+  int nav_retry_target_ = -1;
+  std::vector<int> nav_retry_route_;
+  std::chrono::steady_clock::time_point nav_retry_after_{};
+  std::chrono::steady_clock::time_point nav_send_tp_{};
   std::shared_ptr<NavHandle> nav_handle_;
   uint64_t nav_gen_ = 0;
   int nav_phase_ = kNavPhaseIdle;    // B 的执行阶段
+  bool nav_ready_ = true;            // 未收到时默认 true，交由物理停滞检测兜底
   int frozen_region_ = -1;           // 洞外最近一次判区，洞中沿用
   std::shared_ptr<const nav::RegionMap> region_map_;
   RobotHpState robot_hp_;

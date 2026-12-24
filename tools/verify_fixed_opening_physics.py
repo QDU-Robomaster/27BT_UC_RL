@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit completed fixed-opening physical diagnostics, never run learning.
 
-Scope is the pristine seed101 opening: 136 -> own_near -> 153. The navigation
+Scope is the pristine seed101 opening: 110 -> own_near -> 153. The navigation
 substitute is not real Nav2. Real damage/destruction and free-stage release are
 reported separately, so successful movement cannot stand in for full acceptance.
 """
@@ -27,13 +27,13 @@ def audit(root):
     def goal_matches(goal, points, through):
         return goal['through'] == through and len(goal['points']) == len(points) and all(
             math.dist(actual,expected)<1e-6 for actual,expected in zip(goal['points'],points))
-    expected = [([(10.70,12.86)],False), ([(11.50,13.46)],False),
+    expected = [([(9.99,10.91)],False), ([(11.50,13.46)],False),
                 ([(12.63,13.46),(15.50,13.46)],True), ([(17.80,14.25)],False)]
     terminals = [row['data']['status'] for row in rows if row['kind']=='nav_terminal']
     sources = json.loads((root/'source_manifest.json').read_text())
     mismatch = [name for name,digest in sources.items() if not Path(name).is_file() or
                 hashlib.sha256(Path(name).read_bytes()).hexdigest()!=digest]
-    distance = dict(point136=closest((10.70,12.86)),
+    distance = dict(point110=closest((9.99,10.91)),
         folded_center=closest((12.63,13.46),lambda row: row['folded'] and row['phase']==2),
         exit=closest((15.50,13.46)),point153=closest((17.80,14.25),lambda row:not row['folded']))
     physics_continuous = bool(physics) and all(abs(b['time']-a['time']-.05)<1e-7

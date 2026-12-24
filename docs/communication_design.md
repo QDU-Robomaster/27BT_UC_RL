@@ -233,6 +233,7 @@ B为独立常驻节点（`navigation_executor_node`），完整执行树和设�
 | B→决策 | 同一action的feedback | `uint8 phase` | 0空闲/1普通导航/2过洞/3人工占用 |
 | B→决策 | 同一action的result | 空Result | 已接受任务仅`SUCCEEDED`或`CANCELED`，无FAILED；调用身份使用ROS action goal身份 |
 | B→决策 | `/navigation_executor/phase` | `std_msgs/msg/UInt8` | 持续发布阶段，取消后仍可读取真实洞内阶段 |
+| B→决策 | `/navigation_executor/nav_ready` | `std_msgs/msg/Bool` | 只读辅助标志，上报 `/navigate_to_pose` 服务端在线状态（配合 D 侧位姿停滞检测驱动 `NavDegradeGuard`） |
 | A→B | `/referee/state` | `rm2027_interfaces/msg/RefereeState` | 读取已换边且已转至`decision`系的 `has_operator_target / operator_target_x/y`、`out_of_combat`、`game_progress` 等 |
 | 定位→B→决策 | `/odom` → `/sentry_pose` | `nav_msgs/msg/Odometry` / `geometry_msgs/msg/PoseStamped` | B订阅 `map` 系 `/odom`，经相似变换 `T` 发布 `decision` 系 `/sentry_pose` |
 
@@ -416,7 +417,7 @@ _Static_assert(sizeof(RefereePackWire) == 310, "sentry_ref payload must be 310 b
 
 电控通过同名 LibXR 话题 `chassis_mode` 回传当前实际模式。桥收到 `0..3` 后发布 `/chassis_mode`，B 只根据该反馈推进过洞状态。模式命令在确认前持续发送。
 
-过洞顺序为入口对正点导航成功、FOLLOW 确认、折叠确认、`NavigateThroughPoses` 到洞中心和对侧对正点、展开确认、ROTOR 确认、完成本洞。
+过洞顺序为入口对正点导航成功、FOLLOW 确认、折叠确认、`NavigateToPose` 到对侧对正点（兼容 `easynav_nav2_bridge`，不再下发洞中心）、展开确认、ROTOR 确认、完成本洞。
 
 B 的 ROS 命令 `/chassis_mode_cmd` 与反馈 `/chassis_mode` 均为 `std_msgs/msg/UInt8`，字段为 `data`，对应线上的 `uint8_t mode`。B 缓存最近一次模式和折叠反馈，不要求连续发帧，不附加反馈超时。模式、折叠、展开等待节点每个 tick（50 ms）先检查状态，未达目标则发送，确认后停止发送。折叠中仍发折叠，展开中仍发展开。
 

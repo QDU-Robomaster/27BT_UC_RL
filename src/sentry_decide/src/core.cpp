@@ -478,6 +478,7 @@ bool buy_ammo_allowed(const Observation& obs, const Config& cfg)
 {
   (void)cfg;
   return obs.alive && !obs.tactical.purchase_busy && obs.tactical.out_of_combat == 1 &&
+         obs.tactical.can_remote_ammo != 0 &&
          obs.tactical.exchangeable >= 100 && obs.tactical.remote_ammo_times >= 0 &&
          obs.tactical.remote_ammo_times < 65535 && obs.coins >= 150;
 }
@@ -487,6 +488,7 @@ bool buy_hp_allowed(const Observation& obs, const Config& cfg)
   (void)cfg;
   const double cost = 50.0 + std::ceil(std::clamp(obs.t_match_s, 0.0, 420.0)/60.0*20.0);
   return obs.alive && !obs.tactical.purchase_busy && obs.tactical.out_of_combat == 1 &&
+         obs.tactical.can_remote_heal != 0 &&
          obs.tactical.remote_hp_times >= 0 && obs.tactical.remote_hp_times < 65535 && obs.coins >= cost;
 }
 
@@ -828,11 +830,12 @@ Mask build_mask(const Observation& obs, const Config& cfg, const PlanState& plan
   // 前哨**不进** allowed_targets：RL 用 target_type=2 + target_id=0/1 选前哨，
   // 掩码列表保持"只装机器人 id"，这样动作头语义不变、也不需要 token 解码。
   m.allowed_targets.assign(ids.begin(), ids.end());
-  // 新规则：满足基本开火前提且 allowed_targets 为空时，允许 RL 选择 free_fire 警戒反击（不死锁在 kRadarLost）
+  // 新规则：满足基本开火前提即允许 free_fire 警戒反击（不再要求 allowed_targets 为空），
+  // 避免有目标时自由开火被掩码死锁；free_fire==1 仍要求 target_type==0（apply_guard 不变）。
   const bool faction_known = obs.tactical.faction == 1 || obs.tactical.faction == 2;
   const bool can_fire_base = faction_known && obs.alive && obs.fold_ready && !obs.folded &&
                              obs.navigation_phase != kNavPhaseTunnel && obs.shots > 0;
-  m.allow_free_fire = can_fire_base && m.allowed_targets.empty();
+  m.allow_free_fire = can_fire_base;
 
   // 现在能不能扣扳机：有目标可打（指定或自由），且活着、没折叠、有弹
   bool hostile_outpost = false;

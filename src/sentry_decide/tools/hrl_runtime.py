@@ -55,7 +55,7 @@ class TorchScriptPair:
     def manager(self, values):
         with self.torch.no_grad():
             logits, value = self.manager_module(self._input(values))
-        return self._array(logits, (1, 13))[0], float(self._array(value, (1,))[0])
+        return self._array(logits, (1, 12))[0], float(self._array(value, (1,))[0])
 
     def worker(self, values):
         with self.torch.no_grad():
@@ -141,7 +141,7 @@ class HrlRuntime:
             logits, value = self.model.manager(model_values)
             if not np.isfinite(value):
                 raise ValueError('nonfinite Manager value')
-            chosen, logp = categorical(logits, list(range(1, 14)), legal_goals)
+            chosen, logp = categorical(logits, sorted(goals.GOALS), legal_goals)
             manager_record = dict(input_goal=input_goal, goal=chosen, legal_goals=legal_goals,
                                   logp=logp, value=value)
             return chosen

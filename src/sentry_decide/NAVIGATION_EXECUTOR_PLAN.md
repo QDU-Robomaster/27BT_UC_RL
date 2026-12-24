@@ -32,7 +32,7 @@ B 不负责：战术决策、开火、采购、自瞄、速度控制。**B 不�
 |---|---|---|
 | 决策目标点 ID | 决策 | 查表得坐标，作为一次 `NavigateToPose` 的目标 |
 | 决策有序途经点 ID | 决策 | **本质仍是导航目标点**，B 按顺序逐个发 `NavigateToPose` |
-| 洞中心 | 洞配置 | 全流程中**唯一真正的 Nav2 途经点**，只作为 `NavigateThroughPoses` 的中间位 |
+| 洞中心 | 洞配置 | 用于配置校验、选洞距离计算与离线标定；不作为导航目标下发 |
 
 例：决策给 `target_point_id=203, route_point_ids=[28,40]`，B 依次导航到 28、40、203；每一段之间自行判区，必要时插入过洞。
 
@@ -66,10 +66,10 @@ Result
 | 发布 | `/sentry_pose` | `nav_msgs/Odometry` | 转换后的 `decision` 系自身位姿供决策订阅 |
 | 订阅 | `/fold_state` | `std_msgs/UInt8` | 0 未知 / 1 折叠中 / 2 已折叠 / 3 展开中 / 4 已展开 |
 | 发布 | `/fold_cmd` | `std_msgs/UInt8` | 1 折叠 / 2 展开 |
-| Action 客户端 | `/navigate_to_pose` | `nav2_msgs/NavigateToPose` | 对正点、决策目标点、决策途经点、操作手点 |
-| Action 客户端 | `/navigate_through_poses` | `nav2_msgs/NavigateThroughPoses` | 穿洞，位姿数组 `[洞中心, 出侧对正点]` |
+| Action 客户端 | `/navigate_to_pose` | `nav2_msgs/NavigateToPose` | 对正点、穿洞出侧对正点、决策目标点、决策途经点、操作手点（兼容 `easynav_nav2_bridge`） |
 | Action 服务端 | `/navigation_executor/navigate` | `rm2027_interfaces/NavigationTarget` | 决策提交目标、取消、拿结果 |
 | 发布 | `/navigation_executor/phase` | `std_msgs/UInt8` | 决策持续读取阶段，0/1/2/3含义同feedback |
+| 发布 | `/navigation_executor/nav_ready` | `std_msgs/Bool` | 只读辅助标志，表示 `/navigate_to_pose` 服务端是否在线；掉线恢复后自动重发当前目标，拒单或非主动 `ABORTED`/`CANCELED` 按 `nav_degrade.retry_backoff_sec`（默认 `2.0 s`）退避重发（不改无 `FAILED` 终态契约） |
 | 发布/订阅 | `/chassis_mode_cmd` / `/chassis_mode` | `std_msgs/UInt8` | 模式请求及当前模式反馈，0 RELAX/1 INDEPENDENT/2 ROTOR/3 FOLLOW |
 
 导航只用标准 Nav2 action。旧的 `/goal_pose`、`/nav_status`、`/nav_cancel`、`/cmd_vel` 不参与 B。
@@ -114,7 +114,7 @@ odom(map 系) → 统一相似变换 T → decision 坐标 → 发布 /sentry_po
 1. 保持 ROTOR，`NavigateToPose` 到本侧对正点，等导航成功。
 2. 持续发 `/chassis_mode_cmd=3`，直到最近一次 `/chassis_mode=3`（FOLLOW）。
 3. 持续发 `/fold_cmd=1`，直到 `/fold_state=2`（已折叠）。
-4. 一次 `NavigateThroughPoses [洞中心, 对侧对正点]`，等导航成功。
+4. 一次 `NavigateToPose` 到对侧对正点，等导航成功（兼容 `easynav_nav2_bridge`，不再下发洞中心）。
 5. 持续发 `/fold_cmd=2`，直到 `/fold_state=4`（已展开）。
 6. 持续发 `/chassis_mode_cmd=2`，直到 `/chassis_mode=2`（ROTOR）。
 7. 完成本洞并更新出口区域。以 ROTOR 去下一洞入口，逐洞重复，最后去目标点。
@@ -235,7 +235,7 @@ B 自己持有，不放在树节点成员里，这样树被 halt 也不丢进度
 
 ## 13. 与 BBT 的差异（参考而非照抄）
 
-沿用 BBT 的做法：几何判区思路、`point_inside_tunnel`、`nav_through_poses` 提交洞内位姿、按 goal UUID 取消、用 generation 区分同点重发、穿越开始后忽略新目标。
+沿用 BBT 的做法：几何判区思路、`point_inside_tunnel`、仅发出口对正点（`navigate_to_pose`）、按 goal UUID 取消、用 generation 区分同点重发、穿越开始后忽略新目标。
 
 不照抄的四处：
 

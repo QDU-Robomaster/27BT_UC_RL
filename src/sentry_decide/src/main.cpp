@@ -161,6 +161,7 @@ public:
     rcfg.radar_lost_ms = ctx_->cfg.radar_lost_ms;
     ros_ports_ = std::make_shared<RosPorts>(this, rcfg);
     ctx_->ports = ros_ports_;
+    ros_ports_->aim_client()->set_min_hold_s(ctx_->cfg.aim_switch_min_hold_s);
     // 区域由决策侧按位姿自算（不再订阅 /current_region），划分文件与 B 共用同一份真源。
     if (ctx_->cfg.geometry_dir.empty())
     {
@@ -266,7 +267,7 @@ public:
         // 所有A网络字段取同一份快照；不同订阅回调先后不能拼接不同A样本。
         obs.hp = state->remain_hp;
         obs.hp_max = std::max(1, static_cast<int>(state->max_hp));
-        obs.shots = state->bullet_17_remain;
+        obs.shots = (state->bullet_17_remain == 65535) ? -1 : static_cast<int>(state->bullet_17_remain);
         obs.coins = state->remaining_gold_coin;
         obs.alive = state->remain_hp > 0;
         obs.phase_remain_s = state->stage_remain_time;
@@ -279,7 +280,10 @@ public:
         t.posture = state->current_state;
         t.strengthened = state->posture_strengthened;
         t.out_of_combat = state->out_of_combat;
-        t.exchangeable = state->team_allowance_left;
+        t.exchangeable =
+            (state->team_allowance_left == 65535) ? -1.0 : static_cast<double>(state->team_allowance_left);
+        t.can_remote_ammo = state->can_remote_ammo ? 1 : 0;
+        t.can_remote_heal = state->can_remote_heal ? 1 : 0;
         t.remote_ammo_times = state->exchanged_bullet_times;
         t.remote_hp_times = state->exchanged_blood_times;
         t.supply_active = state->supply_zone_active;
@@ -298,11 +302,14 @@ public:
             : -1.0;
         t.own_outpost_control = state->outpost_own_control <= 2 ? state->outpost_own_control : -1;
         t.enemy_outpost_control = state->outpost_enemy_control <= 2 ? state->outpost_enemy_control : -1;
-        obs.outposts[0].known = obs.outposts[1].known = true;
-        obs.outposts[0].hp = state->outpost_own_hp;
-        obs.outposts[1].hp = state->outpost_enemy_hp;
-        obs.outposts[0].alive = state->outpost_own_hp > 0;
-        obs.outposts[1].alive = state->outpost_enemy_hp > 0;
+        const bool own_hp_ok = state->outpost_own_hp != 65535;
+        const bool enemy_hp_ok = state->outpost_enemy_hp != 65535;
+        obs.outposts[0].known = own_hp_ok;
+        obs.outposts[1].known = enemy_hp_ok;
+        obs.outposts[0].hp = own_hp_ok ? state->outpost_own_hp : 0;
+        obs.outposts[1].hp = enemy_hp_ok ? state->outpost_enemy_hp : 0;
+        obs.outposts[0].alive = own_hp_ok && state->outpost_own_hp > 0;
+        obs.outposts[1].alive = enemy_hp_ok && state->outpost_enemy_hp > 0;
         obs.outposts[0].control = t.own_outpost_control;
         obs.outposts[1].control = t.enemy_outpost_control;
 
@@ -371,10 +378,12 @@ public:
           opening_destroyed_observed_ = true;
         opening_last_event_ = event;
         opening_event_baseline_known_ = true;
-        if (state->outpost_enemy_hp > 0) {
-          opening_enemy_outpost_seen_alive_ = true;
-        } else if (opening_enemy_outpost_seen_alive_ && state->outpost_enemy_hp == 0) {
-          opening_destroyed_observed_ = true;
+        if (state->outpost_enemy_hp != 65535) {
+          if (state->outpost_enemy_hp > 0) {
+            opening_enemy_outpost_seen_alive_ = true;
+          } else if (opening_enemy_outpost_seen_alive_ && state->outpost_enemy_hp == 0) {
+            opening_destroyed_observed_ = true;
+          }
         }
       } else {
         obs.tactical.has_injury_damage = false;
@@ -444,7 +453,10 @@ public:
     ctx_->referee_permitted = [referee, this](const Decision& d) {
       if (!d.ammo_mode && !d.heal_mode && !d.posture_action) return true;
       const auto state = referee->state();
-      if (!state || !state->referee_alive || state->game_progress != 4 || referee->busy()) return false;
+      if (!state || !state->referee_alive || state->game_progress != 4) return false;
+      if (d.ammo_mode && referee->ammo_busy()) return false;
+      if (d.heal_mode && referee->hp_busy()) return false;
+      if (d.posture_action && referee->posture_busy()) return false;
       if (d.ammo_mode == 1 && !state->can_remote_ammo) return false;
       if (d.heal_mode && !state->can_remote_heal) return false;
       if (d.ammo_mode == 1 && state->exchanged_bullet_times == 65535) return false;
@@ -459,7 +471,8 @@ public:
       const int ammo_cost = d.ammo_mode == 1 ? 150 : ammo;
       const int hp_cost = d.heal_mode ? 50 + static_cast<int>(std::ceil(
           std::clamp(420.0-state->stage_remain_time, 0.0, 420.0)/60.0*20.0)) : 0;
-      if (ammo > state->team_allowance_left || ammo_cost+hp_cost > state->remaining_gold_coin) return false;
+      if ((ammo > 0 && (state->team_allowance_left == 65535 || ammo > state->team_allowance_left)) ||
+          ammo_cost + hp_cost > state->remaining_gold_coin) return false;
       return true;
     };
     ctx_->submit_referee = [referee, this](const Decision& d) {
@@ -537,7 +550,7 @@ public:
             return;
           }
           // 未来序号不能污染单调缓存，否则后续真实动作会一直被当成重放。
-          if (decision->obs_seq > ctx_->seq || decision->obs_seq <= ctx_->rl_min_seq ||
+          if (decision->obs_seq > ctx_->seq.load() || decision->obs_seq <= ctx_->rl_min_seq ||
               decision->obs_seq <= ctx_->rl.obs_seq) return;
           ctx_->rl = *decision;
           ctx_->rl_valid = true;
@@ -582,6 +595,40 @@ private:
     try
     {
       const uint64_t aim_calls_before = ros_ports_->aim_set_count();
+      // 目标切换防抖：每帧喂两个零延迟打破信号（当前目标 Q91 禁火 / <4m 更近贴脸威胁）。
+      // 三级撤火/自动防御/keep_fire==false 由下方直接下发停火或 type==0 意图，天然不走防抖。
+      {
+        const Observation obs0 = decision_host_->decision_blackboard()->get<Observation>("obs");
+        const auto cur0 = ros_ports_->aim_client()->current_command();
+        bool q91 = false, closer = false;
+        if (cur0 && cur0->target_type == 1)
+        {
+          double cur_dist = 1e9;
+          for (const auto& e : obs0.enemies)
+          {
+            if (e.id != static_cast<int>(cur0->target_id) || e.type == 6) continue;
+            q91 = is_target_q91_blocked(e, obs0, ctx_->cfg);
+            // e.rel 的系由 enemy_rel_frame 决定（部署=1，雷达直接给世界系），
+            // 必须先换算再减 obs0.pos 才是相对哨兵的距离，不能直接 hypot(rel)。
+            if (e.known && obs0.pose_valid && std::isfinite(e.rel.x) && std::isfinite(e.rel.y))
+            {
+              const Vec2 w = enemy_world_pos(obs0, ctx_->cfg, e.rel);
+              cur_dist = std::hypot(w.x - obs0.pos.x, w.y - obs0.pos.y);
+            }
+            break;
+          }
+          for (const auto& e : obs0.enemies)
+          {
+            if (!obs0.pose_valid) break;   // 定位无效时距离不可信，不触发贴脸破例
+            if (!e.known || e.type == 6 || (e.alive_known && !e.alive)) continue;
+            if (!std::isfinite(e.rel.x) || !std::isfinite(e.rel.y)) continue;
+            const Vec2 w = enemy_world_pos(obs0, ctx_->cfg, e.rel);
+            const double d = std::hypot(w.x - obs0.pos.x, w.y - obs0.pos.y);
+            if (d < 4.0 && d < cur_dist && !is_target_q91_blocked(e, obs0, ctx_->cfg)) { closer = true; break; }
+          }
+        }
+        ros_ports_->aim_client()->set_break_context(q91, closer);
+      }
       tree_.tickOnce();                 // 驱动行为树跑一步
       const double now_s = ctx_->ports->now_s();
       const auto ref = ros_ports_->referee();
@@ -832,11 +879,14 @@ private:
       return result + "]}";
     };
     std::string rl_json = "null";  // 没收到过 RL 决策时写成 null，便于事后过滤
+    std::string rl_reason;
     bool fresh = false;            // RL 决策是否新鲜（未过期且对得上观测序号）
     int64_t rl_obs_seq = -1;
+    const uint32_t cur_seq = ctx_->seq.load();
     {
       std::lock_guard<std::mutex> lock(ctx_->rl_mtx);  // RL 由 ROS 线程写，读要加锁
-      const int delta = static_cast<int>(ctx_->seq) - static_cast<int>(ctx_->rl.obs_seq);
+      rl_reason = ctx_->rl_reason;
+      const int64_t delta = static_cast<int64_t>(cur_seq) - static_cast<int64_t>(ctx_->rl.obs_seq);
       // 新鲜度同时受接收年龄、按时限推导的序号差及恢复状态约束。
       fresh = ctx_->rl_valid && (now_s - ctx_->rl_rx_s) * 1000.0 < ctx_->cfg.rl_timeout_ms &&
               delta >= 0 && delta <= ctx_->max_rl_seq_lag;
@@ -846,7 +896,7 @@ private:
     std::string obs_vals;
     obs_vals.reserve(1024);  // v6 的 103 个数字，先留够空间少几次扩容
     // 比赛尚未产生首帧观测时维持原日志语义：obs 为空数组。
-    if (ctx_->seq != 0) for (const auto& v : observation_wire(observation))
+    if (cur_seq != 0) for (const auto& v : observation_wire(observation))
     {
       char b[40];
       std::snprintf(b, sizeof(b), "%.17g,", v);
@@ -856,10 +906,10 @@ private:
     // 一行记录时间、原始RL、合法性检查结果与观测掩码。
     std::ostringstream trace;
     trace.precision(17);
-    trace << "{\"t\":" << now_s << ",\"seq\":" << ctx_->seq
+    trace << "{\"t\":" << now_s << ",\"seq\":" << cur_seq
              << ",\"source\":" << raw.source << ",\"rl_fresh\":" << (fresh ? 1 : 0)
              << ",\"rl_obs_seq\":" << rl_obs_seq
-             << ",\"rl_reason\":\"" << ctx_->rl_reason << "\""
+             << ",\"rl_reason\":\"" << rl_reason << "\""
              << ",\"rl\":" << rl_json
              << ",\"raw\":" << dec(raw)
              << ",\"safe\":" << dec(safe)

@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "sentry_decide/nav_degrade_guard.hpp"
+
 namespace sentry_decide
 {
 
@@ -345,6 +347,7 @@ struct Config
   double radar_lost_ms = 1000.0;   // 雷达超这么久没更新 → 判"丢失"（kRadarLost），单位 ms
   double switch_dwell_s = 2.0;     // 换点最小驻留
   int switch_confirm_frames = 3;   // 换点需连续一致帧数
+  double aim_switch_min_hold_s = 0.35;  // 指定敌车目标互跳防抖最小保持（s），安全打破零延迟
 
   // RL 自动弃用（比赛中无人切换，靠系统自己兜）
   int rl_reject_limit = 25;        // 不同观测序号的连续非法 RL 请求数
@@ -384,6 +387,7 @@ struct Config
   // 轨迹估计器、交战自转与 Q91 对方补给/装配禁火区域（决策系）
   TrackEstimatorConfig track_estimator;
   CombatSpinConfig combat_spin;
+  NavDegradeConfig nav_degrade;
   Rect2D enemy_supply_zone{24.49, 28.00, 11.805, 15.00};
   Rect2D enemy_assembly_zone{14.08, 15.36, 6.14, 7.42};
 };
@@ -435,6 +439,8 @@ struct TacticalState
   std::array<bool, 3> mate_position_known{};  // 重装、3号、4号分别有效
   bool mates_known = false;
   bool purchase_busy = false;
+  int can_remote_ammo = -1;  // -1 未知 / 0 不可用 / 1 可用
+  int can_remote_heal = -1;  // -1 未知 / 0 不可用 / 1 可用
   int faction = 0;  // 0 unknown / 1 red / 2 blue
   uint32_t injury_total_damage = 0;
   bool has_injury_damage = false;

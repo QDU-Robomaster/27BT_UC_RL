@@ -43,6 +43,7 @@ public:
   float update(const CombatSpinInput& in, const CombatSpinConfig& cfg);
   SpinState state() const { return state_; }
   int direction() const { return dir_; }
+  bool last_hit_detected() const { return last_hit_detected_; }
 
 private:
   void clear_timers();
@@ -55,6 +56,7 @@ private:
   uint32_t last_injury_ = 0;
   bool has_last_injury_ = false;
   int last_hp_ = 0;
+  bool last_hit_detected_ = false;
   double under_fire_until_s_ = -1.0;
   double engaged_until_s_ = -1.0;
   double last_flip_s_ = -1.0;

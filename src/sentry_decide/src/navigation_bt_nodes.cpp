@@ -165,6 +165,7 @@ class SelectOperatorTarget : public BT::SyncActionNode
     }
     // 决策请求保留，人工任务释放后重新执行最新请求。
     if (c.decision_active) c.goal_pending = true;
+    if (ex.nav_sent || ex.tunnel.active) c.io->cancel_navigation();
     ex.tunnel = {};
     ex.have_target = true;
     ex.operator_target = true;
@@ -250,6 +251,7 @@ class SelectDecisionTarget : public BT::SyncActionNode
       }
       if (!same)
       {
+        if (ex.nav_sent || ex.tunnel.active) c.io->cancel_navigation();
         ex.have_target = true;
         ex.operator_target = false;
         ex.target_point = c.goal_point;
@@ -274,6 +276,7 @@ class SelectDecisionTarget : public BT::SyncActionNode
     {
       const PointDef* p = find_point_def(c.cfg, stage);
       if (p == nullptr) return Status::FAILURE;
+      if (ex.nav_sent) c.io->cancel_navigation();
       ex.stage_point = stage;
       ex.stage_field = p->pos;
       ex.stage_region = p->region;
@@ -372,8 +375,19 @@ class PrepareTunnel : public BT::SyncActionNode
     auto& c = *ctx_;
     auto& ex = c.ex;
     auto& t = ex.tunnel;
-    if (t.active) return Status::SUCCESS;
     const int stage_region = ex.stage_region >= 0 ? ex.stage_region : ex.target_region;
+    if (t.active)
+    {
+      if (!t.entry_arrived && stage_region >= 0 && c.current_region == stage_region)
+      {
+        c.io->cancel_navigation();
+        t = {};
+        ex.nav_sent = false;
+        ex.purpose = 0;
+        return Status::FAILURE;
+      }
+      return Status::SUCCESS;
+    }
     if (!ex.have_target || stage_region < 0) return Status::FAILURE;
 
     if (!c.in.pose_valid) return Status::FAILURE;
@@ -392,7 +406,6 @@ class PrepareTunnel : public BT::SyncActionNode
     t.entry_side = side;
     t.entry = def.align[side];
     t.exit = def.align[1 - side];
-    t.center = def.center;
     t.exit_region = def.align_region[1 - side];
     ex.nav_sent = false;
     ex.purpose = 0;
@@ -550,7 +563,7 @@ class RequestUnfold : public BT::StatefulActionNode
   std::shared_ptr<NavContext> ctx_;
 };
 
-// 穿洞：一次提交 [洞中心, 对侧对正点]，中途不停。
+// 穿洞：只提交出侧对正点（兼容 easynav_nav2_bridge，不再下发洞中心）。
 class TraverseTunnel : public BT::StatefulActionNode
 {
  public:
@@ -570,11 +583,7 @@ class TraverseTunnel : public BT::StatefulActionNode
     if (t.exit_reached) return Status::SUCCESS;
     if (c.ex.purpose != 3 || !c.ex.nav_sent)
     {
-      // 洞中心是 Nav2 的途经点：到了不停车，直接接着去对侧对正点。
-      std::vector<Vec2> poses;
-      if (t.center.x != 0.0 || t.center.y != 0.0) poses.push_back(t.center);
-      poses.push_back(t.exit);
-      ctx_->io->submit_through_poses(poses);
+      ctx_->io->submit_to_pose(t.exit);
       c.ex.purpose = 3;
       c.ex.nav_sent = true;
       t.crossing_started = true;

@@ -89,6 +89,24 @@ bool RefereeClient::busy() const
   return false;
 }
 
+bool RefereeClient::ammo_busy() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_[0].has_value();
+}
+
+bool RefereeClient::hp_busy() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_[1].has_value();
+}
+
+bool RefereeClient::posture_busy() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_[2].has_value();
+}
+
 bool RefereeClient::waiting() const
 {
   std::lock_guard<std::mutex> lock(mutex_);

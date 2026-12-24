@@ -48,29 +48,29 @@ int main() {
     opening.tick(p,arrival,1,100);
     check(p.submitted_target==100 && !opening.near_reached,"恢复抢占不推进近洞到位事实");
     p.goal=kGoalSuccess;opening.tick(p,arrival,1,100);
-    check(!opening.near_reached,"恢复到点成功不是136成功");
+    check(!opening.near_reached,"恢复到点成功不是110成功");
     opening.tick(p,arrival,1);
-    check(p.submitted_target==136,"恢复完成继续开局而非自由RL");
+    check(p.submitted_target==110,"恢复完成继续开局而非自由RL");
   }
   {
     DebugPorts p; BusinessArrival arrival; FixedOpeningNavigation opening;
-    p.goal = kGoalSuccess; // 旧成功不属于136，不能跳过第一段。
+    p.goal = kGoalSuccess; // 旧成功不属于110，不能跳过第一段。
     opening.tick(p,arrival,1);
-    check(p.submitted_target==136 && !opening.near_reached,"开局先发136，旧成功不推进");
+    check(p.submitted_target==110 && !opening.near_reached,"开局先发110，旧成功不推进");
     opening.tick(p,arrival,1);
-    check(p.goal_count==1,"136在途不重发");
+    check(p.goal_count==1,"110在途不重发");
     p.phase=kNavPhaseOperator;p.goal=kGoalSuccess;
     opening.tick(p,arrival,1);
     p.phase=kNavPhaseIdle;
     opening.tick(p,arrival,1);
-    check(!opening.near_reached,"人工任务成功不能推进136");
+    check(!opening.near_reached,"人工任务成功不能推进110");
     p.goal=kGoalRunning;opening.tick(p,arrival,1);
     p.goal=kGoalSuccess;opening.tick(p,arrival,1);
-    check(opening.near_reached && p.submitted_target==153,"136本次到达才发送153");
+    check(opening.near_reached && p.submitted_target==153,"110本次到达才发送153");
     p.goal=kGoalSuccess;opening.tick(p,arrival,1);
     check(p.goal_count==2,"153到达保持，不自动开放RL");
     arrival.clear();opening.tick(p,arrival,2);
-    check(!opening.near_reached && p.submitted_target==136,"新局重走136");
+    check(!opening.near_reached && p.submitted_target==110,"新局重走110");
   }
   {
     DebugPorts p;BusinessArrival arrival;Observation o;Config cfg;PlanState plan;
@@ -116,7 +116,7 @@ int main() {
   check(ports->goal_count==before && ports->cancel_count==0 && !ports->last_aim_fire && a_requests==0,
         "no model must produce no replacement, cancellation or purchases");
   check(bb->get<Decision>("executed").source==kSrcPaused,"missing RL is explicitly paused");
-  auto action=parse_rl_action({1,1,13,0,0,0,0,0,7,4,8,8,7,8,0,0,0,0});
+  auto action=parse_rl_action({1,1,12,0,0,0,0,0,7,4,8,8,7,8,0,0,0,0});
   check(action.has_value(),"full route parses including duplicate waypoints");
   ctx->rl=*action;ctx->rl_valid=true;ctx->rl_rx_s=ports->time_s;
   tree.tickOnce();
@@ -166,7 +166,7 @@ int main() {
   check(local_ammo_at_point(100,2,2) && local_ammo_at_point(210,2,2),"supply and own base support local ammo");
   check(local_ammo_at_point(201,0,2) && local_ammo_at_point(203,2,0),"fully controlled outpost business points support local ammo");
   check(!local_ammo_at_point(201,1,0) && !local_ammo_at_point(203,0,2),"outpost arrival alone does not prove control");
-  check(!local_ammo_at_point(109,0,0) && !local_ammo_at_point(114,0,0),"attack points are not business occupancy");
+  check(!local_ammo_at_point(30,0,0) && !local_ammo_at_point(114,0,0),"attack points are not business occupancy");
   // No legacy behavior can be selected in a reloaded decision tree.
   for (const auto* name : {"ChooseDecision","FallbackDecision","ReadRuleSense","SelectPhase",
                            "SelectSide","UpdateRuleHome","SelectRuleTask","Standby"})
@@ -175,8 +175,8 @@ int main() {
   check(BT::writeTreeNodesModelXML(f,false).find("ReadRlDecision")!=std::string::npos,
         "exported editor model describes actual pure RL nodes");
   for(auto wire : {std::vector<int32_t>(13,0),
-                  std::vector<int32_t>{1,1,13,2,0,0,0,1,-1,0,0,0,0,0,0,0,0,0},
-                  std::vector<int32_t>{1,1,13,0,0,0,0,1,-1,0,8,0,0,0,0,0,0,0}})
+                  std::vector<int32_t>{1,1,12,2,0,0,0,1,-1,0,0,0,0,0,0,0,0,0},
+                  std::vector<int32_t>{1,1,12,0,0,0,0,1,-1,0,8,0,0,0,0,0,0,0}})
     check(!parse_rl_action(wire),"legacy, invalid conditional and noncanonical padded actions rejected");
   std::cout << "PASS: pure RL, full routes, pause, invalid actions, operator control, sequence dedup and retired nodes\n";
  } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}

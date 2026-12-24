@@ -131,6 +131,12 @@ public:
   virtual GoalState nav_state() = 0;
   // B 反馈的执行阶段，取值见 NavPhase；未收到反馈时为 kNavPhaseIdle。
   virtual int nav_phase() = 0;
+  // B 上报的 /navigate_to_pose 服务端在线提示（仅作辅助，不替代位姿停滞检测）。
+  virtual bool nav_ready() { return true; }
+  // /navigation_executor/phase 本地接收年龄（秒）。
+  virtual double nav_phase_age_s() { return 0.0; }
+  // /sentry_pose 本地接收年龄（秒）。
+  virtual double pose_age_s() { return 0.0; }
 
   // 读当前底盘位姿。
   // 参数：无

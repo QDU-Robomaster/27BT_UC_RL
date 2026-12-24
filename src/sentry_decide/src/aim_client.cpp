@@ -25,8 +25,11 @@ AimClient::AimClient(rclcpp::Node& node)
 bool AimClient::submit(int target_type, int target_id, bool fire, bool free_fire)
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!command_ || command_->target_type != target_type || command_->target_id != target_id ||
-      command_->fire != fire || command_->free_fire != free_fire)
+  const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const bool commit = gate_.accept(target_type, target_id, fire, free_fire, now_s);
+  const bool content_changed = !command_ || command_->target_type != target_type ||
+      command_->target_id != target_id || command_->fire != fire || command_->free_fire != free_fire;
+  if (commit && content_changed)
   {
     Command command;
     command.request_id = next_request_id.fetch_add(1);
@@ -43,6 +46,19 @@ bool AimClient::submit(int target_type, int target_id, bool fire, bool free_fire
   submitted_ = true;
   last_sent_ = std::chrono::steady_clock::now();
   return true;
+}
+
+void AimClient::set_min_hold_s(double v)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  gate_.min_hold_s = v;
+}
+
+void AimClient::set_break_context(bool q91_blocked, bool closer_threat)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  gate_.break_q91 = q91_blocked;
+  gate_.break_closer = closer_threat;
 }
 
 bool AimClient::republish_pending()

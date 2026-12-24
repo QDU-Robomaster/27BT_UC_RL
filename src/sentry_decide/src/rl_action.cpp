@@ -3,7 +3,7 @@
 namespace sentry_decide {
 std::optional<Decision> parse_rl_action(const std::vector<int32_t>& w)
 {
-  if (w.size() != 18 || w[0] != 1 || w[1] <= 0 || w[2] < 1 || w[2] > 13 ||
+  if (w.size() != 18 || w[0] != 1 || w[1] <= 0 || w[2] < 1 || w[2] > 12 ||
       w[3] < 0 || w[3] > 2 || w[5] < 0 || w[5] > 1 || w[6] < 0 || w[6] > 6 ||
       w[7] < 0 || w[7] > 1 || w[9] < 0 || w[9] > 4 ||
       w[14] < 0 || w[14] > 2 || w[15] < 0 || w[15] > 65535 ||

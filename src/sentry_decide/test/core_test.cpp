@@ -8,6 +8,7 @@
 
 #include "sentry_decide/bt_nodes.hpp"
 #include "sentry_decide/core.hpp"
+#include "sentry_decide/aim_debounce.hpp"
 
 using namespace sentry_decide;
 
@@ -148,8 +149,8 @@ int main()
         qobs.enemies[1].id = 3; qobs.enemies[1].type = 3; qobs.enemies[1].known = true; qobs.enemies[1].visible = true;
         qobs.enemies[1].rel = Vec2{25.0, 13.0}; qobs.enemies[1].major_status = -1;  // 非重装在补给区且未知 -> 不禁止
         const Mask qm = build_mask(qobs, qcfg, plan);
-        check(qm.allowed_targets == std::vector<int>{3} && !qm.allow_free_fire,
-              "Q91: non-heavy unknown allowed; non-empty targets disables free_fire");
+        check(qm.allowed_targets == std::vector<int>{3} && qm.allow_free_fire,
+              "Q91: non-heavy unknown allowed; free_fire stays enabled with targets");
       }
 
       const Mask with_fold = build_mask(obs, make_cfg(true), plan);
@@ -344,6 +345,32 @@ int main()
       const Observation confirmed = build_observation(*ports, c, plan, 2, 220.05);
       check(confirmed.region == kMid && plan.current_region == kMid,
             "region: confirmed exit survives stale goal and nearby point");
+      ++count;
+    }
+
+    // 29) 目标切换防抖：有效目标互跳拖延，安全打破零延迟
+    {
+      AimDebounceGate g;
+      g.min_hold_s = 0.35;
+      check(g.accept(1, 3, true, false, 0.0), "debounce: first target commits");
+      check(!g.accept(1, 4, true, false, 0.10), "debounce: valid->valid switch held within min_hold");
+      check(!g.accept(1, 4, true, false, 0.30), "debounce: still held at 0.30s");
+      check(g.accept(1, 4, true, false, 0.40), "debounce: commits after min_hold elapsed");
+      check(g.accept(0, 0, false, false, 0.41), "debounce: stop-fire bypasses hold");
+      check(g.accept(1, 5, true, false, 0.42), "debounce: fire rising edge commits immediately");
+      check(!g.accept(1, 6, true, false, 0.43), "debounce: setup hold before Q91 break");
+      g.break_q91 = true;
+      check(g.accept(1, 6, true, false, 0.44), "debounce: Q91 break commits immediately");
+      g.break_q91 = false;
+      check(!g.accept(1, 7, true, false, 0.45), "debounce: setup hold before closer break");
+      g.break_closer = true;
+      check(g.accept(1, 7, true, false, 0.46), "debounce: closer-threat break commits immediately");
+      g.break_closer = false;
+      check(g.accept(0, 0, true, true, 0.47), "debounce: free_fire intent not debounced");
+      check(g.accept(2, 1, true, false, 0.48), "debounce: outpost target not debounced");
+      g.min_hold_s = 0.0;
+      check(g.accept(1, 3, true, false, 0.49), "debounce: disabled commits immediately");
+      check(g.accept(1, 4, true, false, 0.49), "debounce: disabled switch immediate");
       ++count;
     }
 

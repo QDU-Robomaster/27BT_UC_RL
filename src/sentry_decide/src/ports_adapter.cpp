@@ -15,6 +15,7 @@
 // 多数端口仍用临时的标准消息；雷达端口改用带类型的快照消息。
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
 #include <std_msgs/msg/int32_multi_array.hpp>
@@ -141,7 +142,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         std::lock_guard<std::mutex> lock(mtx_);
         note_rx_locked("nav_phase");
         nav_phase_ = m->data;
-        if (m->data == kNavPhaseOperator && nav_state_ == kGoalSuccess)
+        if ((m->data == kNavPhaseOperator || m->data == kNavPhaseTunnel) &&
+            nav_state_ == kGoalSuccess)
         {
           // 已到点的决策目标被操作手拉走后，清去重以允许释放后重新提交同一目标归位。
           nav_has_goal_ = false;
@@ -151,6 +153,13 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
           nav_state_ = kGoalIdle;
           ++nav_gen_;
         }
+      }));
+
+  // 订阅 B 的 /navigate_to_pose 服务端在线辅助标志（未收到时默认 true）。
+  subscriptions_.push_back(node_->create_subscription<std_msgs::msg::Bool>(
+      cfg_.nav_ready_topic, 10, [this](std_msgs::msg::Bool::SharedPtr m) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        nav_ready_ = m->data;
       }));
 
   // 订阅里程计。m — Odometry 消息，只取 pose.pose 里的位置和姿态。
@@ -214,7 +223,7 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         ref_.game_progress = m->game_progress;
         ref_.hp = m->remain_hp;
         ref_.hp_max = m->max_hp;
-        ref_.shots = m->bullet_17_remain;
+        ref_.shots = (m->bullet_17_remain == 65535) ? -1 : static_cast<int>(m->bullet_17_remain);
         ref_.coins = m->remaining_gold_coin;
         ref_.own_outpost_hp = m->outpost_own_hp;  // A已转换为己方语义
         ref_.outpost_state = m->outpost_own_control;
@@ -259,7 +268,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
         sentry_info_.remote_allowance_exchange_times = m->exchanged_bullet_times;
         sentry_info_.remote_hp_exchange_times = m->exchanged_blood_times;
         sentry_info_.out_of_combat = m->out_of_combat;
-        sentry_info_.team_allowance_exchangeable = m->team_allowance_left;
+        sentry_info_.team_allowance_exchangeable =
+            (m->team_allowance_left == 65535) ? -1 : static_cast<int>(m->team_allowance_left);
         sentry_info_.posture = m->current_state;
         sentry_info_.posture_strengthened = m->posture_strengthened;
         sentry_info_.attack_pose_remain_s = m->attack_pose_remain_s;
@@ -276,8 +286,8 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
 
         // 前哨 HP 和专属机制计时；新版三态控制不能冒充旧四态状态。
         outpost_status_ = {};
-        outpost_status_.outpost_own_hp_valid = alive;
-        outpost_status_.outpost_enemy_hp_valid = alive;
+        outpost_status_.outpost_own_hp_valid = alive && (m->outpost_own_hp != 65535);
+        outpost_status_.outpost_enemy_hp_valid = alive && (m->outpost_enemy_hp != 65535);
         outpost_status_.outpost_own_hp = m->outpost_own_hp;
         outpost_status_.outpost_enemy_hp = m->outpost_enemy_hp;
         // 旧观察接口只在机制生效时暴露计时；源年龄已删除，只计本地接收年龄。
@@ -397,6 +407,9 @@ RosPorts::RosPorts(rclcpp::Node* node, const RosPortsConfig& cfg) : node_(node),
 // 再提交新目标。B 未就绪时本提交保持待发状态，下一次调用重试。
 void RosPorts::nav_submit(int target_point_id, const std::vector<int>& route_point_ids)
 {
+  static constexpr auto kNavRetryBackoff = std::chrono::milliseconds(2000);
+  static constexpr auto kNavHandshakeTimeout = std::chrono::milliseconds(3000);
+  const auto now = std::chrono::steady_clock::now();
   std::shared_ptr<NavHandle> old;
   uint64_t gen = 0;
   bool need_send = false;
@@ -412,10 +425,27 @@ void RosPorts::nav_submit(int target_point_id, const std::vector<int>& route_poi
       nav_sent_ = false;
       nav_target_ = target_point_id;
       nav_route_ = route_point_ids;
+      nav_retry_target_ = -1;
+      nav_retry_route_.clear();
+      nav_retry_after_ = {};
       nav_state_ = kGoalRunning;
       ++nav_gen_;
     }
-    need_send = nav_has_goal_ && !nav_sent_;
+    else if (nav_has_goal_ && nav_sent_ && !nav_handle_ && nav_state_ == kGoalRunning &&
+             (now - nav_send_tp_) >= kNavHandshakeTimeout)
+    {
+      // goal_response 长时间未返回：推进代数并清已发标记，允许退避后重发。
+      ++nav_gen_;
+      nav_sent_ = false;
+      nav_retry_target_ = target_point_id;
+      nav_retry_route_ = route_point_ids;
+      nav_retry_after_ = now + kNavRetryBackoff;
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 3000,
+                           "B 导航目标 %d 握手超时，退避后重发", target_point_id);
+    }
+    const bool in_backoff = (target_point_id == nav_retry_target_ &&
+                             route_point_ids == nav_retry_route_ && now < nav_retry_after_);
+    need_send = nav_has_goal_ && !nav_sent_ && !in_backoff;
     gen = nav_gen_;
   }
   if (old) nav_client_->async_cancel_goal(old);
@@ -425,44 +455,61 @@ void RosPorts::nav_submit(int target_point_id, const std::vector<int>& route_poi
   goal.target_point_id = target_point_id;
   goal.route_point_ids.assign(route_point_ids.begin(), route_point_ids.end());
   rclcpp_action::Client<NavigationTarget>::SendGoalOptions options;
-  options.goal_response_callback = [this, gen, target_point_id](std::shared_ptr<NavHandle> handle) {
-    std::shared_ptr<NavHandle> stale;
-    {
-      std::lock_guard<std::mutex> lock(mtx_);
-      if (gen != nav_gen_)
-      {
-        stale = handle;  // 已被换掉的旧提交迟到：取消它，不覆盖当前目标
-      }
-      else if (!handle)
-      {
-        // 被 B 在接受阶段拒绝：点 ID 不在点表里，属于配置或调用方错误。不重发。
-        nav_state_ = kGoalIdle;
-      }
-      else
-      {
-        nav_handle_ = handle;
-      }
-    }
-    if (stale) nav_client_->async_cancel_goal(stale);
-    if (!handle)
-      RCLCPP_ERROR(node_->get_logger(), "B 拒绝了导航目标 %d（点 ID 不在点表里？）", target_point_id);
-  };
-  options.result_callback = [this, gen](const NavHandle::WrappedResult& result) {
+  options.goal_response_callback =
+      [this, gen, target_point_id, route_point_ids](std::shared_ptr<NavHandle> handle) {
+        std::shared_ptr<NavHandle> stale;
+        {
+          std::lock_guard<std::mutex> lock(mtx_);
+          if (gen != nav_gen_)
+          {
+            stale = handle;  // 已被换掉的旧提交迟到：取消它，不覆盖当前目标
+          }
+          else if (!handle)
+          {
+            // 被 B 拒绝（可能是重启期/瞬态异常）：清 nav_sent_ 并退避重发，防止永久卡死。
+            nav_state_ = kGoalIdle;
+            nav_sent_ = false;
+            nav_retry_target_ = target_point_id;
+            nav_retry_route_ = route_point_ids;
+            nav_retry_after_ = std::chrono::steady_clock::now() + kNavRetryBackoff;
+          }
+          else
+          {
+            nav_handle_ = handle;
+          }
+        }
+        if (stale) nav_client_->async_cancel_goal(stale);
+        if (!handle)
+          RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 3000,
+                                "B 拒绝了导航目标 %d，退避后重试", target_point_id);
+      };
+  options.result_callback =
+      [this, gen, target_point_id, route_point_ids](const NavHandle::WrappedResult& result) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (gen != nav_gen_) return;  // 旧提交的迟到结果
+        nav_handle_.reset();
+        if (result.code == rclcpp_action::ResultCode::SUCCEEDED)
+          nav_state_ = kGoalSuccess;
+        else
+        {
+          nav_state_ = kGoalIdle;
+          nav_sent_ = false;  // 非本方取消的终止：清已发标记并退避，防止 20 Hz 抖动重发
+          nav_retry_target_ = target_point_id;
+          nav_retry_route_ = route_point_ids;
+          nav_retry_after_ = std::chrono::steady_clock::now() + kNavRetryBackoff;
+        }
+      };
+  {
     std::lock_guard<std::mutex> lock(mtx_);
-    if (gen != nav_gen_) return;  // 旧提交的迟到结果
-    nav_handle_.reset();
-    if (result.code == rclcpp_action::ResultCode::SUCCEEDED)
-      nav_state_ = kGoalSuccess;
-    else
-    {
-      nav_state_ = kGoalIdle;
-      nav_sent_ = false;  // 非本方取消的终止：清 running 状态，下一次调用重新提交
-    }
-  };
+    if (gen != nav_gen_) return;
+    nav_send_tp_ = now;
+    nav_retry_target_ = -1;
+    nav_retry_route_.clear();
+    nav_retry_after_ = {};
+    nav_sent_ = true;
+  }
   nav_client_->async_send_goal(goal, options);
   note_tx("nav_target");
-  std::lock_guard<std::mutex> lock(mtx_);
-  if (gen == nav_gen_) nav_sent_ = true;
 }
 
 // 取消自己提交的目标。B 自己决定后续，不发停车。
@@ -478,6 +525,9 @@ void RosPorts::nav_clear()
     nav_sent_ = false;
     nav_target_ = -1;
     nav_route_.clear();
+    nav_retry_target_ = -1;
+    nav_retry_route_.clear();
+    nav_retry_after_ = {};
     nav_state_ = kGoalIdle;
     ++nav_gen_;  // 之后到达的旧回调一律丢弃
   }
@@ -494,6 +544,24 @@ int RosPorts::nav_phase()
 {
   std::lock_guard<std::mutex> lock(mtx_);
   return nav_phase_;
+}
+
+bool RosPorts::nav_ready()
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return nav_ready_;
+}
+
+double RosPorts::nav_phase_age_s()
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return input_age_locked("nav_phase") / 1000.0;
+}
+
+double RosPorts::pose_age_s()
+{
+  std::lock_guard<std::mutex> lock(mtx_);
+  return input_age_locked("odom") / 1000.0;
 }
 
 // 读底盘位姿（odom 回调刷进来的最新值）。
@@ -785,7 +853,7 @@ TacticalState RosPorts::tactical_state()
   std::lock_guard<std::mutex> lock(mtx_);
   TacticalState t;
   t.faction = cfg_.own_faction;
-  t.purchase_busy = referee_client_->busy();
+  t.purchase_busy = referee_client_->ammo_busy() || referee_client_->hp_busy();
   if (guard_enabled_ && sim_source_seen_) return t;
   const auto fresh = [&](const char* name) { return input_age_locked(name) <= cfg_.ref_stale_ms; };
   const auto control_code = [](std::uint8_t value) {
@@ -839,6 +907,11 @@ TacticalState RosPorts::tactical_state()
     t.exchangeable = sentry_info_.team_allowance_exchangeable;
     t.remote_ammo_times = sentry_info_.remote_allowance_exchange_times;
     t.remote_hp_times = sentry_info_.remote_hp_exchange_times;
+    if (latest_referee_state_)
+    {
+      t.can_remote_ammo = latest_referee_state_->can_remote_ammo ? 1 : 0;
+      t.can_remote_heal = latest_referee_state_->can_remote_heal ? 1 : 0;
+    }
     const bool strong = sentry_info_.posture_strengthened;
     if (t.posture == 1) t.posture_remain_s = strong ? sentry_info_.strengthened_attack_remain_s : sentry_info_.attack_pose_remain_s;
     if (t.posture == 2) t.posture_remain_s = strong ? sentry_info_.strengthened_defence_remain_s : sentry_info_.defence_pose_remain_s;

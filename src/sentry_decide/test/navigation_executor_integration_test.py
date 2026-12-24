@@ -13,15 +13,15 @@ import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse
 from rclpy.task import Future
 from action_msgs.msg import GoalStatus
-from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
+from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import Odometry
-from std_msgs.msg import UInt8
+from std_msgs.msg import Bool, UInt8
 from rm2027_interfaces.action import NavigationTarget
 from rm2027_interfaces.msg import RefereeState
 
 rclpy.init()
 node=rclpy.create_node('b_contract_test')
-records=[]; folds=[]; modes=[]; phases=[]; feedback=[]
+records=[]; folds=[]; modes=[]; phases=[]; feedback=[]; nav_readies=[]
 ref=RefereeState(); ref.referee_alive=True; ref.game_progress=4
 odom=Odometry(); odom.header.frame_id='map'; odom.pose.pose.orientation.w=1.
 odom.pose.pose.position.x=3.; odom.pose.pose.position.y=3.
@@ -34,20 +34,24 @@ modepub=node.create_publisher(UInt8,'/chassis_mode',10)
 node.create_subscription(UInt8,'/chassis_mode_cmd',lambda m:modes.append(m.data),10)
 node.create_subscription(UInt8,'/fold_cmd',lambda m:folds.append(m.data),10)
 node.create_subscription(UInt8,'/navigation_executor/phase',lambda m:phases.append(m.data),10)
+node.create_subscription(Bool,'/navigation_executor/nav_ready',lambda m:nav_readies.append(m.data),10)
+abort_next = False
 async def execute_nav(h,kind,result_type):
+    global abort_next
     f=Future(); records.append((kind,h,f))
     await f
     if h.is_cancel_requested: h.canceled()
+    elif abort_next:
+        abort_next = False
+        h.abort()
     else: h.succeed()
     return result_type()
 async def execute_pose(h): return await execute_nav(h,'pose',NavigateToPose.Result)
-async def execute_through(h): return await execute_nav(h,'through',NavigateThroughPoses.Result)
 def cancel_nav(h):
     for _,handle,f in records:
         if handle.goal_id==h.goal_id and not f.done(): f.set_result(True)
     return CancelResponse.ACCEPT
-servers=[ActionServer(node,NavigateToPose,'/navigate_to_pose',execute_pose,cancel_callback=cancel_nav),
-         ActionServer(node,NavigateThroughPoses,'/navigate_through_poses',execute_through,cancel_callback=cancel_nav)]
+servers=[ActionServer(node,NavigateToPose,'/navigate_to_pose',execute_pose,cancel_callback=cancel_nav)]
 client=ActionClient(node,NavigationTarget,'/navigation_executor/navigate')
 sent_fold = None
 sent_mode = None
@@ -77,7 +81,8 @@ def result(h):
     f=h.get_result_async(); until(f.done); return f.result().status
 def arrive(index=-1):
     kind,h,f=records[index]
-    pose=h.request.pose if kind=='pose' else h.request.poses[-1]
+    assert kind=='pose'
+    pose=h.request.pose
     odom.pose.pose=pose.pose
     assert not f.done(); f.set_result(True)
 root=Path(__file__).resolve().parents[3]
@@ -129,15 +134,14 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             fold=2; until(lambda:len(records)==6)
             pump(.2); fold_count=len(folds)
             pump(.2); assert len(folds)==fold_count
-            kind,through_handle,_=records[-1]
-            assert kind=='through' and len(through_handle.request.poses)==2
-            poses=through_handle.request.poses
-            assert abs(poses[0].pose.position.x-9.32)<1e-6 and abs(poses[0].pose.position.y-2.15)<1e-6
-            assert abs(poses[1].pose.position.y-1.)<1e-6
+            kind,traverse_handle,_=records[-1]
+            assert kind=='pose'
+            pose=traverse_handle.request.pose
+            assert abs(pose.pose.position.y-1.)<1e-6
             # 洞内人工新点和决策取消都不能改变当前穿越。
             ref.operator_target_x=12.; ref.operator_target_y=6.
             cancel=h.cancel_goal_async(); until(cancel.done); assert result(h)==GoalStatus.STATUS_CANCELED
-            pump(.2); assert len(records)==6 and not through_handle.is_cancel_requested
+            pump(.2); assert len(records)==6 and not traverse_handle.is_cancel_requested
             arrive(); until(lambda:folds.count(2)>=3)
             fold=3; before=len(folds); pump(.3)
             assert len(folds)>before and len(modes)==mode_count
@@ -152,11 +156,26 @@ with tempfile.TemporaryDirectory(prefix='b-contract-') as tmp:
             assert records[-1][0]=='pose'
             p=records[-1][1].request.pose.pose.position
             assert abs(p.x-12.)<1e-6 and abs(p.y-6.)<1e-6
+            # 对当前活跃的人工导航目标 (12, 6) 验证：
+            # 1) ABORTED 后 B 按退避间隔（默认 2.0 s）自动重发同一目标；
+            abort_next=True; records[-1][2].set_result(True)
+            until(lambda:len(records)==8, 4.5)
+            p_retry=records[-1][1].request.pose.pose.position
+            assert abs(p_retry.x-12.)<1e-6 and abs(p_retry.y-6.)<1e-6
+            # 2) /navigation_executor/nav_ready 反映桥在线；桥销毁重建后 B 自动续传当前目标。
+            until(lambda:bool(nav_readies) and nav_readies[-1] is True)
+            old_server=servers.pop(); old_server.destroy()
+            until(lambda:bool(nav_readies) and nav_readies[-1] is False, 5.0)
+            servers.append(ActionServer(node,NavigateToPose,'/navigate_to_pose',execute_pose,cancel_callback=cancel_nav))
+            until(lambda:len(records)==9, 5.0)
+            p_reconn=records[-1][1].request.pose.pose.position
+            assert abs(p_reconn.x-12.)<1e-6 and abs(p_reconn.y-6.)<1e-6
+            arrive()
             # 比赛结束返回取消，独立节点仍在运行。
             end_goal=submit(100); ref.game_progress=5
             assert result(end_goal)==GoalStatus.STATUS_CANCELED
             assert proc.poll() is None
-            print('PASS: B ROS action 接受/成功/取消/人工占用/十秒交还/过洞/模式与机构持续发送闭环/比赛结束')
+            print('PASS: B ROS action 接受/成功/取消/人工占用/十秒交还/过洞/模式与机构持续发送闭环/ABORTED退避重发/桥重连续传/比赛结束')
         except BaseException:
             log.flush(); log.seek(0); print(log.read(),file=sys.stderr); raise
         finally:

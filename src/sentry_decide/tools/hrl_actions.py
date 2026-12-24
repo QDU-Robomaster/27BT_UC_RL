@@ -137,16 +137,15 @@ class ActionDecoder:
             raise ValueError('invalid posture mask')
         posture = pick('posture', 'posture', [0]+(postures if available else []))
         prefix.clear()  # A/B/C branches are parallel, not mutually conditioned.
-        finals = goals.endpoints(goal_id, points)
+        finals = goals.endpoints(goal_id, points, raw)
         nav = pick('nav_mode', 'nav_mode', [0, 1] if finals else [1])
         target = pick('target_point', 'target_point', finals) if nav == 0 else -1
         route = []
         if nav == 0:
-            for i in range(4):
-                point = pick(f'route_{i}', 'route', [-1]+points)
-                if point == -1:
-                    break
-                route.append(point)
+            # route_0 is locked to STOP: the training executor never ran
+            # route_point_ids, so emitting waypoints would desync training from
+            # the production B executor. Wire slots stay for protocol compat.
+            pick('route_0', 'route', [-1])
         prefix.clear()
         faction = obs._faction(goals.value(raw, 'faction'))
         roles = obs.canonical_targets(targets, faction)

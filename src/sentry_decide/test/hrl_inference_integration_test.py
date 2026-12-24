@@ -51,7 +51,7 @@ def main():
             if not messages:
                 log.flush();log.seek(0);raise AssertionError(log.read())
             assert all(len(m.data)==18 and m.data[0]==1 for m in messages)
-            assert all(m.data[2]==2 and m.data[8]==109 and m.data[9]==0 for m in messages)
+            assert all(m.data[2]==2 and m.data[8]==114 and m.data[9]==0 for m in messages)
             # DDS orders each topic, not action vs trace topics. Drain trace callbacks
             # instead of requiring the first action's trace to arrive first.
             pump(.2)

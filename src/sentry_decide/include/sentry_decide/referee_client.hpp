@@ -24,6 +24,9 @@ class RefereeClient
   std::optional<std::uint64_t> enqueue(Intent intent);
   void submit_pending();
   bool busy() const;
+  bool ammo_busy() const;
+  bool hp_busy() const;
+  bool posture_busy() const;
   bool waiting() const;
   std::optional<State> state() const;
   std::vector<Result> results() const;

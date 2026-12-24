@@ -33,7 +33,6 @@ class StubIo : public NavIo
  public:
   struct Call
   {
-    bool through = false;  // false = 单点目标，true = 一次提交多个点
     std::vector<Vec2> poses;
   };
 
@@ -47,16 +46,7 @@ class StubIo : public NavIo
   void submit_to_pose(const Vec2& field) override
   {
     Call c;
-    c.through = false;
     c.poses = {field};
-    calls.push_back(c);
-    state = kGoalRunning;
-  }
-  void submit_through_poses(const std::vector<Vec2>& field) override
-  {
-    Call c;
-    c.through = true;
-    c.poses = field;
     calls.push_back(c);
     state = kGoalRunning;
   }
@@ -191,7 +181,7 @@ int main()
       Harness h(kOwnLow);
       h.submit(1);
       h.tick();
-      check(h.io->calls.size() == 1 && !h.io->last().through, "同区只下发单点目标");
+      check(h.io->calls.size() == 1 && h.io->last().poses.size() == 1, "同区只下发单点目标");
       check(is(h.io->last().poses[0], 3.0, 3.0), "同区直接去目标点坐标");
       check(h.io->folds.empty(), "不过洞不折叠");
       h.tick();
@@ -230,10 +220,9 @@ int main()
 
       h.ctx->in.fold = kFoldFolded;
       h.tick();
-      check(h.io->calls.size() == 2 && h.io->last().through, "折叠确认后一次提交途经点+对侧对正点");
-      check(h.io->last().poses.size() == 2 && is(h.io->last().poses[0], 7.0, 4.0) &&
-                is(h.io->last().poses[1], 10.0, 5.0),
-            "穿洞顺序是洞中心途经点再到对侧对正点");
+      check(h.io->calls.size() == 2 && h.io->last().poses.size() == 1 &&
+                is(h.io->last().poses[0], 10.0, 5.0),
+            "折叠确认后只下发出侧对正点");
 
       h.arrive();
       h.tick();
@@ -250,9 +239,9 @@ int main()
       h.tick();
       h.ctx->in.fold = kFoldFolded;
       h.tick();
-      check(h.io->calls.size() == 4 && h.io->last().through &&
-                is(h.io->last().poses[0], 17.0, 5.0) && is(h.io->last().poses[1], 19.0, 5.0),
-            "第二洞同样中心→对侧");
+      check(h.io->calls.size() == 4 && h.io->last().poses.size() == 1 &&
+                is(h.io->last().poses[0], 19.0, 5.0),
+            "第二洞同样只下发出侧对正点");
       h.arrive();
       h.tick();
       h.ctx->in.fold = kFoldUnfolded;
@@ -289,7 +278,7 @@ int main()
       h.tick();
       h.ctx->in.fold = kFoldFolded;
       h.tick();
-      check(h.io->last().through && is(h.io->last().poses[1], 6.0, 11.0),
+      check(h.io->last().poses.size() == 1 && is(h.io->last().poses[0], 6.0, 11.0),
             "第二洞出口是我方高区侧对正点");
       h.arrive();
       h.tick();
@@ -354,7 +343,7 @@ int main()
       check(h.io->folds == std::vector<bool>{true}, "操作手跨区同样折叠");
       h.ctx->in.fold = kFoldFolded;
       h.tick();
-      check(h.io->last().through && is(h.io->last().poses[1], 10.0, 5.0), "操作手跨区穿洞");
+      check(h.io->last().poses.size() == 1 && is(h.io->last().poses[0], 10.0, 5.0), "操作手跨区穿洞");
       h.arrive();
       h.tick();
       h.ctx->in.fold = kFoldUnfolded;
@@ -543,7 +532,7 @@ int main()
         h.tick();
         check(h.io->chassis_modes.size() == modes + 4, "ROTOR确认后停止发送");
       }
-      check(h.ctx->current_region == kEnemyLow && !h.io->last().through,
+      check(h.ctx->current_region == kEnemyLow && h.io->last().poses.size() == 1,
             "两洞完成后继续最终目标");
       check(is(h.io->last().poses[0], 20.0, 5.0), "两洞后目标坐标正确");
       h.arrive();

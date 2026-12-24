@@ -1,64 +1,45 @@
 {
   "status": "runtime-canonical",
   "version": "hrl-goal-v1",
-  "point_table_sha256": "7aac65d4faf3a6807bccabbc8d6a7fab7154789eb267cb2187a591725b9885b1",
+  "point_table_sha256": "8ca4940aaf18150cf6f65d0be99c897a48e06957bd0e201aa606ff2efa0abdb3",
   "groups": {
     "OWN_OUTPOST": [
       30,
-      86,
-      201
+      86
     ],
     "ENEMY_OUTPOST": [
-      109,
-      114,
-      203
+      114
     ],
     "HOME": [
       100
     ],
-    "OWN_OUTPOST_BUFF": [
-      201
+    "OUTPOST_BUFF": [
+      201,
+      203
     ],
     "OWN_DEFENSE": [
       34,
-      45,
-      47,
       51,
-      53,
-      56,
       57,
-      63,
-      65,
-      75,
-      87,
-      91,
-      97,
       103,
       110,
       119,
-      121,
-      128,
-      136,
-      142,
-      143,
       205,
       210
     ],
     "ENEMY_HARASS": [
       9,
       11,
-      18,
-      27,
       95,
-      107,
       207,
       212
     ],
     "PATROL_POINTS": [
-      28,
-      40,
+      30,
       70,
-      101
+      101,
+      3,
+      153
     ],
     "ALLY_SUPPORT": null,
     "NONE": null
@@ -117,7 +98,7 @@
     {
       "id": 9,
       "intent": "RECOVER",
-      "target_group": "OWN_OUTPOST_BUFF",
+      "target_group": "OUTPOST_BUFF",
       "entity": null
     },
     {
@@ -136,12 +117,6 @@
       "id": 12,
       "intent": "PATROL_MOBILITY",
       "target_group": "PATROL_POINTS",
-      "entity": null
-    },
-    {
-      "id": 13,
-      "intent": "PATROL_MOBILITY",
-      "target_group": "NONE",
       "entity": null
     }
   ]

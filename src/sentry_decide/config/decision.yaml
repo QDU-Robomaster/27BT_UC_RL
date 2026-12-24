@@ -44,6 +44,7 @@ safety:
   radar_lost_ms: 1000.0
   switch_dwell_s: 2.0
   switch_confirm_frames: 3
+  aim_switch_min_hold_s: 0.35  # 指定敌车目标互跳防抖最小保持（s）；撤火/Q91/开火上升沿/<4m贴脸零延迟打破
   rl_reject_limit: 25
   rl_cooldown_s: 10.0
   rl_recover_samples: 3       # 启动/断流/冷却后，连续3个有效的新输出才允许接管
@@ -74,8 +75,18 @@ combat_spin:
   engaged_freq_hz: 0.5
   max_omega_rad_s: 10.0
 
+# 导航失联/停滞降级保护参数（NavDegradeGuard，与 BBT 同构）
+nav_degrade:
+  enabled: true
+  stall_sec: 10.0               # 连续无位移判定停滞时长（秒）
+  progress_dist_m: 0.25         # 视为有位移进展的阈值（米）
+  pose_stale_sec: 2.0           # /sentry_pose 停更阈值（秒）
+  max_alt_attempts: 2           # nav_ready==true 时最多试换同区备选点次数
+  recover_dist_m: 0.35          # 降级后真实位移达到此值自动恢复正常（米）
+  retry_backoff_sec: 2.0        # B 层拒单/异常终止退避重发间隔（秒）
+
 # 纯规则保底沿用 BBT 的显式巡逻环；RL 仍可在其动作掩码内选择合法离散点。
-patrol_point_ids: [28, 40, 70, 101]
+patrol_point_ids: [30, 70, 101, 3, 153]
 
 # 点表与洞表的唯一真源在 geometry/（points.yaml、tunnels.yaml、区域划分）。
 # 本文件只保留战术参数；不要在这里再写 points/tunnels。
@@ -84,7 +95,7 @@ geometry: geometry
 # ============================================================================
 # 决策侧话题表：data_source 选择 sim / real，消息类型一致。
 # 导航：决策通过 /navigation_executor/navigate 向 B 提交点 ID；
-# B 使用 /navigate_to_pose 与 /navigate_through_poses（Nav2 action）。
+# B 统一使用 /navigate_to_pose（Nav2 action，兼容 easynav_nav2_bridge）。
 # 裁判与雷达：决策统一读取 A 的 /referee/state。
 # 未指定的话题使用 types.hpp 中的默认值。
 # ============================================================================

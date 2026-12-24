@@ -17,6 +17,10 @@ AimExecutor::AimExecutor(const rclcpp::NodeOptions& options) : Node("aim_executo
   intent_sub_ = create_subscription<Command>("/aim_executor/intent", aim_qos(),
       [this](Command::ConstSharedPtr command) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (command_ && command->request_id < command_->request_id)
+        {
+          return;  // 忽略乱序迟到的旧 request_id
+        }
         // 同一请求的重复投递不能重新打开已完成的重传流程；若已上报终态则补发一次回执（对齐 A）。
         if (command_ && command_->request_id == command->request_id)
         {

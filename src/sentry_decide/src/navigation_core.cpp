@@ -79,7 +79,8 @@ int select_next_tunnel(const Config& cfg, int from, int to, const Vec2& position
     if (!hops.count(next) || hops.at(next) != hops.at(from) - 1) continue;
     const double d = std::hypot(position.x - tunnel.center.x, position.y - tunnel.center.y);
     if (!std::isfinite(d)) continue;
-    if (d < distance || (d == distance && best >= 0 && tunnel.name < cfg.tunnels[best].name))
+    if (d < distance - 1e-12 ||
+        (std::abs(d - distance) <= 1e-12 && best >= 0 && tunnel.name < cfg.tunnels[best].name))
     {
       best = static_cast<int>(i);
       distance = d;

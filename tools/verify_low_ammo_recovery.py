@@ -2,7 +2,7 @@
 """Audit completed low-ammo recovery physical diagnostics, never run learning.
 
 Scope is the seed101 opening with the scenario setting only own sentry ammo=40:
-recovery -> 100 -> authoritative sentry supply grants -> resume -> 136 ->
+recovery -> 100 -> authoritative sentry supply grants -> resume -> 110 ->
 own_near -> 153 -> designated enemy outpost fire. The navigation substitute is
 not real Nav2. Passing here is not the normal-opening audit and not training
 acceptance; it only closes the low-blood/low-ammo physical recovery scenario.
@@ -30,14 +30,14 @@ def audit(root):
     def goal_matches(goal, points, through):
         return goal['data']['through'] == through and len(goal['data']['points']) == len(points) and all(
             math.dist(actual,expected)<1e-6 for actual,expected in zip(goal['data']['points'],points))
-    expected = [([(2.61,1.52)],False), ([(10.70,12.86)],False), ([(11.50,13.46)],False),
+    expected = [([(2.61,1.52)],False), ([(9.99,10.91)],False), ([(11.50,13.46)],False),
                 ([(12.63,13.46),(15.50,13.46)],True), ([(17.80,14.25)],False)]
     terminals = [row['data']['status'] for row in rows if row['kind']=='nav_terminal']
     sources = json.loads((root/'source_manifest.json').read_text())
     mismatch = [name for name,digest in sources.items() if not Path(name).is_file() or
                 hashlib.sha256(Path(name).read_bytes()).hexdigest()!=digest]
     distance = dict(point100=closest((2.61,1.52)),
-        point136=closest((10.70,12.86)),
+        point110=closest((9.99,10.91)),
         folded_center=closest((12.63,13.46),lambda row: row['folded'] and row['phase']==2),
         exit=closest((15.50,13.46)),point153=closest((17.80,14.25),lambda row:not row['folded']))
     physics_continuous = bool(physics) and all(abs(b['time']-a['time']-.05)<1e-7

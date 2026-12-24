@@ -1,11 +1,11 @@
 #include "sentry_decide/navigation_ros.hpp"
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
-#include <nav2_msgs/action/navigate_through_poses.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/u_int8.hpp>
 
 #include <algorithm>
@@ -29,118 +29,116 @@ namespace nav
 namespace
 {
 using ToPose = nav2_msgs::action::NavigateToPose;
-using Through = nav2_msgs::action::NavigateThroughPoses;
 }  // namespace
 
-// 把 B 的动作落到 Nav2 action 客户端和折叠话题上。
+// 把 B 的动作落到 Nav2 NavigateToPose action（兼容 easynav_nav2_bridge）和折叠话题上。
 class RosNavIo : public NavIo
 {
  public:
-  RosNavIo(rclcpp::Node& node, const FrameTransform& nav_to_field)
-      : node_(node), nav_to_field_(nav_to_field)
+  RosNavIo(rclcpp::Node& node, const FrameTransform& nav_to_field, double retry_backoff_sec)
+      : node_(node), nav_to_field_(nav_to_field), retry_backoff_sec_(retry_backoff_sec)
   {
     to_pose_ = rclcpp_action::create_client<ToPose>(&node_, "/navigate_to_pose");
-    through_ = rclcpp_action::create_client<Through>(&node_, "/navigate_through_poses");
     fold_pub_ = node_.create_publisher<std_msgs::msg::UInt8>("/fold_cmd", 10);
     chassis_mode_pub_ = node_.create_publisher<std_msgs::msg::UInt8>("/chassis_mode_cmd", 10);
   }
+
+  bool server_ready() const { return to_pose_->action_server_is_ready(); }
 
   void submit_to_pose(const Vec2& field) override
   {
     cancel_navigation();
     pending_ = {field};
-    pending_through_ = false;
     nav_state_ = kGoalRunning;
     dispatch_pending();
   }
 
   void dispatch_pending()
   {
-    if (pending_.empty() || !nav_to_field_.enabled) return;
-    if (pending_through_)
+    const bool ready = to_pose_->action_server_is_ready();
+    if (prev_server_ready_ && !ready && has_last_sent_)
     {
-      if (!through_->action_server_is_ready()) return;
-      send_through();
-      return;
+      ++send_attempt_id_;
+      if (to_handle_)
+      {
+        to_pose_->async_cancel_goal(to_handle_);
+        to_handle_.reset();
+      }
+      retry_pending_ = false;
+      RCLCPP_WARN_THROTTLE(node_.get_logger(), *node_.get_clock(), 3000,
+                           "NavigateToPose 服务端掉线，等待恢复后重发当前目标");
     }
-    if (!to_pose_->action_server_is_ready()) return;
+    else if (!prev_server_ready_ && ready && has_last_sent_ && pending_.empty())
+    {
+      pending_ = {last_sent_field_};
+      retry_pending_ = false;
+      RCLCPP_INFO(node_.get_logger(), "NavigateToPose 服务端恢复，自动重发当前目标");
+    }
+    prev_server_ready_ = ready;
+    if (retry_pending_ && ready && pending_.empty() && has_last_sent_ &&
+        std::chrono::steady_clock::now() >= retry_at_tp_)
+    {
+      retry_pending_ = false;
+      pending_ = {last_sent_field_};
+    }
+
+    if (pending_.empty() || !nav_to_field_.enabled || !ready) return;
     const Vec2 field = pending_.front();
     pending_.clear();
+    has_last_sent_ = true;
+    last_sent_field_ = field;
     const auto generation = generation_;
+    const auto attempt = ++send_attempt_id_;
     ToPose::Goal goal;
     goal.pose = make_pose(field);
     nav_state_ = kGoalRunning;
     rclcpp_action::Client<ToPose>::SendGoalOptions opt;
-    opt.goal_response_callback = [this, generation](const rclcpp_action::ClientGoalHandle<ToPose>::SharedPtr& h) {
-      if (generation != generation_)
-      {
-        if (h) to_pose_->async_cancel_goal(h);
-        return;
-      }
-      if (!h)
-      {
-        RCLCPP_ERROR(node_.get_logger(), "Nav2 拒绝导航目标");
-        nav_state_ = kGoalIdle;
-        return;
-      }
-      to_handle_ = h;
-    };
-    opt.result_callback = [this, generation](const rclcpp_action::ClientGoalHandle<ToPose>::WrappedResult& r) {
-      if (generation != generation_) return;
-      to_handle_.reset();
-      nav_state_ = r.code == rclcpp_action::ResultCode::SUCCEEDED ? kGoalSuccess : kGoalIdle;
-    };
-    to_pose_->async_send_goal(goal, opt);
-  }
-
-  void submit_through_poses(const std::vector<Vec2>& field) override
-  {
-    cancel_navigation();
-    pending_ = field;
-    pending_through_ = true;
-    nav_state_ = kGoalRunning;
-    dispatch_pending();
-  }
-
-  void send_through()
-  {
-    const auto generation = generation_;
-    Through::Goal goal;
-    for (const auto& p : pending_) goal.poses.push_back(make_pose(p));
-    pending_.clear();
-    nav_state_ = kGoalRunning;
-    rclcpp_action::Client<Through>::SendGoalOptions opt;
     opt.goal_response_callback =
-        [this, generation](const rclcpp_action::ClientGoalHandle<Through>::SharedPtr& h) {
-          if (generation != generation_)
+        [this, generation, attempt](const rclcpp_action::ClientGoalHandle<ToPose>::SharedPtr& h) {
+          if (generation != generation_ || attempt != send_attempt_id_)
           {
-            if (h) through_->async_cancel_goal(h);
+            if (h) to_pose_->async_cancel_goal(h);
             return;
           }
           if (!h)
           {
-            RCLCPP_ERROR(node_.get_logger(), "Nav2 拒绝穿洞目标");
-            nav_state_ = kGoalIdle;
+            RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 3000,
+                                  "Nav2 拒绝导航目标，%.1f s 后退避重发", retry_backoff_sec_);
+            schedule_retry();
             return;
           }
-          through_handle_ = h;
+          to_handle_ = h;
         };
-    opt.result_callback = [this, generation](const rclcpp_action::ClientGoalHandle<Through>::WrappedResult& r) {
-      if (generation != generation_) return;
-      through_handle_.reset();
-      nav_state_ = r.code == rclcpp_action::ResultCode::SUCCEEDED ? kGoalSuccess : kGoalIdle;
-    };
-    through_->async_send_goal(goal, opt);
+    opt.result_callback =
+        [this, generation, attempt](const rclcpp_action::ClientGoalHandle<ToPose>::WrappedResult& r) {
+          if (generation != generation_ || attempt != send_attempt_id_) return;
+          to_handle_.reset();
+          if (r.code == rclcpp_action::ResultCode::SUCCEEDED)
+          {
+            has_last_sent_ = false;
+            retry_pending_ = false;
+            nav_state_ = kGoalSuccess;
+          }
+          else
+          {
+            RCLCPP_WARN_THROTTLE(node_.get_logger(), *node_.get_clock(), 3000,
+                                 "Nav2 目标非成功结束(code=%d)，%.1f s 后退避重发",
+                                 static_cast<int>(r.code), retry_backoff_sec_);
+            schedule_retry();
+          }
+        };
+    to_pose_->async_send_goal(goal, opt);
   }
 
   void cancel_navigation() override
   {
     ++generation_;
+    ++send_attempt_id_;
     pending_.clear();
+    has_last_sent_ = false;
+    retry_pending_ = false;
     if (to_handle_) to_pose_->async_cancel_goal(to_handle_);
-    if (through_handle_) through_->async_cancel_goal(through_handle_);
     to_handle_.reset();
-    through_handle_.reset();
     nav_state_ = kGoalIdle;
   }
 
@@ -163,6 +161,14 @@ class RosNavIo : public NavIo
   double now_s() override { return node_.now().seconds(); }
 
  private:
+  void schedule_retry()
+  {
+    retry_pending_ = true;
+    retry_at_tp_ = std::chrono::steady_clock::now() +
+                   std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                       std::chrono::duration<double>(retry_backoff_sec_));
+  }
+
   // decision -> map is the inverse of the persisted similarity calibration.
   geometry_msgs::msg::PoseStamped make_pose(const Vec2& decision) const
   {
@@ -179,14 +185,18 @@ class RosNavIo : public NavIo
   rclcpp::Node& node_;
   FrameTransform nav_to_field_;
   rclcpp_action::Client<ToPose>::SharedPtr to_pose_;
-  rclcpp_action::Client<Through>::SharedPtr through_;
   rclcpp_action::ClientGoalHandle<ToPose>::SharedPtr to_handle_;
-  rclcpp_action::ClientGoalHandle<Through>::SharedPtr through_handle_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr fold_pub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr chassis_mode_pub_;
   uint64_t generation_ = 0;
+  uint64_t send_attempt_id_ = 0;
   std::vector<Vec2> pending_;
-  bool pending_through_ = false;
+  bool has_last_sent_ = false;
+  Vec2 last_sent_field_{};
+  bool prev_server_ready_ = false;
+  bool retry_pending_ = false;
+  double retry_backoff_sec_ = 2.0;
+  std::chrono::steady_clock::time_point retry_at_tp_{};
   GoalState nav_state_ = kGoalIdle;
 };
 
@@ -215,13 +225,17 @@ class NavigationExecutor : public rclcpp::Node
       throw std::runtime_error("B 区域划分加载失败: " + err);
     ctx_->current_region = ctx_->cfg.start_region;
 
-    const FrameTransform to_field =
-        ctx_->cfg.nav_to_field;
-    io_ = std::make_shared<RosNavIo>(*this, to_field);
+    const FrameTransform to_field = ctx_->cfg.nav_to_field;
+    const double retry_backoff_sec =
+        declare_parameter<double>("nav_retry_backoff_sec", ctx_->cfg.nav_degrade.retry_backoff_sec);
+    if (!std::isfinite(retry_backoff_sec) || retry_backoff_sec < 0.0)
+      throw std::runtime_error("nav_retry_backoff_sec 必须为非负有限数");
+    io_ = std::make_shared<RosNavIo>(*this, to_field, retry_backoff_sec);
     ctx_->io = io_.get();
 
     // 发布决策视角的位姿给决策层订阅
     decision_pose_pub_ = create_publisher<nav_msgs::msg::Odometry>("/sentry_pose", 10);
+    nav_ready_pub_ = create_publisher<std_msgs::msg::Bool>("/navigation_executor/nav_ready", 10);
 
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/odom", 10, [this, to_field](nav_msgs::msg::Odometry::SharedPtr m) {
@@ -233,6 +247,18 @@ class NavigationExecutor : public rclcpp::Node
             return;
           }
 
+          const auto& q = m->pose.pose.orientation;
+          const double q_norm2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+          if (!std::isfinite(q_norm2) || q_norm2 <= 1e-6)
+          {
+            ctx_->in.pose_valid = false;
+            return;
+          }
+          const double inv_norm = 1.0 / std::sqrt(q_norm2);
+          const double qx = q.x * inv_norm;
+          const double qy = q.y * inv_norm;
+          const double qz = q.z * inv_norm;
+          const double qw = q.w * inv_norm;
           const Vec2 decision = apply_frame_transform(nav, to_field);
 
           ctx_->in.pose_field = decision;
@@ -246,14 +272,13 @@ class NavigationExecutor : public rclcpp::Node
           pose_msg->pose.pose.position.y = decision.y;
           pose_msg->pose.pose.position.z = 0.0;
           // Left-multiply the map quaternion by the calibration yaw rotation.
-          const auto& q = m->pose.pose.orientation;
           const double half = deg2rad(to_field.dyaw_deg) / 2.0;
           const double c = std::cos(half), s = std::sin(half);
           auto& out = pose_msg->pose.pose.orientation;
-          out.x = c * q.x - s * q.y;
-          out.y = c * q.y + s * q.x;
-          out.z = c * q.z + s * q.w;
-          out.w = c * q.w - s * q.z;
+          out.x = c * qx - s * qy;
+          out.y = c * qy + s * qx;
+          out.z = c * qz + s * qw;
+          out.w = c * qw - s * qz;
           decision_pose_pub_->publish(*pose_msg);
         });
     ref_sub_ = create_subscription<rm2027_interfaces::msg::RefereeState>(
@@ -269,10 +294,12 @@ class NavigationExecutor : public rclcpp::Node
         });
     chassis_mode_sub_ = create_subscription<std_msgs::msg::UInt8>(
         "/chassis_mode", 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
-          ctx_->in.chassis_mode = m->data;
+          if (m->data <= 3) ctx_->in.chassis_mode = m->data;
         });
     fold_sub_ = create_subscription<std_msgs::msg::UInt8>(
-        "/fold_state", 10, [this](std_msgs::msg::UInt8::SharedPtr m) { ctx_->in.fold = m->data; });
+        "/fold_state", 10, [this](std_msgs::msg::UInt8::SharedPtr m) {
+          if (m->data <= 4) ctx_->in.fold = m->data;
+        });
     phase_pub_ = create_publisher<std_msgs::msg::UInt8>("/navigation_executor/phase", 10);
 
     register_navigation_nodes(factory_, ctx_);
@@ -354,6 +381,9 @@ class NavigationExecutor : public rclcpp::Node
     else if (ctx_->ex.have_target) phase.data = kNavPhaseNormal;
     else phase.data = kNavPhaseIdle;
     phase_pub_->publish(phase);
+    std_msgs::msg::Bool nav_ready_msg;
+    nav_ready_msg.data = io_->server_ready();
+    nav_ready_pub_->publish(nav_ready_msg);
     if (held_handle_ && held_handle_->is_executing())
     {
       auto feedback = std::make_shared<Target::Feedback>();
@@ -373,6 +403,7 @@ class NavigationExecutor : public rclcpp::Node
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr fold_sub_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr chassis_mode_sub_;
   rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr phase_pub_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr nav_ready_pub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr decision_pose_pub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };

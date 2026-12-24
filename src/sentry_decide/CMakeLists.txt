@@ -28,7 +28,8 @@ add_library(sentry_decide_core
   src/rl_action.cpp
   src/track_estimator.cpp
   src/gimbal_cue.cpp
-  src/combat_spin.cpp)
+  src/combat_spin.cpp
+  src/nav_degrade_guard.cpp)
 target_include_directories(sentry_decide_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -202,6 +203,10 @@ if(BUILD_TESTING)
   add_executable(sentry_track_cue_spin_tests test/track_cue_spin_test.cpp)
   target_link_libraries(sentry_track_cue_spin_tests sentry_decide_core)
   add_test(NAME sentry_track_cue_spin_test COMMAND sentry_track_cue_spin_tests)
+
+  add_executable(sentry_nav_degrade_guard_tests test/nav_degrade_guard_test.cpp)
+  target_link_libraries(sentry_nav_degrade_guard_tests sentry_decide_core)
+  add_test(NAME sentry_nav_degrade_guard_test COMMAND sentry_nav_degrade_guard_tests)
 
   add_executable(sentry_decide_config_tests test/config_test.cpp)
   target_link_libraries(sentry_decide_config_tests sentry_decide_config)

@@ -31,7 +31,7 @@ int main()
     Config cfg;
     const LoadResult lr = load_config(dir + "/decision.yaml", cfg);
     check(lr.ok, "decision.yaml 加载: " + lr.error);
-    check(cfg.points.size() == 45, "点表应为 45 个，实际 " + std::to_string(cfg.points.size()));
+    check(cfg.points.size() == 23, "点表应为 23 个，实际 " + std::to_string(cfg.points.size()));
     check(cfg.tunnels.size() == 6, "洞表应为 6 条");
     check(!cfg.geometry_dir.empty(), "geometry_dir 应被记录");
 
@@ -39,7 +39,7 @@ int main()
     std::string err;
     check(map.load(cfg.geometry_dir + "/rmuc2027-region-partition.yaml", err), "区域划分加载: " + err);
 
-    // 1) 45 个点位判区与点表 region 逐点一致（己方为红：真实坐标即模板坐标）。
+    // 1) 23 个点位判区与点表 region 逐点一致（己方为红：真实坐标即模板坐标）。
     for (const auto& p : cfg.points)
       check(map.classify(p.pos, 1) == p.region, "点 " + std::to_string(p.id) + " 判区与点表不一致");
 
@@ -82,7 +82,7 @@ int main()
         return id < 0 ? std::string{} : config.tunnels.at(id).name;
       };
       check(name(cfg, select_next_tunnel(cfg, kOwnLow, kOwnHigh, {10.70,12.86})) ==
-            "own_near_tunnel", "136点出发应走近洞");
+            "own_near_tunnel", "近洞附近出发应走近洞");
       check(name(cfg, select_next_tunnel(cfg, kOwnLow, kOwnHigh, {9.32,3.5})) ==
             "own_road_tunnel", "公路洞附近应走公路洞");
       Config reversed = cfg;

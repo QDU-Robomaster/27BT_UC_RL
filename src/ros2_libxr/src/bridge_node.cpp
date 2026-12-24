@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -61,7 +62,12 @@ int open_serial(const std::string & port, int baud)
     case 921600: sp = B921600; break;
     case 460800: sp = B460800; break;
     case 230400: sp = B230400; break;
-    default: sp = B115200; break;
+    case 115200: sp = B115200; break;
+    default:
+      RCLCPP_WARN(rclcpp::get_logger("ros2_libxr_bridge"),
+                  "Unsupported baud=%d; falling back to 115200", baud);
+      sp = B115200;
+      break;
   }
   ::cfsetispeed(&tio, sp);
   ::cfsetospeed(&tio, sp);
@@ -133,12 +139,21 @@ public:
           send_topic("chassis_mode", &mode, sizeof(mode));
         });
 
+    write_thread_ = std::thread([this]() { write_loop(); });
     serial_thread_ = std::thread([this]() { serial_loop(); });
   }
 
   ~BridgeNode() override
   {
-    running_.store(false);
+    {
+      std::lock_guard<std::mutex> lock(tx_mtx_);
+      running_.store(false);
+    }
+    tx_cv_.notify_all();
+    if (write_thread_.joinable())
+    {
+      write_thread_.join();
+    }
     if (serial_thread_.joinable())
     {
       serial_thread_.join();
@@ -189,6 +204,7 @@ private:
         {
           std::lock_guard<std::mutex> lock(write_mtx_);
           fd_ = fd;
+          consecutive_write_timeouts_ = 0;
         }
         RCLCPP_INFO(get_logger(), "下位机串口已连接：%s @ %d", port_.c_str(), baud_);
       }
@@ -467,7 +483,7 @@ private:
     }
   }
 
-  // ------------------------------------------------------------------ 串口发送
+  // ------------------------------------------------------------------ 串口发送（异步最新值槽，不阻塞 spinner）
   void send_topic(const std::string & name, const void * payload, std::size_t len)
   {
     const auto it = tx_crc_.find(name);
@@ -482,6 +498,41 @@ private:
     {
       return;
     }
+    {
+      std::lock_guard<std::mutex> lock(tx_mtx_);
+      tx_slots_[name].assign(packet, packet + total);
+    }
+    tx_cv_.notify_one();
+  }
+
+  void write_loop()
+  {
+    std::unordered_map<std::string, std::vector<std::uint8_t>> batch;
+    while (true)
+    {
+      batch.clear();
+      {
+        std::unique_lock<std::mutex> lock(tx_mtx_);
+        tx_cv_.wait(lock, [this]() { return !running_.load() || !tx_slots_.empty(); });
+        if (!running_.load())
+        {
+          break;
+        }
+        batch.swap(tx_slots_);
+      }
+      for (const auto & item : batch)
+      {
+        if (!running_.load() || !rclcpp::ok() || reconnect_requested_.load())
+        {
+          break;
+        }
+        write_frame(item.first, item.second.data(), item.second.size());
+      }
+    }
+  }
+
+  void write_frame(const std::string & name, const std::uint8_t * packet, std::size_t total)
+  {
     std::lock_guard<std::mutex> lock(write_mtx_);
     if (fd_ < 0)
     {
@@ -495,6 +546,7 @@ private:
       if (w > 0)
       {
         offset += static_cast<std::size_t>(w);
+        consecutive_write_timeouts_ = 0;
         continue;
       }
       const int err = errno;
@@ -512,6 +564,11 @@ private:
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
                                "串口发送 %s 超时（已写 %zu/%zu 字节）",
                                name.c_str(), offset, total);
+          if (++consecutive_write_timeouts_ >= 5)
+          {
+            consecutive_write_timeouts_ = 0;
+            reconnect_requested_.store(true);
+          }
           break;
         }
         const int poll_ms = std::max(1, static_cast<int>((rem_us + 999) / 1000));
@@ -537,6 +594,11 @@ private:
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
                                "串口发送 %s 等待可写超时（已写 %zu/%zu 字节）",
                                name.c_str(), offset, total);
+          if (++consecutive_write_timeouts_ >= 5)
+          {
+            consecutive_write_timeouts_ = 0;
+            reconnect_requested_.store(true);
+          }
           break;
         }
         if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
@@ -555,6 +617,11 @@ private:
       reconnect_requested_.store(true);
       break;
     }
+    // 任意半包退出（如写超时）都触发重连，防止残余字节破坏后续帧边界。
+    if (offset > 0 && offset < total)
+    {
+      reconnect_requested_.store(true);
+    }
   }
 
   // ------------------------------------------------------------------ 状态
@@ -562,8 +629,13 @@ private:
   int baud_{115200};
   std::atomic<bool> running_{true};
   std::atomic<bool> reconnect_requested_{false};
+  int consecutive_write_timeouts_{0};
   std::atomic<int> fd_{-1};
   std::mutex write_mtx_;
+  std::mutex tx_mtx_;
+  std::condition_variable tx_cv_;
+  std::unordered_map<std::string, std::vector<std::uint8_t>> tx_slots_;
+  std::thread write_thread_;
   std::thread serial_thread_;
 
   rclcpp::Publisher<RefereeSummary>::SharedPtr summary_pub_;

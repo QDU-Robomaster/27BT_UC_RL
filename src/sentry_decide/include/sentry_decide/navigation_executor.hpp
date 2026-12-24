@@ -29,8 +29,6 @@ class NavIo
   virtual ~NavIo() = default;
   // 下发单个目标；实现内部先取消自己上一个未完成目标。
   virtual void submit_to_pose(const Vec2& field) = 0;
-  // 一次提交多个目标，途中不停车；用于穿洞 [洞中心, 对侧对正点]。
-  virtual void submit_through_poses(const std::vector<Vec2>& field) = 0;
   // 取消自己下发的导航目标。
   virtual void cancel_navigation() = 0;
   // 当前导航状态。B 只会看到 Idle / Running / Success。
@@ -66,7 +64,6 @@ struct TunnelProgress
   int exit_region = -1;      // 穿完要记到 current_region 的区域
   Vec2 entry{};
   Vec2 exit{};
-  Vec2 center{};
   bool entry_arrived = false;
   bool crossing_started = false;
   bool exit_reached = false;

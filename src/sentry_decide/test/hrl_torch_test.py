@@ -23,7 +23,7 @@ class ManagerFixture(nn.Module):
     def __init__(self):
         super().__init__()
         self.encoder=nn.Sequential(nn.Linear(g.INPUT_DIM,256),nn.SiLU(),nn.Linear(256,256),nn.SiLU())
-        self.actor=nn.Linear(256,13);self.critic=nn.Linear(256,1)
+        self.actor=nn.Linear(256,12);self.critic=nn.Linear(256,1)
         self.double()
         for layer in self.encoder:
             if isinstance(layer,nn.Linear):nn.init.xavier_uniform_(layer.weight);nn.init.zeros_(layer.bias)
@@ -84,13 +84,13 @@ class TorchPairTests(unittest.TestCase):
             x=g.model_input(np.zeros(obs.WINDOW_DIM,np.float64),0)
             logits,value=pair.manager(x)
             self.assertEqual(logits.dtype,np.float64);self.assertEqual(value,0.)
-            np.testing.assert_array_equal(logits,np.zeros(13))
+            np.testing.assert_array_equal(logits,np.zeros(12))
             worker,worker_value=pair.worker(g.model_input(np.zeros(obs.WINDOW_DIM,np.float64),2))
             first=a.ActionDecoder(POINTS).decode(state(),mask(),legal(),2,worker)
             again=a.ActionDecoder(POINTS).decode(state(),mask(),legal(),2,worker,saved=first['factors'])
             self.assertAlmostEqual(first['logp'],again['logp'],places=12)
             self.assertEqual(worker_value,0.)
-            self.assertEqual(first['wire'][8],109)
+            self.assertEqual(first['wire'][8],114)
             self.assertEqual(first['wire'][9],0)
             # Independent pair loads preserve same-input logits/value exactly.
             other=rt.TorchScriptPair(root,POINTS)

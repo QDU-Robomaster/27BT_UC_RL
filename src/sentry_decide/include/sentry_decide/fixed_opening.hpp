@@ -28,8 +28,8 @@ struct FixedOpeningNavigation {
       arrival.submit(recovery_target, {});
       return;
     }
-    if (!near_reached && arrival.reached(status, phase) == 136) near_reached = true;
-    const int target = near_reached ? 153 : 136;
+    if (!near_reached && arrival.reached(status, phase) == 110) near_reached = true;
+    const int target = near_reached ? 153 : 110;
     ports.nav_submit(target, {});
     arrival.submit(target, {});
   }

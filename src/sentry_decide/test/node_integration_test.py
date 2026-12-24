@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             log.seek(0);raise AssertionError(log.read())
         assert packets and packets[-1]['opening']['free_decision'] is True, 'default fixed_opening_enabled=false must expose free_decision=True'
         pump(.25)
-        assert not goals, 'with fixed_opening_enabled=false and no RL, fixed opening must not submit 136/153'
+        assert not goals, 'with fixed_opening_enabled=false and no RL, fixed opening must not submit 110/153'
         actor_enabled=True
         deadline=time.monotonic()+2.
         while time.monotonic()<deadline and not goals: pump(.1)
@@ -174,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             assert packets[-1]['legality']['local_ammo_eligibility_known'] is True
             assert packets[-1]['legality']['local_ammo_available'] is False
             assert packets[-1]['opening']['free_decision'] is False
-            assert [g.target_point_id for g in goals]==[136,153], 'fixed opening sends 136 then 153 after success'
+            assert [g.target_point_id for g in goals]==[110,153], 'fixed opening sends 110 then 153 after success'
             assert any(c.target_type==0 and c.fire and c.free_fire for c in aim_commands), 'opening en-route allows self-defense free_fire'
             ref.remain_hp=80;pump(.3)
             assert goals[-1].target_point_id==100, 'opening low HP takes the nearby home recovery route'
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix='sentry-node-test-') as tmp:
             ref.remain_hp=200;pump(.2)
             assert goals[-1].target_point_id==100, 'navigation success does not stand in for HP recovery'
             ref.remain_hp=240;pump(.4)
-            assert [g.target_point_id for g in goals][-2:]==[136,153], 'real HP recovery resumes the fixed near-tunnel opening'
+            assert [g.target_point_id for g in goals][-2:]==[110,153], 'real HP recovery resumes the fixed near-tunnel opening'
             assert packets[-1]['opening']['free_decision'] is False, 'recovery does not fabricate first destruction'
             # At the fixed highland point, hostile enemy outpost is the sole
             # designated target with horizontal AimCue; losing control returns to self-defense.

@@ -162,12 +162,29 @@ void parse_safety(const YAML::Node& s, Config& c)  // s: yaml 节点; c: 输出
   getd("radar_lost_ms", c.radar_lost_ms);          // 雷达数据多久不更新算"丢失"（ms）
   getd("switch_dwell_s", c.switch_dwell_s);        // 换点最小驻留时间（s）
   geti("switch_confirm_frames", c.switch_confirm_frames);  // 换点需连续一致的帧数
+  getd("aim_switch_min_hold_s", c.aim_switch_min_hold_s);  // 目标切换防抖最小保持（s）
   geti("rule_ammo_home_min", c.rule_ammo_home_min);
   geti("rule_ammo_resume_min", c.rule_ammo_resume_min);
   geti("rl_reject_limit", c.rl_reject_limit);
   getd("rl_cooldown_s", c.rl_cooldown_s);
   geti("rl_recover_samples", c.rl_recover_samples);
   getd("match_restart_confirm_s", c.match_restart_confirm_s);
+}
+
+void parse_nav_degrade(const YAML::Node& n, NavDegradeConfig& nd)
+{
+  if (!n) return;
+  if (!n.IsMap()) throw std::runtime_error("nav_degrade 必须是 map");
+  auto getb = [&](const char* k, bool& v) { if (n[k]) v = n[k].as<bool>(); };
+  auto getd = [&](const char* k, double& v) { if (n[k]) v = n[k].as<double>(); };
+  auto geti = [&](const char* k, int& v) { if (n[k]) v = n[k].as<int>(); };
+  getb("enabled", nd.enabled);
+  getd("stall_sec", nd.stall_sec);
+  getd("progress_dist_m", nd.progress_dist_m);
+  getd("pose_stale_sec", nd.pose_stale_sec);
+  geti("max_alt_attempts", nd.max_alt_attempts);
+  getd("recover_dist_m", nd.recover_dist_m);
+  getd("retry_backoff_sec", nd.retry_backoff_sec);
 }
 
 void parse_combat_spin(const YAML::Node& n, CombatSpinConfig& cs)
@@ -448,6 +465,17 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
       cs.engaged_amp_rad_s > cs.engaged_base_rad_s)
     fail("combat_spin 调制幅值 amp 不能大于基值 base");
 
+  const auto& nd = cfg.nav_degrade;
+  if (!std::isfinite(nd.stall_sec) || nd.stall_sec <= 0.0 ||
+      !std::isfinite(nd.progress_dist_m) || nd.progress_dist_m <= 0.0 ||
+      !std::isfinite(nd.pose_stale_sec) || nd.pose_stale_sec <= 0.0 ||
+      !std::isfinite(nd.recover_dist_m) || nd.recover_dist_m < nd.progress_dist_m ||
+      !std::isfinite(nd.retry_backoff_sec) || nd.retry_backoff_sec < 0.0 ||
+      nd.max_alt_attempts < 0)
+  {
+    fail("nav_degrade 参数超出合法范围");
+  }
+
   const auto& te = cfg.track_estimator;
   for (double v : {te.coasting_max_s, te.memory_max_s, te.vel_damp_tau_s,
                    te.field_max_x, te.field_max_y, te.q_accel, te.r_radar,
@@ -505,8 +533,9 @@ LoadResult validate_config(const Config& cfg)  // cfg: 待校验配置（只读�
   for (int id : cfg.patrol_point_ids)
   {
     const auto* point = find_point(cfg, id);
-    if (!patrol_ids.insert(id).second || !point || point->zone != kZonePatrol)
-      fail("patrol_point_ids 必须是存在且不重复的巡逻点: " + std::to_string(id));
+    // 巡逻组是显式跨 zone 列表：30 兼顾前哨(retake)、3/153 压狗洞(hole)，只查存在与去重。
+    if (!patrol_ids.insert(id).second || !point)
+      fail("patrol_point_ids 必须是存在且不重复的点位: " + std::to_string(id));
   }
 
   // ---- 隧道表：过洞几何校验，任何一项不过都会撞洞边或斜穿 ----
@@ -686,6 +715,7 @@ LoadResult load_config(const std::string& path, Config& out)  // path: yaml 路�
     parse_caps(doc["caps"], cfg.caps);      // 能力开关
     parse_safety(doc["safety"], cfg);       // 安全 / 补给 / 时间阈值
     parse_combat_spin(doc["combat_spin"], cfg.combat_spin);
+    parse_nav_degrade(doc["nav_degrade"], cfg.nav_degrade);
     parse_track_estimator(doc["track_estimator"], cfg.track_estimator);
     parse_rect2d(doc["enemy_supply_zone"], "enemy_supply_zone", cfg.enemy_supply_zone);
     parse_rect2d(doc["enemy_assembly_zone"], "enemy_assembly_zone", cfg.enemy_assembly_zone);

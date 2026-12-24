@@ -146,12 +146,13 @@ public:
           wire.request_id = msg->request_id;
           wire.target_type = msg->target_type;
           wire.target_id = MapTargetId(msg->target_type, msg->target_id);
-          if (wire.target_id < 0 && (msg->target_type == 1 || msg->target_type == 2))
+          if (wire.target_id < 0)
           {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                                 "Unknown aim target_type=%d target_id=%d",
+                                 "Unknown aim target_type=%d target_id=%d, dropped",
                                  static_cast<int>(msg->target_type),
                                  static_cast<int>(msg->target_id));
+            return;
           }
           wire.fire = msg->fire ? 1U : 0U;
           wire.free_fire = msg->free_fire ? 1U : 0U;
